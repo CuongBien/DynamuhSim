@@ -12,6 +12,7 @@ from ..depth_config import (
     DEPTH_FRAME_ID,
     DEPTH_SENSOR_ID,
     DepthCameraConfig,
+    preprocess_depth_output,
 )
 
 
@@ -147,14 +148,22 @@ class D435iCapture:
         clean_valid = np.isfinite(rendered) & (rendered > 0)
         clean = np.where(clean_valid, rendered, 0)
         measured, valid = self.noise.apply(clean)
+        if self.profile.output is not None:
+            measured, valid = preprocess_depth_output(
+                measured, valid, self.profile.calibration, self.profile.output
+            )
+            clean, clean_valid = preprocess_depth_output(
+                clean, clean_valid, self.profile.calibration, self.profile.output
+            )
         index = time_ns // self.profile.period_ns
+        available_ns = time_ns + self.profile.latency_ns
         sample = SensorObservation(
             sensor_id=DEPTH_SENSOR_ID,
             source="d435i_noisy" if self.profile.noise.enabled else "d435i_ideal",
             frame_id=DEPTH_FRAME_ID,
             sample_index=index,
             capture_time_ns=time_ns,
-            available_time_ns=time_ns,
+            available_time_ns=available_ns,
             payload=_payload(measured, valid),
         )
         return sample, CleanDepthFrame(

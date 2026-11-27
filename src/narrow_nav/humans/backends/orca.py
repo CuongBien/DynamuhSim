@@ -19,6 +19,7 @@ from narrow_nav.core.validation import (
     uint64,
 )
 
+from ..cooperation import CooperationController
 from ..goal import goal_speed_limit
 
 _ZERO = (0.0, 0.0)
@@ -64,6 +65,8 @@ class OrcaHumanBackend:
         self._acceleration = positive(
             config.max_acceleration_mps2, "human max_acceleration_mps2"
         )
+        self.behavior = CooperationController.from_config(config, entity_ids)
+        self.last_desired_world = {}
         self._ids = entity_ids
         self._slots: dict[str, int] = {}
         self._robot_slot = None
@@ -120,6 +123,12 @@ class OrcaHumanBackend:
         sim.setAgentRadius(robot, context.robot_radius_m)
         sim.setAgentMaxSpeed(robot, hypot(*observed_robot_velocity))
 
+        intents = (
+            {intent.entity_id: intent for intent in self.behavior.update(context)}
+            if self.behavior
+            else {}
+        )
+        self.last_desired_world = {}
         for human in context.humans:
             slot = self._slots[human.entity_id]
             sim.setAgentPosition(slot, (human.pose.x, human.pose.y))
@@ -127,22 +136,28 @@ class OrcaHumanBackend:
                 slot, (human.velocity.linear_x, human.velocity.linear_y)
             )
             sim.setAgentRadius(slot, context.human_radius_m)
-            dx, dy = human.goal.x - human.pose.x, human.goal.y - human.pose.y
+            intent = intents.get(human.entity_id)
+            goal_x, goal_y = intent.goal if intent else (human.goal.x, human.goal.y)
+            dx, dy = goal_x - human.pose.x, goal_y - human.pose.y
             distance = hypot(dx, dy)
-            if distance <= self._goal_tolerance:
+            if distance <= self._goal_tolerance and not intent:
                 self._arrived.add(human.entity_id)
             if human.entity_id in self._arrived:
                 sim.setAgentMaxSpeed(slot, 0.0)
-                sim.setAgentPrefVelocity(slot, _ZERO)
+                preferred = _ZERO
             else:
                 sim.setAgentMaxSpeed(slot, self._max_speed)
                 speed = min(
-                    self._speed,
+                    intent.speed_mps if intent else self._speed,
                     goal_speed_limit(distance, self._dt_s, self._acceleration),
                 )
-                sim.setAgentPrefVelocity(
-                    slot, (dx / distance * speed, dy / distance * speed)
+                preferred = (
+                    (dx / distance * speed, dy / distance * speed)
+                    if distance > self._goal_tolerance
+                    else _ZERO
                 )
+            sim.setAgentPrefVelocity(slot, preferred)
+            self.last_desired_world[human.entity_id] = preferred
         sim.doStep()
         # Only velocities survive the solve. All internal positions/velocities
         # are overwritten from measured state on the next callback.

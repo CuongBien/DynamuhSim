@@ -28,6 +28,7 @@ from narrow_nav.core.validation import (
 from .corridor_width import AxisResize, CorridorResize
 from .depth_config import depth_from_config
 from .human_motion import HumanMotionLimits
+from .lidar_config import lidar_from_config
 from .robot_controller import DriveProfile
 from .timing import Timing
 from .world_assets import MJCF_ROOT, WorldAsset, load_world_asset
@@ -400,6 +401,7 @@ def validate_scene_config(
         if drive == "mecanum":
             mecanum_sensor_heights(config)
         depth_from_config(config)
+        lidar_from_config(config)
         _required_as(config, "experiments.terminate_on_contact", bool)
 
         for field in (

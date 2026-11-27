@@ -17,6 +17,7 @@ from narrow_nav.core.states import HumanContext, HumanState
 from narrow_nav.core.types import NS_PER_SECOND, Point2D, Velocity2D
 from narrow_nav.core.validation import finite, identifier, ordered_ids, positive, uint64
 
+from ..cooperation import CooperationController
 from .clock import BridgeClock
 
 XY = tuple[float, float]
@@ -187,6 +188,9 @@ class CoupledHumanBackend:
         self._goal_tolerance = positive(
             config.goal_tolerance_m, "JuPedSim waypoint tolerance"
         )
+        self.behavior = CooperationController.from_config(config, entity_ids)
+        if self.behavior and self._legacy:
+            raise ConfigurationError("cooperation requires native JuPedSim 04U")
         self._entity_ids = entity_ids
         self._simulation = self._episode_id = self.last_sync = None
 
@@ -231,6 +235,14 @@ class CoupledHumanBackend:
             self._add_pedestrian(sim, human, context.human_radius_m)
             for human in context.humans
         )
+        if self.behavior:
+            self._cooperation_stages = {}
+            self._cooperation_targets = {}
+            for human, native_id in zip(context.humans, self._human_ids, strict=True):
+                goal = human.goal.x, human.goal.y
+                agent = sim.agent(native_id)
+                self._cooperation_stages[goal] = (agent.journey_id, agent.stage_id)
+                self._cooperation_targets[native_id] = goal
         self._human_radius = context.human_radius_m
         self._robot = context.robot_entity_id, context.robot_radius_m
         self._robot_native_id = (
@@ -242,6 +254,29 @@ class CoupledHumanBackend:
         )
         self._episode_id = context.stamp.episode_id
         self._simulation = sim
+
+    def _apply_intents(self, context, sim):
+        for native_id, intent in zip(
+            self._human_ids, self.behavior.update(context), strict=True
+        ):
+            agent = sim.agent(native_id)
+            key = None if intent.direct_target else intent.goal
+            stages = self._cooperation_stages
+            if key not in stages:
+                if intent.direct_target:
+                    stage = sim.add_direct_steering_stage()
+                else:
+                    stage = sim.add_waypoint_stage(intent.goal, self._goal_tolerance)
+                stages[key] = (
+                    sim.add_journey(self._jps.JourneyDescription([stage])),
+                    stage,
+                )
+            if self._cooperation_targets[native_id] != key:
+                sim.switch_agent_journey(native_id, *stages[key])
+                self._cooperation_targets[native_id] = key
+            if intent.direct_target:
+                agent.target = intent.goal
+            agent.model.desired_speed = intent.speed_mps
 
     def propose(self, context: HumanContext) -> tuple[HumanMotionRequest, ...]:
         stamp = context.stamp.timestamp
@@ -278,6 +313,8 @@ class CoupledHumanBackend:
             )
             for native_id, h in zip(self._human_ids, context.humans, strict=True)
         ]
+        if self.behavior:
+            self._apply_intents(context, sim)
         old_agents = [sim.agent(native_id) for native_id in self._human_ids]
         identities = [_identity(agent) for agent in old_agents]
         errors = [

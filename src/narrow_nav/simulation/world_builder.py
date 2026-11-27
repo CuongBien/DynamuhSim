@@ -26,6 +26,7 @@ from .configuration import (
     validate_scene_config,
 )
 from .depth_config import DepthCameraConfig, depth_from_config
+from .lidar_config import LidarConfig, lidar_from_config
 from .robot_controller import DriveProfile
 from .world_assets import MJCF_ROOT, WorldAsset
 from .world_geometry import Rectangle
@@ -40,6 +41,7 @@ class BuiltWorld:
     skin_actors: tuple[SkinActor, ...] = ()
     visual_assets: tuple[tuple[str, bytes], ...] = ()
     depth_camera: DepthCameraConfig | None = None
+    lidar: LidarConfig | None = None
 
 
 def _read_mjcf(root: Path, path: str, sources: list[tuple[str, str]]) -> ET.Element:
@@ -390,6 +392,7 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
     """Generate a scene without opening a renderer or mutating the input files."""
     episode, scene = validate_scene_config(config, mjcf_root=mjcf_root)
     depth = depth_from_config(config)
+    lidar = lidar_from_config(config)
     sources: list[tuple[str, str]] = []
     root = ET.Element("mujoco", model=config.worlds.id)
     defaults = _read_mjcf(mjcf_root, "templates/world_defaults.xml", sources)
@@ -436,6 +439,14 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
                 buffer = ET.SubElement(visual, "global")
             buffer.set("offwidth", str(max(width, int(buffer.get("offwidth", 640)))))
             buffer.set("offheight", str(max(height, int(buffer.get("offheight", 480)))))
+        if lidar is not None:
+            site = worldbody.find(
+                f".//site[@name='{scene.robot.entity_id}/base_scan_origin']"
+            )
+            if site is None:
+                raise ConfigurationError(
+                    "LiDAR base_scan_origin site is missing from the robot MJCF"
+                )
         _add_humans(worldbody, scene.humans, mjcf_root, sources, skinned=skinned)
     except ConfigurationError:
         raise
@@ -459,4 +470,5 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
         actors,
         tuple(assets.items()),
         depth,
+        lidar,
     )

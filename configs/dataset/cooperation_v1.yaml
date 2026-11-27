@@ -1,0 +1,35 @@
+schema_version: 1
+profile_id: cooperation_v1
+profiles:
+  H1: {lookahead_s: 2.6, extra_clearance_m: 0.45, delay_ticks: 1, speed_scale: 0.45, lateral_m: 0.24}
+  H2: {lookahead_s: 1.7, extra_clearance_m: 0.39, delay_ticks: 2, speed_scale: 0.75, lateral_m: 0.0}
+  H3: {lookahead_s: 0.0, extra_clearance_m: 0.0, delay_ticks: 0, speed_scale: 1.0, lateral_m: 0.0}
+lateral_forward_m: 0.55
+release_hold_ticks: 3
+variants:
+  steady:
+    speed_scale: 1.0
+  stop_go_turn:
+    speed_scale: 1.1
+    pause: {start_ns: 1800000000, duration_ns: 1700000000, jitter_ticks: 1, reason: waiting_for_scheduled_pickup}
+    turn: {start_ns: 3700000000, goal_xy_m: [-1.4, 0.64], reason: approach_pickup_waypoint}
+  late_hesitant:
+    speed_scale: 1.0
+    added_delay_ticks: 5
+    hesitation_ticks: 10
+# Qualification covers verified P1 fixtures. Unsupported engine x profile x variant
+# combinations are excluded by version before collection and never receive fake labels.
+# Each episode uses a single native motion engine for all humans.
+qualification:
+  case_id: fa_head_on_w210
+  multi_human_case_id: mg_small_group_w210
+  engines: [orca, sfm_jupedsim, avm_jupedsim, csm_jupedsim]
+  profiles: [H1, H2, H3]
+  variants:
+    steady: [H1, H2, H3]
+    stop_go_turn: [H1, H2, H3]
+    late_hesitant: [H1, H2]
+  excluded_combinations:
+    - {profile: H3, variant: late_hesitant, reason: h3_has_no_proactive_reaction_to_delay_or_hesitate}
+  excluded_variants:
+    step_slide_rotate: yaw_invariant_physical_footprint

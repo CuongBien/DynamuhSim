@@ -1,0 +1,58 @@
+schema_version: 1
+id: d435i_lidar_p22
+# Provisional P2.2 exteroception profile (Depth D435i 128x160 + 2D LiDAR 360 rays).
+# Preserves legacy configs/sensors/d435i.yaml (424x240) untouched for backward compatibility.
+# No RGB modality is included (pending researcher approval per TASK 09.04).
+depth:
+  schema_version: 1
+  id: d435i_p22
+  period_ns: 50000000
+  latency_ns: 40000000
+  stale_after_ns: 200000000
+  calibration:
+    # Rectified native D435i calibration (rs-enumerate-devices -c); cropped/scaled deterministically to 128x160.
+    source: https://github.com/realsenseai/realsense-ros/issues/2788
+    width: 424
+    height: 240
+    fx_px: 212.114547729492
+    fy_px: 212.114547729492
+    cx_px: 211.713150024414
+    cy_px: 117.93009185791
+    baseline_m: 0.0501048229634762
+  output:
+    width: 160
+    height: 128
+    mode: center_crop_nearest
+  noise:
+    enabled: true
+    min_depth_m: 0.30
+    max_depth_m: 6.0
+    disparity_step_px: 0.03125
+    depth_unit_m: 0.001
+    disparity_sigma_px: 0.08
+    edge_threshold_px: 1.0
+    edge_dropout_probability: 0.30
+    edge_mismatch_probability: 0.15
+    hole_tile_px: 8
+    hole_probability: 0.01
+    temporal_sigma_px: 0.02
+    temporal_correlation: 0.75
+lidar:
+  schema_version: 1
+  id: lidar_2d_p22
+  # Distinguishes this simulated PBL6 P2.2 profile (0.15-12 m, 360 rays, +/-2 cm @ 2*sigma, 1.5% dropout)
+  # from physical YDLIDAR X3 (8 m nominal) and RPLIDAR A2 (12 m nominal) hardware datasheets.
+  hardware_reference: pbl6_p2_2_provisional_2d_lidar_sim_profile
+  num_rays: 360
+  angle_min_rad: 0.0
+  angle_increment_rad: 0.017453292519943295
+  min_range_m: 0.15
+  max_range_m: 12.0
+  period_ns: 100000000
+  latency_ns: 0
+  stale_after_ns: 250000000
+  exclude_robot_self_geoms: true
+  noise:
+    enabled: true
+    range_sigma_m: 0.01
+    dropout_probability: 0.015

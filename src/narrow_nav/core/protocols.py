@@ -9,7 +9,7 @@ from .errors import ContractError
 from .metadata import EpisodeMetadata
 from .observations import Observation, SensorObservation
 from .planar_world import PlanarWorld
-from .states import CleanDepthFrame, GroundTruthState, HumanContext
+from .states import CleanDepthFrame, CleanLidarScan, GroundTruthState, HumanContext
 from .types import ROBOT_BASE_FRAME, WORLD_FRAME, Point2D
 from .validation import (
     finite,
@@ -73,6 +73,7 @@ class AdapterSnapshot:
     sensor_samples: tuple[SensorObservation, ...] = ()
     frame_ids: tuple[str, ...] = (WORLD_FRAME, ROBOT_BASE_FRAME)
     clean_depth: tuple[CleanDepthFrame, ...] = ()
+    clean_lidar: tuple[CleanLidarScan, ...] = ()
 
     def __post_init__(self) -> None:
         require_type(self.ground_truth, GroundTruthState, "ground_truth")
@@ -105,6 +106,17 @@ class AdapterSnapshot:
                     "clean depth must use a registered frame and capture time"
                 )
         unique((frame.sample_index for frame in self.clean_depth), "clean depth")
+        require_type(self.clean_lidar, tuple, "clean_lidar")
+        for scan in self.clean_lidar:
+            require_type(scan, CleanLidarScan, "clean_lidar scan")
+            if (
+                scan.frame_id not in frames
+                or scan.capture_time_ns > self.ground_truth.stamp.timestamp.time_ns
+            ):
+                raise ContractError(
+                    "clean lidar must use a registered frame and capture time"
+                )
+        unique((scan.sample_index for scan in self.clean_lidar), "clean lidar")
 
 
 @dataclass(frozen=True, slots=True)

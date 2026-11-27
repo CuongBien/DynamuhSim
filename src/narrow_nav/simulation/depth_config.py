@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import numpy as np
 from omegaconf import DictConfig, OmegaConf
 
 from narrow_nav.core.errors import ConfigurationError
@@ -35,6 +36,85 @@ class DepthCalibration:
             and 0 <= finite(self.cy_px, "cy_px") < self.height
         ):
             raise ConfigurationError("principal point must lie inside the depth image")
+
+
+@dataclass(frozen=True, slots=True)
+class DepthOutputConfig:
+    """Deterministic aspect-preserving crop + nearest sampling for model inputs."""
+
+    width: int
+    height: int
+    mode: str = "center_crop_nearest"
+
+    def __post_init__(self) -> None:
+        integer(self.width, "output.width", minimum=2)
+        integer(self.height, "output.height", minimum=2)
+        if self.mode != "center_crop_nearest":
+            raise ConfigurationError(f"unsupported depth output mode {self.mode!r}")
+
+    def crop_and_scale(
+        self, calibration: DepthCalibration
+    ) -> tuple[int, int, int, int, float, float]:
+        """Return (crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y) preserving square pixels."""
+        src_w, src_h = calibration.width, calibration.height
+        target_aspect = self.width / self.height
+        src_aspect = src_w / src_h
+        if src_aspect >= target_aspect:
+            crop_h = src_h
+            crop_w = round(src_h * target_aspect)
+        else:
+            crop_w = src_w
+            crop_h = round(src_w / target_aspect)
+        if crop_w < self.width or crop_h < self.height:
+            raise ConfigurationError(
+                "depth output dimensions cannot exceed native cropped resolution"
+            )
+        crop_x0 = (src_w - crop_w) // 2
+        crop_y0 = (src_h - crop_h) // 2
+        scale_x = self.width / crop_w
+        scale_y = self.height / crop_h
+        return crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y
+
+    def transform_calibration(self, calibration: DepthCalibration) -> DepthCalibration:
+        """Compute exact pinhole intrinsics after center crop and uniform scaling."""
+        crop_x0, crop_y0, _, _, scale_x, scale_y = self.crop_and_scale(calibration)
+        return DepthCalibration(
+            source=f"{calibration.source}#output:{self.width}x{self.height}:{self.mode}",
+            width=self.width,
+            height=self.height,
+            fx_px=calibration.fx_px * scale_x,
+            fy_px=calibration.fy_px * scale_y,
+            cx_px=(calibration.cx_px - crop_x0 + 0.5) * scale_x - 0.5,
+            cy_px=(calibration.cy_px - crop_y0 + 0.5) * scale_y - 0.5,
+            baseline_m=calibration.baseline_m,
+        )
+
+
+def preprocess_depth_output(
+    depth_m: np.ndarray,
+    valid_mask: np.ndarray,
+    calibration: DepthCalibration,
+    output: DepthOutputConfig,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Apply aspect-preserving center crop and nearest-pixel sampling without bleeding zeros."""
+    crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y = output.crop_and_scale(
+        calibration
+    )
+    rows = np.clip(
+        crop_y0 + np.floor((np.arange(output.height) + 0.5) / scale_y).astype(np.intp),
+        crop_y0,
+        crop_y0 + crop_h - 1,
+    )
+    cols = np.clip(
+        crop_x0 + np.floor((np.arange(output.width) + 0.5) / scale_x).astype(np.intp),
+        crop_x0,
+        crop_x0 + crop_w - 1,
+    )
+    sampled_valid = valid_mask[np.ix_(rows, cols)].copy()
+    sampled_depth = np.where(
+        sampled_valid, depth_m[np.ix_(rows, cols)], np.float32(0.0)
+    ).astype(np.float32)
+    return sampled_depth, sampled_valid
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,38 +174,77 @@ class DepthCameraConfig:
     calibration: DepthCalibration
     noise: D435iNoiseConfig
     period_ns: int
+    latency_ns: int = 0
+    stale_after_ns: int | None = None
+    output: DepthOutputConfig | None = None
 
     def __post_init__(self) -> None:
-        if (
-            integer(self.schema_version, "sensors.schema_version") != 1
-            or self.id != "d435i"
+        if integer(self.schema_version, "sensors.schema_version") != 1 or self.id not in (
+            "d435i",
+            "d435i_p22",
         ):
             raise ConfigurationError("expected D435i sensor profile schema version 1")
         integer(self.period_ns, "depth capture period", minimum=1)
+        integer(self.latency_ns, "depth latency_ns", minimum=0)
+        if self.stale_after_ns is not None:
+            integer(self.stale_after_ns, "depth stale_after_ns", minimum=1)
+        if self.output is not None:
+            self.output.transform_calibration(self.calibration)
+
+    @property
+    def effective_calibration(self) -> DepthCalibration:
+        if self.output is None:
+            return self.calibration
+        return self.output.transform_calibration(self.calibration)
+
+    @property
+    def output_shape(self) -> tuple[int, int]:
+        cal = self.effective_calibration
+        return (cal.height, cal.width)
 
 
 def depth_from_config(config: DictConfig) -> DepthCameraConfig | None:
     node = config.get("sensors")
     if node is None:
         return None
+    raw = OmegaConf.to_container(
+        require_type(node, DictConfig, "sensors"),
+        resolve=True,
+        throw_on_missing=True,
+    )
+    if not isinstance(raw, dict):
+        raise ConfigurationError("sensors config must be a mapping")
+    if "depth" in raw:
+        if raw["depth"] is None:
+            return None
+        fields = dict(raw["depth"])
+        fields.setdefault("schema_version", raw.get("schema_version", 1))
+    elif "calibration" in raw and "noise" in raw:
+        fields = dict(raw)
+    else:
+        return None
     try:
-        fields = OmegaConf.to_container(
-            require_type(node, DictConfig, "sensors"),
-            resolve=True,
-            throw_on_missing=True,
+        output_node = fields.pop("output", None)
+        period_ns = fields.pop(
+            "period_ns",
+            config.simulation.get("observation_dt_ns", config.simulation.control_dt_ns),
         )
         camera = DepthCameraConfig(
             **{
                 **fields,
                 "calibration": DepthCalibration(**fields["calibration"]),
                 "noise": D435iNoiseConfig(**fields["noise"]),
-                "period_ns": config.simulation.get(
-                    "observation_dt_ns", config.simulation.control_dt_ns
+                "period_ns": period_ns,
+                "output": (
+                    DepthOutputConfig(**output_node) if output_node is not None else None
                 ),
             }
         )
     except (KeyError, TypeError) as exc:
         raise ConfigurationError(f"invalid D435i profile: {exc}") from exc
+    physics_dt_ns = int(config.simulation.physics_dt_ns)
+    if camera.period_ns % physics_dt_ns != 0:
+        raise ConfigurationError("depth period_ns must be divisible by physics_dt_ns")
     if config.robots.get("id") != "mecanum_robot":
         raise ConfigurationError("sensors=d435i requires robots=mecanum_robot")
     if DEPTH_SENSOR_ID not in config.simulation.get("observation_sensors", ()):

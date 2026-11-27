@@ -8,7 +8,9 @@ Runtime MuJoCo có điều khiển vi sai/Mecanum, backend người active qua r
 
 TASK 09.00 đã closeout 19 quyết định. Cổng Local 09.00E đã đạt cho fixture native của 09.01. Cổng Colab chưa chạy và áp dụng trước khi phân công thu trên Colab. [Ma trận P1–P5](schemas/EPISODE_IMPLEMENTATION_MATRIX.md) · [Đầu vào TASK 09.01](reports/dataset/TASK_09_00_REPORT.md#đầu-vào-task-0901) · [Báo cáo 09.00E](reports/dataset/TASK_09_00E_REPORT.md)
 
-TASK 09.01 có catalog P1 theo sáu Card, validator chạy MuJoCo và Master Episode Plan bảo toàn prefix. Đầu vào kỹ thuật Local cho 09.02 gồm các case tương tác, roster và profile H1–H3 ở trạng thái ứng viên. [Báo cáo TASK 09.01](reports/dataset/TASK_09_01_REPORT.md)
+TASK 09.01 có catalog P1 theo sáu Card, validator chạy MuJoCo và Master Episode Plan bảo toàn prefix. [Báo cáo TASK 09.01](reports/dataset/TASK_09_01_REPORT.md)
+
+TASK 09.02 hoàn thiện ánh xạ hợp tác H1–H3 (`cooperation_v1`), đa dạng chuyển động (`steady`, `stop_go_turn`, `late_hesitant`), ma trận năng lực 48 tổ hợp (32 hỗ trợ, 16 loại trừ có phiên bản gồm `H3 × late_hesitant` và `step_slide_rotate`) và kiểm định T01–T10 trên cả 4 backend native. TASK 09.03 hoàn thiện tầng Ground Truth & Label Primitives (`gt_primitives_v1`: pose/twist đa frame, padding roster `Nmax`, BEV nhị phân `80×80` khóa anchor, feasibility oracle, substep contacts, tách visibility/valid và guard chống rò rỉ GT). TASK 09.04 hoàn thiện exteroception P2.2 (`d435i_lidar_p22`: Depth D435i `128×160` kèm intrinsics sau crop+nearest và trễ nhân quả 40 ms, LiDAR 2D 360° native dùng `mj_multiRay`, hàng đợi `missing`/`valid`/`stale`, tách `CleanLidarScan` QA và bảo toàn profile `424×240` cũ). Cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`. [Báo cáo 09.02](reports/dataset/TASK_09_02_REPORT.md) · [Báo cáo 09.03](reports/dataset/TASK_09_03_REPORT.md) · [Báo cáo 09.04](reports/dataset/TASK_09_04_REPORT.md)
 
 ## Sensor và Dataset
 

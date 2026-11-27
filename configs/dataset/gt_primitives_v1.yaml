@@ -1,0 +1,31 @@
+schema_version: 1
+profile_id: gt_primitives_v1
+# Provisional BEV M2 parameters anchored to TASK 09.00 Decision Register D10.
+bev:
+  grid_height: 80
+  grid_width: 80
+  resolution_m: 0.075
+  extent_m: 6.0
+  origin_local_m: [-3.0, -3.0]
+  axes: [x_forward_m, y_left_m]
+  frame_mode: anchor_robot_base
+  cell_center_convention: origin_plus_half_cell
+  raster_rule: cell_center_inside_collider
+  encoding: binary_uint8
+  qa_layers: [static_wall_occupancy, dynamic_human_occupancy]
+roster:
+  default_n_max: 6
+  ordering: lexicographical_entity_id
+feasibility:
+  planning_margin_m: 0.05
+  horizon_dt_s: 0.1
+  integration_substeps: 4
+  mode: static_snapshot_gt
+pending_dependencies:
+  visibility_full_calibration: pending_task_09_06
+  clean_lidar_reference: pending_task_09_04
+  clean_odometry_reference: pending_task_09_05
+  clean_imu_reference: pending_task_09_05
+  clean_encoder_reference: pending_task_09_05
+  online_deadlock_label: deferred_to_task_09_10
+  future_window_tensors: offline_constructed_in_task_09_12

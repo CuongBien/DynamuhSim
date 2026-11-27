@@ -9,9 +9,10 @@ from narrow_nav.core.actions import RobotAction
 from narrow_nav.core.metadata import EpisodeMetadata
 from narrow_nav.core.observations import Observation
 from narrow_nav.core.protocols import ContactKind, SimulationStepResult
-from narrow_nav.core.states import CleanDepthFrame, GroundTruthState
+from narrow_nav.core.states import CleanDepthFrame, CleanLidarScan, GroundTruthState
 
 from .depth_config import DepthCameraConfig
+from .lidar_config import LidarConfig
 from .timing import ClockState, Timing
 
 EpisodeStatus = Literal["running", "terminated", "truncated", "failed"]
@@ -29,6 +30,20 @@ class DepthStreamMetadata:
     sensor_id: str
     frame_id: str
     seed_scope: str = "sensor.depth"
+    rng: str = "numpy.PCG64"
+    unit: str = "m"
+    invalid_value: float = 0.0
+    latency_ns: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class LidarStreamMetadata:
+    profile: LidarConfig
+    seed: int
+    model_version: str
+    sensor_id: str
+    frame_id: str
+    seed_scope: str = "sensor.lidar"
     rng: str = "numpy.PCG64"
     unit: str = "m"
     invalid_value: float = 0.0
@@ -55,6 +70,7 @@ class SimulationMetadata:
     failure: str | None = None
     failure_tick: int | None = None
     depth_stream: DepthStreamMetadata | None = None
+    lidar_stream: LidarStreamMetadata | None = None
     human_backend_id: str | None = None
     human_backend_version: str | None = None
     human_backend_seed: int | None = None
@@ -78,6 +94,8 @@ class SimulationBackend(Protocol):
     def get_ground_truth(self) -> GroundTruthState: ...
 
     def get_clean_depth(self) -> tuple[CleanDepthFrame, ...]: ...
+
+    def get_clean_lidar(self) -> tuple[CleanLidarScan, ...]: ...
 
     def get_metadata(self) -> SimulationMetadata: ...
 

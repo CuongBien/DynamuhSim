@@ -21,7 +21,7 @@ from narrow_nav.core.actions import (
 )
 from narrow_nav.core.errors import ConfigurationError, ContractError
 from narrow_nav.core.metadata import EpisodeConfig, EpisodeMetadata
-from narrow_nav.core.observations import Observation, SensorSlot
+from narrow_nav.core.observations import Observation, SensorObservation, SensorSlot
 from narrow_nav.core.protocols import (
     AdapterSnapshot,
     AdapterStepResult,
@@ -34,6 +34,7 @@ from narrow_nav.core.protocols import (
 from narrow_nav.core.seed import derive_seed
 from narrow_nav.core.states import (
     CleanDepthFrame,
+    CleanLidarScan,
     GroundTruthState,
     HumanContext,
     Obstacle,
@@ -41,11 +42,17 @@ from narrow_nav.core.states import (
 from narrow_nav.core.types import NS_PER_SECOND, Twist2D, Velocity2D
 from narrow_nav.core.validation import positive, require_type, uint64, unique
 
-from .backend import DepthStreamMetadata, SimulationError, SimulationMetadata
+from .backend import (
+    DepthStreamMetadata,
+    LidarStreamMetadata,
+    SimulationError,
+    SimulationMetadata,
+)
 from .collision_monitor import Clearance, measure_clearance
 from .configuration import drive_from_config, timing_from_config
 from .depth_config import DEPTH_FRAME_ID, DEPTH_MODEL_VERSION, DEPTH_SENSOR_ID
 from .human_motion import HumanMotionLimits
+from .lidar_config import LIDAR_FRAME_ID, LIDAR_MODEL_VERSION, LIDAR_SENSOR_ID
 from .robot_controller import DriveProfile
 from .state_extractor import executed_motion
 from .timing import Timing
@@ -118,6 +125,9 @@ class SimulationLifecycle:
         self._truth: GroundTruthState | None = None
         self._observation: Observation | None = None
         self._clean_depth: tuple[CleanDepthFrame, ...] = ()
+        self._clean_lidar: tuple[CleanLidarScan, ...] = ()
+        self._pending_samples: dict[str, list[SensorObservation]] = {}
+        self._latest_published: dict[str, SensorObservation] = {}
         self._last_limited = _STOP
         self._human_commands: tuple[
             tuple[HumanMotion, ...], tuple[HumanMotion, ...]
@@ -187,6 +197,9 @@ class SimulationLifecycle:
         )
         self._metadata = self._truth = self._observation = None
         self._clean_depth = ()
+        self._clean_lidar = ()
+        self._pending_samples = {}
+        self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
 
@@ -219,10 +232,29 @@ class SimulationLifecycle:
                 DEPTH_MODEL_VERSION,
                 DEPTH_SENSOR_ID,
                 DEPTH_FRAME_ID,
+                latency_ns=profile.latency_ns,
             )
             if profile is not None
             else None
         )
+        lidar_profile = loaded.world.lidar
+        lidar_stream = (
+            LidarStreamMetadata(
+                lidar_profile,
+                derive_seed(seed, "sensor", "sensor.lidar"),
+                LIDAR_MODEL_VERSION,
+                LIDAR_SENSOR_ID,
+                LIDAR_FRAME_ID,
+                latency_ns=lidar_profile.latency_ns,
+            )
+            if lidar_profile is not None
+            else None
+        )
+        available_ids = set()
+        if depth_stream is not None:
+            available_ids.add(DEPTH_SENSOR_ID)
+        if lidar_stream is not None:
+            available_ids.add(LIDAR_SENSOR_ID)
         metadata = SimulationMetadata(
             episode=header,
             resolved_config=yaml,
@@ -237,9 +269,10 @@ class SimulationLifecycle:
             unavailable_sensors=tuple(
                 sensor
                 for sensor in _UNAVAILABLE_SENSORS
-                if sensor != DEPTH_SENSOR_ID or depth_stream is None
+                if sensor not in available_ids
             ),
             depth_stream=depth_stream,
+            lidar_stream=lidar_stream,
             human_motion_mode="stationary"
             if self._human_backend is None
             else "kinematic",
@@ -258,16 +291,21 @@ class SimulationLifecycle:
         self._metadata = metadata
         self._truth = self._observation = None
         self._clean_depth = ()
+        self._clean_lidar = ()
+        self._pending_samples = {}
+        self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
         try:
-            seeds = (
-                (SensorSeed(DEPTH_SENSOR_ID, depth_stream.seed),)
-                if depth_stream
-                else ()
-            )
+            seeds_list = []
+            if depth_stream is not None:
+                seeds_list.append(SensorSeed(DEPTH_SENSOR_ID, depth_stream.seed))
+            if lidar_stream is not None:
+                seeds_list.append(SensorSeed(LIDAR_SENSOR_ID, lidar_stream.seed))
             snapshot = require_type(
-                self._adapter.reset(loaded.world, header, metadata.engine_seed, seeds),
+                self._adapter.reset(
+                    loaded.world, header, metadata.engine_seed, tuple(seeds_list)
+                ),
                 AdapterSnapshot,
                 "reset snapshot",
             )
@@ -275,7 +313,7 @@ class SimulationLifecycle:
             self._validate_truth(loaded, header, 0, truth)
             if self._goal_reached(loaded, truth):
                 raise SimulationError("initial state already satisfies the goal")
-            observation = self._make_observation(loaded, snapshot, -1)
+            observation, _ = self._make_observation(loaded, snapshot, -1)
         except Exception as exc:
             self._fail("reset_failed", 0, exc)
             raise
@@ -306,54 +344,133 @@ class SimulationLifecycle:
         self._human_commands = (zero, zero)
         self._truth, self._observation = truth, observation
         self._clean_depth = snapshot.clean_depth
+        self._clean_lidar = snapshot.clean_lidar
         self._metadata = replace(metadata, last_valid_tick=0)
         return observation
 
     def _make_observation(
         self, loaded: _Loaded, snapshot: AdapterSnapshot, start_time_ns: int
-    ) -> Observation:
+    ) -> tuple[Observation, tuple[SensorObservation, ...]]:
         stamp = snapshot.ground_truth.stamp
-        profile = loaded.world.depth_camera
-        if profile is None:
-            return Observation(stamp, loaded.sensor_slots)
-        period = profile.period_ns
-        indices = range(
-            start_time_ns // period + 1, stamp.timestamp.time_ns // period + 1
+        obs_time_ns = stamp.timestamp.time_ns
+        depth_profile = loaded.world.depth_camera
+        lidar_profile = loaded.world.lidar
+        if depth_profile is None and lidar_profile is None:
+            return Observation(stamp, loaded.sensor_slots), ()
+
+        depth_samples = tuple(
+            s for s in snapshot.sensor_samples if s.sensor_id == DEPTH_SENSOR_ID
         )
-        samples, clean_frames = snapshot.sensor_samples, snapshot.clean_depth
-        if len(samples) != len(indices) or len(clean_frames) != len(indices):
-            raise ContractError("depth capture count does not match its schedule")
-        shape = (profile.calibration.height, profile.calibration.width)
-        source = "d435i_noisy" if profile.noise.enabled else "d435i_ideal"
-        for index, sample, clean in zip(indices, samples, clean_frames, strict=True):
-            if (
-                sample.sensor_id != DEPTH_SENSOR_ID
-                or sample.source != source
-                or sample.frame_id != clean.frame_id
-                or sample.frame_id != DEPTH_FRAME_ID
-                or sample.sample_index != clean.sample_index
-                or sample.sample_index != index
-                or sample.capture_time_ns != clean.capture_time_ns
-                or sample.capture_time_ns != index * period
-                or sample.available_time_ns != sample.capture_time_ns
-                or sample.payload is None
-                or sample.payload.shape != shape
-                or sample.payload.valid_mask is None
-                or clean.payload.shape != shape
-                or sample.payload is clean.payload
+        lidar_samples = tuple(
+            s for s in snapshot.sensor_samples if s.sensor_id == LIDAR_SENSOR_ID
+        )
+        if len(depth_samples) + len(lidar_samples) != len(snapshot.sensor_samples):
+            raise ContractError("unexpected sensor_id in adapter snapshot")
+
+        if depth_profile is not None:
+            period = depth_profile.period_ns
+            indices = range(start_time_ns // period + 1, obs_time_ns // period + 1)
+            clean_frames = snapshot.clean_depth
+            if len(depth_samples) != len(indices) or len(clean_frames) != len(indices):
+                raise ContractError("depth capture count does not match its schedule")
+            shape = depth_profile.output_shape
+            source = "d435i_noisy" if depth_profile.noise.enabled else "d435i_ideal"
+            for index, sample, clean in zip(
+                indices, depth_samples, clean_frames, strict=True
             ):
-                raise ContractError("invalid D435i capture pair")
-        if not samples:
-            return Observation(stamp, self.get_observation().sensors)
-        return Observation(
-            stamp,
-            tuple(
-                SensorSlot(DEPTH_SENSOR_ID, "valid", samples[-1])
-                if slot.sensor_id == DEPTH_SENSOR_ID
-                else slot
-                for slot in loaded.sensor_slots
-            ),
-        )
+                if (
+                    sample.sensor_id != DEPTH_SENSOR_ID
+                    or sample.source != source
+                    or sample.frame_id != clean.frame_id
+                    or sample.frame_id != DEPTH_FRAME_ID
+                    or sample.sample_index != clean.sample_index
+                    or sample.sample_index != index
+                    or sample.capture_time_ns != clean.capture_time_ns
+                    or sample.capture_time_ns != index * period
+                    or sample.available_time_ns
+                    != sample.capture_time_ns + depth_profile.latency_ns
+                    or sample.payload is None
+                    or sample.payload.shape != shape
+                    or sample.payload.valid_mask is None
+                    or clean.payload.shape != shape
+                    or sample.payload is clean.payload
+                ):
+                    raise ContractError("invalid D435i capture pair")
+            self._pending_samples.setdefault(DEPTH_SENSOR_ID, []).extend(depth_samples)
+        elif depth_samples or snapshot.clean_depth:
+            raise ContractError("unexpected depth samples without configured D435i")
+
+        if lidar_profile is not None:
+            period = lidar_profile.period_ns
+            indices = range(start_time_ns // period + 1, obs_time_ns // period + 1)
+            clean_scans = snapshot.clean_lidar
+            if len(lidar_samples) != len(indices) or len(clean_scans) != len(indices):
+                raise ContractError("lidar capture count does not match its schedule")
+            shape = (lidar_profile.num_rays,)
+            source = "lidar_2d_noisy" if lidar_profile.noise.enabled else "lidar_2d_ideal"
+            for index, sample, clean in zip(
+                indices, lidar_samples, clean_scans, strict=True
+            ):
+                if (
+                    sample.sensor_id != LIDAR_SENSOR_ID
+                    or sample.source != source
+                    or sample.frame_id != clean.frame_id
+                    or sample.frame_id != LIDAR_FRAME_ID
+                    or sample.sample_index != clean.sample_index
+                    or sample.sample_index != index
+                    or sample.capture_time_ns != clean.capture_time_ns
+                    or sample.capture_time_ns != index * period
+                    or sample.available_time_ns
+                    != sample.capture_time_ns + lidar_profile.latency_ns
+                    or sample.payload is None
+                    or sample.payload.shape != shape
+                    or sample.payload.valid_mask is None
+                    or clean.payload.shape != shape
+                    or sample.payload is clean.payload
+                ):
+                    raise ContractError("invalid LiDAR capture pair")
+            self._pending_samples.setdefault(LIDAR_SENSOR_ID, []).extend(lidar_samples)
+        elif lidar_samples or snapshot.clean_lidar:
+            raise ContractError("unexpected lidar samples without configured LiDAR")
+
+        # Release strictly causal samples with available_time_ns <= obs_time_ns.
+        newly_available: list[SensorObservation] = []
+        active_profiles = {}
+        if depth_profile is not None:
+            active_profiles[DEPTH_SENSOR_ID] = depth_profile
+        if lidar_profile is not None:
+            active_profiles[LIDAR_SENSOR_ID] = lidar_profile
+
+        for sensor_id in sorted(active_profiles):
+            queue = self._pending_samples.get(sensor_id, [])
+            ready = [s for s in queue if s.available_time_ns <= obs_time_ns]
+            still_pending = [s for s in queue if s.available_time_ns > obs_time_ns]
+            self._pending_samples[sensor_id] = still_pending
+            if ready:
+                newly_available.extend(ready)
+                self._latest_published[sensor_id] = ready[-1]
+
+        slots = []
+        for slot in loaded.sensor_slots:
+            sid = slot.sensor_id
+            if sid not in active_profiles:
+                slots.append(slot)
+                continue
+            latest = self._latest_published.get(sid)
+            if latest is None:
+                slots.append(
+                    SensorSlot(sid, "missing", reason="awaiting_initial_sample")
+                )
+                continue
+            stale_limit = active_profiles[sid].stale_after_ns
+            if (
+                stale_limit is not None
+                and obs_time_ns - latest.capture_time_ns > stale_limit
+            ):
+                slots.append(SensorSlot(sid, "stale", reason="sample_expired"))
+            else:
+                slots.append(SensorSlot(sid, "valid", latest))
+        return Observation(stamp, tuple(slots)), tuple(newly_available)
 
     @staticmethod
     def _validate_truth(
@@ -479,7 +596,7 @@ class SimulationLifecycle:
                 raise ContractError(
                     "blocked human substeps exceed the control tick budget"
                 )
-            observation = self._make_observation(
+            observation, published_samples = self._make_observation(
                 loaded, advance.snapshot, start.stamp.timestamp.time_ns
             )
             reason = None
@@ -498,7 +615,7 @@ class SimulationLifecycle:
                 executed_motion(start, truth, advance.robot_delta_yaw),
                 observation,
                 truth,
-                sensor_samples=advance.snapshot.sensor_samples,
+                sensor_samples=published_samples,
                 contacts=advance.contacts,
                 terminated=reason in ("robot_contact", "goal_reached"),
                 truncated=reason == "time_budget",
@@ -513,6 +630,7 @@ class SimulationLifecycle:
         self._human_commands = (human_requests, human_limits)
         self._truth, self._observation = truth, observation
         self._clean_depth = advance.snapshot.clean_depth
+        self._clean_lidar = advance.snapshot.clean_lidar
         status = (
             "terminated"
             if result.terminated
@@ -549,6 +667,11 @@ class SimulationLifecycle:
         """Privileged frames captured at reset or during the last successful step."""
         self.get_ground_truth()
         return self._clean_depth
+
+    def get_clean_lidar(self) -> tuple[CleanLidarScan, ...]:
+        """Privileged noise-free LiDAR scans captured at reset or during the last step."""
+        self.get_ground_truth()
+        return self._clean_lidar
 
     def get_metadata(self) -> SimulationMetadata:
         if self._metadata is None:

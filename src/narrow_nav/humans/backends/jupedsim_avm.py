@@ -50,8 +50,15 @@ class AvmHumanBackend(CoupledHumanBackend):
 
         dt_s = self._clock.human_dt_ns / NS_PER_SECOND
         requests = []
-        for human, motion in zip(context.humans, motions, strict=True):
-            distance = hypot(human.goal.x - human.pose.x, human.goal.y - human.pose.y)
+        goals = (
+            (intent.goal for intent in self.behavior.last_intents)
+            if self.behavior
+            else ((human.goal.x, human.goal.y) for human in context.humans)
+        )
+        for human, motion, (goal_x, goal_y) in zip(
+            context.humans, motions, goals, strict=True
+        ):
+            distance = hypot(goal_x - human.pose.x, goal_y - human.pose.y)
             vx, vy = motion.velocity.linear_x, motion.velocity.linear_y
             speed = hypot(vx, vy)
             limit = (

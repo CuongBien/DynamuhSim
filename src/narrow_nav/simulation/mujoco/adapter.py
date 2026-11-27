@@ -30,12 +30,14 @@ from ..collision_monitor import contact_events
 from ..depth_config import DEPTH_FRAME_ID, DEPTH_SENSOR_ID
 from ..entity_registry import EntityRegistry
 from ..human_motion import heading_from_velocity
+from ..lidar_config import LIDAR_FRAME_ID, LIDAR_SENSOR_ID
 from ..robot_controller import DriveProfile
 from ..world_builder import BuiltWorld
 from ..world_geometry import GEOMETRY_TOLERANCE_M, WorldCollision
 from .depth_camera import D435iCapture
 from .geometry import collision_geometry
 from .human_visuals import HumanVisuals
+from .lidar_sensor import Lidar2DCapture
 
 _BAD_WARNINGS = (
     mujoco.mjtWarning.mjWARN_BADQPOS,
@@ -59,6 +61,7 @@ class MuJoCoAdapter:
         self._visuals: HumanVisuals | None = None
         self._depth: D435iCapture | None = None
         self._depth_context: mujoco.MjrContext | None = None
+        self._lidar: Lidar2DCapture | None = None
 
     @property
     def version(self) -> str:
@@ -111,6 +114,7 @@ class MuJoCoAdapter:
         if self._depth is not None:
             self._depth.close()
             self._depth = None
+        self._lidar = None
         self._model, self._data = model, data
         self._drive, self._registry = drive, registry
         self._robot_body = model.body(registry.robot).id
@@ -168,24 +172,51 @@ class MuJoCoAdapter:
         self._check_human_pose(data)
         self._metadata = metadata
         truth = self._extract(metadata.stamp(0))
-        if scene.depth_camera is None:
-            return AdapterSnapshot(truth)
-        if self._depth is None:
-            self._depth = D435iCapture(
-                model,
-                f"{scene.scene.robot.entity_id}/depth_camera",
-                scene.depth_camera,
-                context=self._depth_context,
+        samples, clean_depth, clean_lidar = [], [], []
+        frames = [WORLD_FRAME, ROBOT_BASE_FRAME]
+        if scene.depth_camera is not None:
+            if self._depth is None:
+                self._depth = D435iCapture(
+                    model,
+                    f"{scene.scene.robot.entity_id}/depth_camera",
+                    scene.depth_camera,
+                    context=self._depth_context,
+                )
+            seed = next(
+                stream.seed
+                for stream in sensor_seeds
+                if stream.sensor_id == DEPTH_SENSOR_ID
             )
-        seed = next(
-            stream.seed
-            for stream in sensor_seeds
-            if stream.sensor_id == DEPTH_SENSOR_ID
-        )
-        self._depth.noise.reset(seed)
-        sample, clean = self._depth.capture(model, data, 0)
+            self._depth.noise.reset(seed)
+            sample, clean = self._depth.capture(model, data, 0)
+            samples.append(sample)
+            clean_depth.append(clean)
+            frames.append(DEPTH_FRAME_ID)
+        if scene.lidar is not None:
+            if self._lidar is None:
+                self._lidar = Lidar2DCapture(
+                    model,
+                    f"{scene.scene.robot.entity_id}/base_scan_origin",
+                    scene.lidar,
+                )
+            lidar_seed = next(
+                stream.seed
+                for stream in sensor_seeds
+                if stream.sensor_id == LIDAR_SENSOR_ID
+            )
+            self._lidar.noise.reset(lidar_seed)
+            lidar_sample, clean_scan = self._lidar.capture(model, data, 0)
+            samples.append(lidar_sample)
+            clean_lidar.append(clean_scan)
+            frames.append(LIDAR_FRAME_ID)
+        if not samples:
+            return AdapterSnapshot(truth)
         return AdapterSnapshot(
-            truth, (sample,), (WORLD_FRAME, ROBOT_BASE_FRAME, DEPTH_FRAME_ID), (clean,)
+            truth,
+            tuple(samples),
+            tuple(frames),
+            tuple(clean_depth),
+            tuple(clean_lidar),
         )
 
     @staticmethod
@@ -340,8 +371,9 @@ class MuJoCoAdapter:
         previous_yaw = self._yaw(data, self._robot_body)
         delta_yaw = 0.0
         contacts = []
-        samples, clean_frames = [], []
+        samples, clean_frames, clean_scans = [], [], []
         depth = self._depth
+        lidar = self._lidar
         blocked = 0
         visual_time_ns = start.time_ns
         visual_xy = initial_xy
@@ -401,16 +433,26 @@ class MuJoCoAdapter:
                 sample, clean = depth.capture(model, data, time_ns)
                 samples.append(sample)
                 clean_frames.append(clean)
+            if lidar is not None and time_ns % lidar.profile.period_ns == 0:
+                lidar_sample, clean_scan = lidar.capture(model, data, time_ns)
+                samples.append(lidar_sample)
+                clean_scans.append(clean_scan)
         self._check_human_pose(data)
         truth = self._extract(end)
+        frames = [WORLD_FRAME, ROBOT_BASE_FRAME]
+        if depth is not None:
+            frames.append(DEPTH_FRAME_ID)
+        if lidar is not None:
+            frames.append(LIDAR_FRAME_ID)
         snapshot = (
             AdapterSnapshot(
                 truth,
                 tuple(samples),
-                (WORLD_FRAME, ROBOT_BASE_FRAME, DEPTH_FRAME_ID),
+                tuple(frames),
                 tuple(clean_frames),
+                tuple(clean_scans),
             )
-            if depth is not None
+            if (depth is not None or lidar is not None)
             else AdapterSnapshot(truth)
         )
         return AdapterStepResult(snapshot, delta_yaw, tuple(contacts), blocked)
@@ -419,5 +461,6 @@ class MuJoCoAdapter:
         if self._depth is not None:
             self._depth.close()
             self._depth = None
+        self._lidar = None
         self._data = self._model = self._metadata = self._rng = None
         self._visuals = None

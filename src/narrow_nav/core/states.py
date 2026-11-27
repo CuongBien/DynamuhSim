@@ -127,6 +127,24 @@ class CleanDepthFrame:
             raise ContractError("clean depth requires a two-dimensional image and mask")
 
 
+@dataclass(frozen=True, slots=True)
+class CleanLidarScan:
+    """Privileged noise-free 2D LiDAR ranges in the scanner frame at capture time."""
+
+    sample_index: int
+    capture_time_ns: int
+    frame_id: str
+    payload: SensorPayload
+
+    def __post_init__(self) -> None:
+        integer(self.sample_index, "sample_index")
+        integer(self.capture_time_ns, "capture_time_ns")
+        identifier(self.frame_id, "frame_id")
+        payload = require_type(self.payload, SensorPayload, "clean lidar payload")
+        if len(payload.shape) != 1 or payload.valid_mask is None:
+            raise ContractError("clean lidar requires a one-dimensional scan and mask")
+
+
 def _validate_humans(humans: tuple[HumanState, ...], stamp: SnapshotMetadata) -> None:
     require_type(humans, tuple, "humans")
     for human in humans:
