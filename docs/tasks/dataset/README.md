@@ -1,0 +1,68 @@
+# DynamuhSim — Bộ TASK triển khai dataset Local + Colab
+
+**Nguồn:** PBL6 DOCX (2), P1–P5; repository `https://github.com/CuongBien/DynamuhSim/tree/mujoco`, SHA audit `eea92801ef7e653fbae0e37c9503f5fe1a0cccaf`; TASK 08F và TASK 09 Entry Contract. Các nội dung orchestration, feasibility witnesses, resume/merge và data scaling là yêu cầu triển khai hoặc đề xuất mới từ trao đổi với researcher, không phải schema gốc. Chưa thực thi test repo hay Colab.
+
+## Cách sử dụng
+
+1. Mở repository trong Codex, đưa DOCX gốc vào workspace hoặc đính kèm. Chọn model GPT-6.2 và reasoning effort High nếu giao diện Codex có tùy chọn tương ứng. Không có yêu cầu phải dùng một tên model nội bộ cụ thể.
+2. Chạy từng file `TASK_*.md` theo dependency. Mỗi file đã chứa hợp đồng thực thi chung, có thể copy toàn bộ. Không gửi cả bộ một lượt. Nếu 09.00 đã xong, dùng prompt 09.00 kiểm delta, không làm lại vô ích.
+3. Đọc báo cáo và xác nhận gate trước khi chạy task phụ thuộc. Task độc lập có thể làm song song bằng các nhánh/worktree riêng và tích hợp có test; nếu làm một mình, thứ tự file là thứ tự triển khai tham chiếu. 09.03/04/05 có thể làm song song, 09.06 hoàn thiện cross-sensor; 09.07–09.09 phụ thuộc observation/planner.
+4. Chạy preflight Colab sớm; sau khi có recorder và collection manager, chạy notebook production. Colab không có nghĩa physics tự động chạy GPU. Mỗi máy thu range riêng, xuất immutable shard, coordinator merge/verify, không dùng live SQLite chung qua Drive.
+5. Chỉ thu số episode researcher chỉ định sau 09.13. Cơ chế batch/resume không yêu cầu phải thu 10000 ngay. Quy mô pilot và release là cấu hình.
+
+## Release protocol
+
+- Cùng logical episode plan, split assignment và compatible release; stable planned ID, separate attempt IDs. Không đổi seed/config vì episode bị collision. Không overwrite valid canonical record.
+- 1–100 Local, 101–200 Colab là ví dụ; có thể đảo hoặc chia ranges khác. Checkpoint từng shard nhỏ (gợi ý 10), commit sau read-back verify; mất phiên chỉ retry episode chưa durable. Một coordinator hợp nhất catalog, phát hiện conflict. Không auto-resume đồng thời nếu không có reservation.
+- Tập 2000 và 10000: xác định rõ số tổng vs số train. Nếu giữ split cuối 8000/500/500/1000 thì full evaluation đã cần 2000 episode; muốn 2000 train + fixed eval phải thu ít nhất 4000 tổng. Nếu chỉ thu 2000 tổng để train thử, đó là pilot hoặc cần chốt fixed eval nhỏ hơn từ đầu. Không tự điều chỉnh test theo kết quả model.
+- Các case thành công/thất bại đều giữ nếu dữ liệu hợp lệ. Không ép outcome, không ép người hành xử phi vật lý. Tách case infeasible do giới hạn điều hướng khỏi lỗi baseline và lỗi simulator.
+
+## Gate chính
+
+| Gate | Tasks | Điều kiện |
+|---|---|---|
+| G0 | 09.00, 09.00E | Mapping + native preflight Local, Colab riêng |
+| G1 | 09.01–09.03 | Plan ổn định, interaction feasibility, human profiles, GT |
+| G2 | 09.04–09.06 | Sensors, calibration, causal observations |
+| G3 | 09.07–09.10 | Fair MPPI, full trace, branch labels, evaluation |
+| G4 | 09.11, 09.11B, 09.11C | Atomic recorder, resume, cross-platform merge |
+| G5 | 09.12–09.13 | Valid windows, split/QA, native pilot |
+| G6 | 09.14–09.15 | Immutable releases + WM training handoff |
+
+## CLI mục tiêu (chưa phải code hiện hành)
+
+```bash
+# Local: assigned range
+python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --start-episode 1 --end-episode 100 --batch-size 100 --checkpoint-every 10 --output-dir ./datasets
+# Colab: assigned disjoint range, local scratch + persistent destination (interface final do 09.11C)
+python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --start-episode 101 --end-episode 200 --batch-size 100 --checkpoint-every 10 --output-dir /content/datasets
+# Sau reconcile catalog, một coordinator mới dùng auto-resume:
+python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --count 100 --resume --output-dir ./datasets
+```
+
+CLI cụ thể cần được task 09.11B/09.11C triển khai và ghi rõ trong README; các lệnh trên là ví dụ contract. Colab không được chỉ lưu ở `/content` nếu muốn bền vững.
+
+## Danh sách TASK
+
+| TASK | Tên | Dependency |
+|---|---|---|
+| 09.00 | Schema-to-code alignment & decision register | TASK 08F; DOCX gốc |
+| 09.00E | Local & Colab runtime preflight | 09.00 (phần liên quan runtime) |
+| 09.01 | Interaction-centric scenario generator & master episode plan | 09.00; 09.00E Local cho test native |
+| 09.02 | Human cooperation H1–H3 & realistic motion diversity | 09.01; backend preflight |
+| 09.03 | Ground truth & label primitives | 09.01; 09.02 cho behavior labels |
+| 09.04 | Depth D435i & LiDAR simulation | 09.00E; 09.00 decision liên quan calibration |
+| 09.05 | IMU, wheel encoders & odometry | 09.00E; core/runtime |
+| 09.06 | Causal sensor synchronization, visibility & tracking | 09.03, 09.04, 09.05 |
+| 09.07 | Fair MPPI baseline & physical interaction fixtures | 09.01, 09.04–09.06 |
+| 09.08 | MPPI planning trace recorder | 09.07 |
+| 09.09 | Closed-loop interaction & counterfactual action branches | 09.02, 09.06, 09.07, 09.08 |
+| 09.10 | Termination, interaction events & evaluation | 09.01, 09.03; 09.07/09.09 cho fixtures |
+| 09.11 | Unified episode runner, writer & reader | 09.01–09.10 (các gate bắt buộc) |
+| 09.11B | Incremental collection manager, resume & cross-machine merge | 09.01, 09.11 |
+| 09.11C | Colab production adapter & notebook | 09.00E, 09.11B |
+| 09.12 | World Model windows, incremental index & fixed splits | 09.11B, 09.09, 09.03, 09.06 |
+| 09.13 | Interaction pilot, QA & Local–Colab acceptance | 09.01–09.12; 09.11C Colab gate nếu dùng cloud |
+| 09.14 | Production incremental collection & immutable releases | 09.13 production gate |
+| 09.15 | Data-scaling readiness & Sim-to-Real validation handoff | 09.12, 09.13; snapshot from 09.14 |
+

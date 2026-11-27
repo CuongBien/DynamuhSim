@@ -1,6 +1,6 @@
 # 01 · Ranh giới module
 
-Runtime có bộ điều phối episode, điều khiển drivetrain, adapter MuJoCo và bộ dựng MJCF. `src/narrow_nav/humans/` chứa registry và backend `scripted`. Thư mục `humans/` ở gốc checkout chứa demo hình ảnh Quaternius. Bảng dưới mô tả quyền sở hữu, gồm cả các phần dự kiến. [API runtime](05_MUJOCO_RUNTIME.md) · [Lộ trình](../ROADMAP.md)
+Runtime có bộ điều phối episode, điều khiển drivetrain, adapter MuJoCo và bộ dựng MJCF. `src/narrow_nav/humans/` chứa registry cho `scripted`, ORCA, SFM, AVM và CSM V2. Thư mục `humans/` ở gốc checkout chứa demo hình ảnh Quaternius. Bảng dưới mô tả quyền sở hữu, gồm cả các phần dự kiến. [API runtime](05_MUJOCO_RUNTIME.md) · [Lộ trình](../ROADMAP.md)
 
 ## Nền tảng mô phỏng
 
@@ -27,7 +27,7 @@ Entry point `simulation.record_depth` ghi episode D435i từ API runtime. Adapte
 | **prediction** · `src/narrow_nav/prediction/` | Lịch sử quan sát/feature và chuỗi hành động robot được cấp trước khi suy luận. Huấn luyện nhận nhãn qua dataset. | Dự báo quỹ đạo, occupancy và uncertainty theo thời điểm tới 3 giây. Không dùng hành động thực thi tương lai làm input lúc suy luận. |
 | **risk** · `src/narrow_nav/risk/` | Dự báo, uncertainty, frame và thông tin đường đi hợp lệ. | Risk Map có thời điểm gốc, frame và bước thời gian. Không đọc sensor native hay sửa mô phỏng. |
 | **navigation** · `src/narrow_nav/navigation/` | Quan sát, nhiệm vụ và Risk Map nếu biến thể được cấu hình dùng. | `RobotAction` yêu cầu. Chỉ biết cổng và dữ liệu công bố. |
-| **evaluation** · `src/narrow_nav/evaluation/` | Manifest, kênh quan sát/lệnh và ground truth qua cổng kiểm định. | Metric, báo cáo cặp đối chứng và điều kiện loại mẫu. Không đưa nhãn vào vòng điều khiển. |
+| **evaluation** · `src/narrow_nav/evaluation/` (mở rộng) | Manifest, kênh quan sát/lệnh và ground truth qua cổng kiểm định. Hiện có runner, metrics và báo cáo benchmark hành vi người. | Metric, báo cáo cặp đối chứng và điều kiện loại mẫu. Không đưa nhãn vào vòng điều khiển. |
 | **ROS 2 integration** · `ros2_ws/src/` | Sensor và lệnh qua hợp đồng công bố, ánh xạ frame/thời gian riêng ở biên. | Bridge đổi message sang kiểu dự án và ngược lại. `core` và runtime MuJoCo không phụ thuộc ROS 2. |
 
 Hợp đồng phiên bản đầu tiên cho runtime nằm trong [state/action](../schemas/STATE_AND_ACTION_SCHEMA.md) và [episode](../schemas/EPISODE_SCHEMA.md). Module tương lai sẽ bổ sung schema chuyên ngành khi được triển khai.

@@ -2,6 +2,8 @@
 
 Dự án nghiên cứu dự đoán quỹ đạo di chuyển của người để cải thiện lập kế hoạch đường đi cho robot tự hành trong không gian hẹp. Nghiên cứu bắt đầu từ các tình huống như hành lang, cửa hẹp và giao cắt khuất tầm nhìn. MuJoCo là engine duy nhất để mô phỏng chuyển động và cảm biến.
 
+Hướng hiện tại là Action-Conditioned World Model + MPPI trên robot Mecanum. Đặc tả P1–P5 bao gồm dự báo quỹ đạo người (M1), occupancy BEV tương lai (M2) và mức hợp tác H1–H3 (M3). [Lộ trình](docs/ROADMAP.md) · [Audit TASK 09.00](docs/reports/dataset/TASK_09_00_REPORT.md)
+
 ## Trạng thái
 
 **Hiện tại.** Runtime MuJoCo headless hỗ trợ robot vi sai hoặc mecanum. Smoke chọn một backend người cho episode qua `humans=`, với các lựa chọn scripted, ORCA, SFM, AVM và CSM V2. Ba model sau dùng bridge JuPedSim. Python caller inject backend khi tạo engine để chạy profile active. `MuJoCoEngine()` giữ người tại pose spawn. Profile `sensors=d435i` trên mecanum hoạt động cùng profile active hoặc stationary. [Runtime](docs/architecture/05_MUJOCO_RUNTIME.md) · [Depth D435i](docs/MUJOCO_D435I_DEPTH.md) · [Môi trường backend](docs/setup/HUMAN_MODELS_ENV.md)

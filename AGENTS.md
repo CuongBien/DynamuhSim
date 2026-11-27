@@ -37,3 +37,30 @@ Xem hợp đồng từng module và vị trí của module tương lai trong [ra
 - Trước khi kết thúc, kiểm tra `git status --short`, `git diff --check` và nội dung `git diff`. Đọc cả nội dung tệp untracked thuộc task vì `git diff` mặc định bỏ qua chúng. Chỉ stage/commit khi được yêu cầu và chỉ chọn tệp liên quan. Viết commit message nêu thay đổi có thể kiểm chứng.
 - Không sửa, xóa hoặc lấy lại mã và asset từ nhánh khác để làm nền cho task. Bảo vệ thay đổi sẵn có của người dùng và các gitlink. Không đưa secret, dữ liệu cảm biến thô, log, output, checkpoint hay dữ liệu nhận dạng cá nhân vào Git. Chỉ đưa fixture nhỏ đã được rà soát vào test.
 - Mỗi episode ghi `episode_id`, `run_id`, `episode_seed`, phiên bản schema, commit và trạng thái dirty, cấu hình đã resolve cùng fingerprint, phiên bản phần mềm/backend/MuJoCo, fingerprint MJCF/asset và kết quả kết thúc. Tách các luồng ngẫu nhiên theo mục đích theo [schema episode](docs/schemas/EPISODE_SCHEMA.md).
+
+## TASK 09 — Research Dataset Development
+
+### Authoritative specification
+
+- `docs/research/PBL6_DATASET_SPECIFICATION.docx`
+
+### Implementation instructions
+
+- `docs/tasks/dataset/README.md`
+- `docs/tasks/dataset/COMMON_CONTRACT.md`
+- `docs/tasks/dataset/TASK_09_*.md`
+
+### Execution rules
+
+1. Read the authoritative research specification and COMMON_CONTRACT.md before implementing any TASK 09 work.
+2. Read the selected task specification and relevant reports from previously completed tasks.
+3. Preserve the researcher-defined P1–P5 episode schema.
+4. Reuse existing validated implementations whenever possible.
+5. Implement only the selected task scope.
+6. Execute the required unit, integration, simulation, and regression tests.
+7. Report actual test results, limitations, and unresolved blockers.
+8. Save the task report under `docs/reports/dataset/`.
+9. Do not proceed automatically to subsequent tasks.
+10. Do not commit or push without explicit researcher authorization.
+
+All dataset collection implementations must preserve deterministic episode identities, incremental collection, cross-platform compatibility, data integrity, and scientific reproducibility.

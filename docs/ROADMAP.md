@@ -1,26 +1,27 @@
 # Lộ trình NarrowNav
 
-**Hiện tại · TASK 03. Việc tiếp theo · TASK 04A.** Runtime MuJoCo đã chạy headless với robot vi sai và mecanum. Người trong scenario vẫn đứng tại spawn. `humans=scripted` chọn YAML, adapter hiện chỉ thực thi lệnh bánh robot. Profile D435i và recorder depth đã có. LiDAR, IMU và odometry vẫn chờ TASK 04B. [Thu depth D435i](MUJOCO_D435I_DEPTH.md) [Runtime hiện tại](architecture/05_MUJOCO_RUNTIME.md)
+Hướng nghiên cứu hiện tại là **Action-Conditioned World Model + MPPI** trên MuJoCo với robot Mecanum. World Model dự báo quỹ đạo người (M1), occupancy BEV tương lai (M2) và nhóm hợp tác H1–H3 (M3). MPPI dùng quan sát có sẵn tại thời điểm quyết định và, khi tích hợp dự báo, dùng Risk Map đã căn thời gian.
 
-| Task dự kiến | Đầu ra và điều kiện chuyển bước |
+## Tiến độ
+
+Runtime MuJoCo có điều khiển vi sai/Mecanum, backend người active qua registry, provenance, GT và contact. D435i là kênh cảm biến đã công bố; recorder hiện hành ghi depth với lệnh twist cố định và người đứng yên. Benchmark Human Navigation 08F là bằng chứng đối chứng với giới hạn nghiên cứu đã ghi. [Runtime](architecture/05_MUJOCO_RUNTIME.md) · [Thu depth](MUJOCO_D435I_DEPTH.md) · [Nghiệm thu 08F](reports/human_models/TASK_08F_REPORT.md)
+
+TASK 09.00 đối chiếu đặc tả P1–P5 với mã nguồn. TASK 09.01 bắt đầu từ bộ sinh kịch bản, định danh và hình học đã có. Xem các quyết định còn mở trước khi khóa profile khởi tạo. [Ma trận P1–P5](schemas/EPISODE_IMPLEMENTATION_MATRIX.md) · [Đầu vào TASK 09.01](reports/dataset/TASK_09_00_REPORT.md#đầu-vào-task-0901)
+
+## Sensor và Dataset
+
+| Task | Đầu ra dự kiến |
 | --- | --- |
-| TASK 01 · Nền tảng Python | Package `core`, kiểu dữ liệu và cổng v1, cấu hình Hydra, lệnh xuất YAML đã resolve và test đơn vị cho các hợp đồng. |
-| TASK 02 · MJCF và hình học tham số | Dựng ba world, robot vi sai và người mocap. Biên dịch headless, đo hình học collision và kiểm chứng chuyển động bánh xe trong fixture. |
-| TASK 03 · Runtime episode | Dựng reset/step, limiter, snapshot và contact. Kiểm thử vi sai và mecanum với người mocap đứng yên. |
-| TASK 04A · Hành vi người | Nối `scripted` vào runtime, kiểm chứng người đi tới đích và cách đo tiếp xúc. Sau đó chạy ORCA và Social Force như các đối chứng độc lập. |
-| TASK 04B · Cảm biến và lưu episode | Kiểm định depth, LiDAR, odometry và IMU cho profile thu dữ liệu. Ghi và đọc lại episode theo manifest với các kênh quan sát, lệnh và nhãn tách biệt. |
-| TASK 04C · Dataset hành vi | Chạy pilot sau khi đạt 04A và 04B. Kiểm tra các nhánh hành động robot, chất lượng nhãn và split theo nhóm tình huống. Chốt quy mô và tiêu chí QA trước khi sinh dữ liệu huấn luyện. |
-| TASK 05 · Dự báo | Huấn luyện và chấm baseline cùng Action-Conditioned World Model cho horizon tới 3 giây. Khóa giao thức đánh giá uncertainty. |
-| TASK 06 · Điều hướng | Tích hợp Risk Map, PPO no-WM, WM-PPO và biên ROS 2 cho đối chứng Nav2/MPPI trên MuJoCo. Báo kết quả cùng tập đánh giá giữ lại. |
-| TASK 07 · Robot thực | Kiểm định giao tiếp, frame, thời gian và điều kiện vận hành. Đo chênh lệch mô phỏng–thực theo cùng nhiệm vụ. |
-
-## TASK 04A · Việc cần làm ngay
-
-1. Dùng `worlds=corridor`, `scenarios=head_on` và `humans=scripted`. Giữ robot đứng yên, đặt `simulation.observation_sensors=[]` và `simulation.human_control_dt_ns=50000000` để người cùng nhịp 50 ms với robot mặc định. Nối `HumanControllerBackend` vào vòng reset/step, áp giới hạn tốc độ/gia tốc và thực thi vận tốc trong adapter. Fixture đạt khi `human_01` đi rồi dừng trong dung sai của goal, tuân giới hạn chuyển động, không nhảy pose và cho kết quả lặp lại với cùng seed.
-2. Kiểm chứng đường đo tiếp xúc và khoảng hở trên các fixture người–robot, người–tường và người–người. Phân biệt tiếp xúc solver với phép đo hình học. Sau đó tích hợp ORCA và Social Force, dùng cùng scene và cơ chế thực thi. Mỗi run chọn một backend cho toàn bộ người.
-3. Chạy pilot hành vi với lệnh robot cố định. So sánh backend trên cùng kích thích từ robot. Để đo phản ứng với hành động robot, giữ backend cố định và so hai nhánh tiến/dừng từ cùng điều kiện ban đầu. Mở rộng sang né/nhường hoặc lùi và các bố cục khác sau khi cặp đầu tiên được kiểm chứng. [Giao thức hành vi](protocols/HUMAN_BEHAVIOR_PROTOCOL.md) · [Kiểm định mô phỏng](protocols/SIMULATION_VALIDATION_PROTOCOL.md)
+| 09.01 → 09.03 | Khởi tạo và provenance, profile H1–H3, trích xuất GT và oracle kiểm định. |
+| 09.04 → 09.06 | Depth/LiDAR, IMU/encoder/odometry, căn đồng hồ và track người từ sensor. Các profile cảm biến có thể phát triển song song. |
+| 09.07 → 09.08 | MPPI baseline từ đầu vào được phép và bản ghi trace lập kế hoạch. |
+| 09.09 → 09.10 | Nhánh thực thi vật lý từ prefix chung, điều kiện dừng và đánh giá episode. |
+| 09.11 → 09.12 | Writer/reader thống nhất, split theo nhóm trước khi cắt cửa sổ. Lưới 10 Hz với 21 mốc quan sát, 20 khoảng quá khứ và 30 khoảng lệnh tương lai, giữ nhịp native ở kênh nguồn. |
+| 09.13 → 09.14 | Pilot, kiểm dữ liệu/nhãn/leakage và thu tập đầy đủ sau nghiệm thu pilot. |
+| Sau TASK 09 | Huấn luyện và đánh giá World Model, tích hợp Risk Map vào MPPI, kiểm chứng trên robot thật. ROS 2 là biên tích hợp. |
 
 ## TASK 04B–04C · Từ schema đến dataset
 
-- Có thể thiết kế schema, kiểm thử writer/reader bằng fixture kỹ thuật và phát triển cảm biến song song với 04A. Đầu ra `smoke.json` chỉ tóm tắt một lần chạy kiểm tra. Pilot thu dữ liệu nghiên cứu bắt đầu ở 04C, sau khi có hành vi tương tác đã kiểm chứng và luồng quan sát/lưu trữ đạt yêu cầu.
-- Giữ timestamp và nhịp gốc của từng kênh. Mục tiêu cho mẫu World Model là lịch sử 2 giây, nhãn tới 3 giây trên lưới 10 Hz. Gán split theo nhóm tình huống trước khi cắt cửa sổ và giữ các nhánh cùng trạng thái gốc trong cùng split. Chốt ngân sách episode theo scenario, quy mô và tỷ lệ split trên kết quả pilot. Ngân sách mặc định 20 giây hiện thuộc cấu hình smoke. [Schema episode](schemas/EPISODE_SCHEMA.md) · [Kiểm định mô phỏng](protocols/SIMULATION_VALIDATION_PROTOCOL.md)
+Các mốc TASK 01–03 xây dựng nền tảng Python, MJCF và vòng đời headless. TASK 04A–04C trong lộ trình ban đầu mô tả hành vi người và tiến trình từ sensor tới dataset. Lộ trình điều hướng cũ đề xuất PPO no-WM, WM-PPO và đối chứng hệ thống Nav2/MPPI. [Lịch sử đối chứng](research/BASELINE_MATRIX.md#phương-án-lịch-sử)
+
+Hợp đồng bàn giao 08F lưu trạng thái của snapshot đối chứng. Trạng thái runtime và cổng vào hiện hành nằm trong audit TASK 09.00. [Bàn giao 08F](handoff/TASK_09_ENTRY_CONTRACT.md) · [Audit và đầu vào TASK 09.01](reports/dataset/TASK_09_00_REPORT.md#đầu-vào-task-0901)

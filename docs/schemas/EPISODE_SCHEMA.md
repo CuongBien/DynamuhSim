@@ -2,6 +2,8 @@
 
 Hợp đồng logic `schema_version = 1` cho episode mô phỏng. Mỗi episode ghi một lần thử reset và các step thành công liên tục của đúng một scenario. Recorder D435i triển khai tập kênh dưới đây bằng JSONL và NPZ. [Thu depth D435i](../MUJOCO_D435I_DEPTH.md) · [Lộ trình](../ROADMAP.md)
 
+Đặc tả nghiên cứu P1–P5 của TASK 09 có phạm vi rộng hơn hợp đồng runtime và định dạng recorder hiện tại. Ma trận audit liệt kê yêu cầu từng trường, năng lực đã có, điểm khác và task phụ trách. [Ma trận triển khai](EPISODE_IMPLEMENTATION_MATRIX.md)
+
 Trong TASK 01, `EpisodeConfig` giữ `scenario_id`, `episode_seed`, `control_dt_ns`, `physics_dt_ns`, `duration_ns` và phiên bản schema. Bước điều khiển phải chia hết cho bước vật lý, thời lượng phải chia hết cho bước điều khiển. `max_ticks` và `timestamp(tick)` được suy ra từ các trường này.
 
 `EpisodeMetadata` là header dùng trước reset, gồm `run_id`, `episode_ordinal`, `config`, `config_sha256`, `git_commit` và `git_dirty`. Nó tạo `episode_id` và `stamp(tick)` cho các bản ghi. Bảng bên dưới quy định manifest hoàn chỉnh khi có runtime và persistence, gồm thông tin tài nguyên, phiên bản và kết quả kết thúc được thu thập trong run.
@@ -38,9 +40,9 @@ Một manifest nối các kênh theo episode ID. Bản ghi step bắt đầu ở
 
 Tách kênh quan sát, lệnh `requested/limited` và kênh kiểm định gồm ground truth, `executed`, tiếp xúc. Đánh giá hoặc tạo nhãn có thể join bằng episode ID và tick. Reader cho suy luận chỉ lấy dữ liệu có quyền và có thời điểm sẵn sàng không muộn hơn tick quyết định. Tách split theo episode và nhóm scenario/seed đã khai báo trước khi tạo cửa sổ thời gian để tránh chia sẻ các đoạn chồng lấn giữa tập.
 
-TASK 04C tạo cửa sổ cho mô hình trên lưới 10 Hz từ bản ghi giữ nhịp gốc. Các episode và nhánh robot từ cùng trạng thái gốc dùng chung một split. Chuỗi lệnh ứng viên dùng làm input phải có sẵn tại mốc quyết định. Chuyển động robot và người đo được sau mốc đó thuộc kênh nhãn hoặc kiểm định. [Luồng dữ liệu](../architecture/02_DATA_FLOW.md)
+TASK 09.12 sẽ tạo cửa sổ World Model trên lưới 10 Hz từ các kênh giữ nhịp gốc. Các episode và nhánh robot từ cùng trạng thái gốc dùng chung một split. Chuỗi lệnh ứng viên dùng làm input phải có sẵn tại mốc quyết định. Chuyển động robot và người đo được sau mốc đó thuộc kênh nhãn hoặc kiểm định. [Luồng dữ liệu](../architecture/02_DATA_FLOW.md)
 
-Profile kiểm định người xuất GT trên các mốc nguyên 100 ms từ snapshot hợp lệ, giữ nhịp physics, điều khiển và contact gốc. Khi dùng TTC footprint, tại mốc đo dùng vị trí tương đối `p` (m) và vận tốc tương đối `v` (m/s) trong `world`. TTC là thời gian không âm nhỏ nhất `t` thỏa `‖p + v t‖ ≤ r_a + r_b`, bằng 0 nếu đã giao lấn hoặc chạm và vô cực về mặt toán học nếu hai footprint không gặp nhau theo mô hình vận tốc hằng. Jerk là đạo hàm gia tốc theo thời gian, đơn vị m/s³. Tầng evaluation phải công bố cửa sổ đo, quy tắc sai phân và cách biểu diễn TTC vô cực khi ghi file. Các định nghĩa này không thêm trường v1. [Timing và hình học](../protocols/HUMAN_MODELS_TIMING_GEOMETRY.md)
+Profile kiểm định người xuất GT trên các mốc nguyên 100 ms từ snapshot hợp lệ, giữ nhịp physics, điều khiển và contact gốc. Khi dùng TTC footprint, tại mốc đo dùng vị trí tương đối `p` (m) và vận tốc tương đối `v` (m/s) trong `world`. TTC là thời gian không âm nhỏ nhất `t` thỏa `‖p + v t‖ ≤ r_a + r_b`, bằng 0 nếu đã giao lấn hoặc chạm và vô cực về mặt toán học nếu hai footprint không gặp nhau theo mô hình vận tốc hằng. Jerk là đạo hàm gia tốc theo thời gian, đơn vị m/s³. Tầng evaluation phải công bố cửa sổ đo, quy tắc sai phân và cách biểu diễn TTC vô cực khi ghi file. Các định nghĩa này không thêm trường v1. [Metric benchmark](../benchmarks/METRICS_AND_THRESHOLDS.md)
 
 ## Kết thúc và lỗi
 
