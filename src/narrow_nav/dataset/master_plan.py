@@ -1,0 +1,350 @@
+"""Immutable logical plan records, independent of runtime, workers and batch size."""
+
+import json
+import os
+from collections import Counter, defaultdict
+from copy import deepcopy
+from hashlib import sha256
+from itertools import product
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from narrow_nav.core.metadata import EpisodeMetadata
+from narrow_nav.core.seed import derive_seed, make_rng
+from narrow_nav.core.validation import integer, uint64
+from narrow_nav.evaluation.scenario_cards import fingerprint
+
+GENERATOR_VERSION = "p1-v1"
+STREAMS = ("spawn", "sensor", "robot_policy", "human_backend", "engine")
+
+
+def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+class MasterEpisodePlan:
+    def __init__(self, catalog):
+        if (
+            catalog.get("schema_version") != 1
+            or catalog.get("generator_version") != GENERATOR_VERSION
+            or catalog.get("catalog_sha256")
+            != fingerprint(
+                {
+                    key: value
+                    for key, value in catalog.items()
+                    if key != "catalog_sha256"
+                }
+            )
+        ):
+            raise ValueError("catalog schema or fingerprint mismatch")
+        self.catalog = deepcopy(catalog)
+        profile = self.catalog["profile"]
+        self.catalog_sha256 = self.catalog["catalog_sha256"]
+        self.master_seed = uint64(profile["master_seed"])
+        self.evaluation_families = {
+            split: integer(profile["evaluation_families"][split], f"{split} families")
+            for split in ("validation", "test")
+        }
+        self.anchor_ns = integer(
+            profile["branch_anchor_candidate_ns"], "branch anchor ns", minimum=1
+        )
+        self.schedules = tuple(
+            sorted(
+                profile["branch_schedules"].items(),
+                key=lambda item: (item[0] != "reference", item[0]),
+            )
+        )
+        interventions = [fingerprint(schedule) for _, schedule in self.schedules]
+        if not interventions or len(set(interventions)) != len(interventions):
+            raise ValueError("branch schedules must be nonempty and distinct")
+        self.cases = self.catalog["cases"]
+        profiles = profile["unqualified_cooperation_profiles"]
+        backends = profile["backends"]
+        self.assignments = tuple(
+            (profiles[(backend_index + phase) % len(profiles)], backend)
+            for phase in range(len(profiles))
+            for backend_index, backend in enumerate(backends)
+        )
+        if not self.cases or not self.assignments:
+            raise ValueError("plan needs cases, backends and candidate profiles")
+        self.plan_id = fingerprint(
+            (GENERATOR_VERSION, self.catalog_sha256, self.master_seed)
+        )
+
+    def snapshot_size(self, requested_size):
+        """Round a positive size up to the boundary of an entire paired family."""
+        size = integer(requested_size, "requested size", minimum=1)
+        family_size = len(self.schedules)
+        return ((size + family_size - 1) // family_size) * family_size
+
+    def record(self, logical_index):
+        index = integer(logical_index, "logical index", minimum=1)
+        family_index, member = divmod(index - 1, len(self.schedules))
+        cycle, case_index = divmod(family_index, len(self.cases))
+        case = self.cases[case_index]
+        profile, backend = self.assignments[
+            (cycle + case_index // 6 + case_index % 6) % len(self.assignments)
+        ]
+        split = (
+            "validation"
+            if family_index < self.evaluation_families["validation"]
+            else (
+                "test"
+                if family_index < sum(self.evaluation_families.values())
+                else "train"
+            )
+        )
+        name, intervention = self.schedules[member]
+        family_id = fingerprint((self.plan_id, "family", family_index + 1))
+        seed = int.from_bytes(
+            sha256(
+                f"narrow_nav/{GENERATOR_VERSION}/{self.master_seed}/{family_index + 1}".encode()
+            ).digest()[:8],
+            "big",
+        )
+        scope_seeds = {
+            stream: {"global": derive_seed(seed, stream)} for stream in STREAMS
+        }
+        runtime = deepcopy(case["base_runtime_config"])
+        runtime["seed"] = seed
+        runtime["humans"] = deepcopy(case["backend_configs"][backend])
+        rng_provenance, people = {}, []
+        for actor in runtime["scenarios"]["humans"]:
+            entity_id = actor["id"]
+            scope = f"entity.{entity_id}"
+            rng = make_rng(seed, "spawn", scope)
+            scope_seeds["spawn"][scope] = derive_seed(seed, "spawn", scope)
+            offset = rng.random() * case["spawn_jitter_m"][entity_id]
+            displacement = [
+                component * offset
+                for component in case["spawn_jitter_direction"][entity_id]
+            ]
+            for axis, value in enumerate(displacement):
+                actor["initial_pose"][axis] += value
+            pact = case["actors"][entity_id]
+            pose = [*pact["pose_world_m_rad"]]
+            for axis, value in enumerate(displacement):
+                pose[axis] += value
+            rng_provenance[entity_id] = {
+                "scope": scope,
+                "draw_count": 1,
+                "offset_world_xy_m": displacement,
+            }
+            people.append(
+                {
+                    "entity_id": entity_id,
+                    "group_id": pact["group_id"],
+                    "pose_world_m_rad": pose,
+                    "goal_world_m": pact["goal_world_m"],
+                    "initial_velocity_world_mps_radps": pact[
+                        "initial_velocity_world_mps_radps"
+                    ],
+                    "preferred_speed_mps": pact["preferred_speed_mps"],
+                    "cooperation_profile_candidate": profile,
+                }
+            )
+        branch = {
+            "name": name,
+            "anchor_candidate_ns": self.catalog["profile"][
+                "branch_anchor_candidate_ns"
+            ],
+            "schedule": intervention,
+            "qualification": "PLANNED_ONLY",
+        }
+        branch["schedule_id"] = fingerprint((self.anchor_ns, intervention))
+        config_hash = fingerprint(runtime)
+        geom = self.catalog["geometry_by_layout_id"][case["layout_id"]]
+        robot = case["actors"]["robot"]
+        result = {
+            "schema_version": 1,
+            "generator_version": GENERATOR_VERSION,
+            "logical_index": index,
+            "planned_id": fingerprint((family_id, branch["schedule_id"])),
+            "episode_seed": seed,
+            "seed_streams": scope_seeds,
+            "rng_provenance": {
+                "spawn": {"generator": "random.Random", "actors": rng_provenance},
+                "runtime_rng": "Reset with recorded stream seeds; in-episode state belongs to TASK 09.09.",
+            },
+            "branch_family_id": family_id,
+            "split_group_id": family_id,
+            "split": split,
+            "branch": branch,
+            "execution_key": fingerprint((config_hash, branch["schedule_id"])),
+            "catalog_sha256": self.catalog_sha256,
+            "provenance_ref": "catalog.provenance",
+            "case_id": case["case_id"],
+            "scenario_card_id": case["scenario_card_id"],
+            "interaction": case["interaction"],
+            "world_id": case["world_id"],
+            "layout_id": case["layout_id"],
+            "geometry_sha256": case["geometry_sha256"],
+            "corridor_geometry": case["corridor_geometry"],
+            "navigable_area_m2": geom["navigable_area_m2"],
+            "shortest_feasible_path_m": case["shortest_feasible_path_m"],
+            "timeout_s": case["timeout_s"],
+            "robot_init_state": robot,
+            "human_init_state": {
+                "people_count": case["people_count"],
+                "actors": people,
+            },
+            "feasibility_class": case["feasibility"]["classification"],
+            "backend": backend,
+            "cooperation_profile_candidate": profile,
+            "release_eligibility": "REQUIRES_TASK_09_02",
+            "resolved_runtime_config": runtime,
+            "config_sha256": config_hash,
+        }
+        return deepcopy(result)
+
+    def records(self, first, last):
+        integer(first, "first logical index", minimum=1)
+        integer(last, "last logical index", minimum=first)
+        return (self.record(index) for index in range(first, last + 1))
+
+    def header(self, requested_size):
+        return {
+            "schema_version": 1,
+            "generator_version": GENERATOR_VERSION,
+            "plan_id": self.plan_id,
+            "catalog_sha256": self.catalog_sha256,
+            "requested_size": requested_size,
+            "record_count": self.snapshot_size(requested_size),
+            "family_size": len(self.schedules),
+            "evaluation_families": dict(self.evaluation_families),
+            "qualification": "PROVISIONAL_LOCAL",
+        }
+
+    def verify_snapshot(self, path, *, window=None):
+        """Regenerate each record, check its identity/order and reject duplicates."""
+        seen = set()
+        with path.open(encoding="utf-8") as snapshot:
+            header = json.loads(snapshot.readline())
+            if header != self.header(header["requested_size"]):
+                raise ValueError("snapshot header does not match the frozen plan")
+            if window is not None and not 1 <= window <= header["record_count"]:
+                raise ValueError("prefix is outside the snapshot")
+            counts = Coverage(self, window or header["record_count"])
+            for index, line in enumerate(snapshot, 1):
+                if index > header["record_count"]:
+                    raise ValueError("snapshot contains extra records")
+                actual = json.loads(line)
+                key = actual["execution_key"]
+                if key in seen:
+                    raise ValueError(f"duplicate execution key at index {index}")
+                seen.add(key)
+                if canonical_json(actual) != canonical_json(self.record(index)):
+                    raise ValueError(
+                        f"snapshot record {index} differs from the frozen plan"
+                    )
+                if index <= counts.size:
+                    counts.add(actual)
+            if len(seen) != header["record_count"]:
+                raise ValueError("snapshot ended before the declared count")
+        return {
+            "header": header,
+            "coverage": counts.report(),
+            "verified_records": len(seen),
+        }
+
+    def write_snapshot(self, destination, requested_size, *, previous=None):
+        header = self.header(requested_size)
+        if previous is not None:
+            old = self.verify_snapshot(previous)["header"]
+            if header["record_count"] <= old["record_count"]:
+                raise ValueError("extend requires a larger whole-family snapshot")
+        write_new_jsonlines(
+            destination, header, self.records(1, header["record_count"])
+        )
+        return header
+
+
+class Coverage:
+    """Account for present, eligible-but-missing, and out-of-catalog combinations."""
+
+    def __init__(self, plan, size):
+        self.size = size
+        self.plan = plan
+        self.marginals = defaultdict(Counter)
+        self.present = set()
+
+    def add(self, record):
+        values = {
+            "card": record["scenario_card_id"],
+            "backend": record["backend"],
+            "profile_candidate": record["cooperation_profile_candidate"],
+            "split": record["split"],
+            "width_m": str(record["corridor_geometry"]["corridor_width_m"]),
+            "interaction": record["interaction"],
+            "feasibility": record["feasibility_class"],
+            "people_count": str(record["human_init_state"]["people_count"]),
+        }
+        for name, value in values.items():
+            self.marginals[name][value] += 1
+        self.present.add(
+            (
+                record["case_id"],
+                record["backend"],
+                record["cooperation_profile_candidate"],
+            )
+        )
+
+    def report(self):
+        eligible = {
+            (case["case_id"], backend, profile)
+            for case in self.plan.cases
+            for profile, backend in self.plan.assignments
+        }
+        widths = self.plan.catalog["profile"]["widths_m"]
+        present_widths = {
+            (case["interaction"], case["corridor_geometry"]["corridor_width_m"])
+            for case in self.plan.cases
+        }
+        outside = (
+            set(product({interaction for interaction, _ in present_widths}, widths))
+            - present_widths
+        )
+        return {
+            "record_count": self.size,
+            "marginals": dict(self.marginals),
+            "eligible_combinations": len(eligible),
+            "observed_combinations": len(self.present),
+            "missing_catalog_combinations": sorted(eligible - self.present),
+            "out_of_catalog_interaction_width_combinations": sorted(outside),
+            "fixed_eval_included": self.size
+            >= sum(self.plan.evaluation_families.values()) * len(self.plan.schedules),
+            "cooperation_qualification": "All H1/H2/H3 allocations are candidates until TASK 09.02.",
+        }
+
+
+def write_new_jsonlines(destination: Path, header, records=()):
+    """Publish a complete scratch artifact atomically without replacing any file."""
+    with NamedTemporaryFile(
+        mode="w", dir=destination.parent, encoding="utf-8", newline="\n"
+    ) as tmp:
+        tmp.write(canonical_json(header) + "\n")
+        for record in records:
+            tmp.write(canonical_json(record) + "\n")
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, destination)
+
+
+def attempt_key(record, metadata: EpisodeMetadata):
+    """Bind a real reset ID to a plan member while enforcing its seed."""
+    if metadata.config.episode_seed != record["episode_seed"]:
+        raise ValueError("runtime attempt seed disagrees with the planned record")
+    if metadata.config_sha256 != _runtime_config_hash(
+        record["resolved_runtime_config"]
+    ):
+        raise ValueError("runtime attempt config disagrees with the planned record")
+    return f"{record['planned_id']}/{metadata.episode_id}"
+
+
+def _runtime_config_hash(resolved):
+    # Runtime v1 fingerprints sorted YAML. The plan independently locks canonical
+    # JSON to make the portable execution identity insensitive to YAML formatting.
+    from omegaconf import OmegaConf
+
+    yaml = OmegaConf.to_yaml(OmegaConf.create(resolved), resolve=True, sort_keys=True)
+    return sha256(yaml.encode()).hexdigest()

@@ -1,24 +1,32 @@
 # Lộ trình NarrowNav
 
-Hướng nghiên cứu hiện tại là **Action-Conditioned World Model + MPPI** trên MuJoCo với robot Mecanum. World Model dự báo quỹ đạo người (M1), occupancy BEV tương lai (M2) và nhóm hợp tác H1–H3 (M3). MPPI dùng quan sát có sẵn tại thời điểm quyết định và, khi tích hợp dự báo, dùng Risk Map đã căn thời gian.
+Hướng nghiên cứu hiện tại là **Action-Conditioned World Model + MPPI** trên MuJoCo với robot Mecanum. World Model dự báo quỹ đạo người (M1), occupancy BEV tương lai (M2) và nhóm hợp tác H1–H3 (M3). Kiểm định MPPI baseline dùng quan sát có sẵn tại thời điểm quyết định trước khi tích hợp Risk Map từ dự báo.
 
 ## Tiến độ
 
 Runtime MuJoCo có điều khiển vi sai/Mecanum, backend người active qua registry, provenance, GT và contact. D435i là kênh cảm biến đã công bố; recorder hiện hành ghi depth với lệnh twist cố định và người đứng yên. Benchmark Human Navigation 08F là bằng chứng đối chứng với giới hạn nghiên cứu đã ghi. [Runtime](architecture/05_MUJOCO_RUNTIME.md) · [Thu depth](MUJOCO_D435I_DEPTH.md) · [Nghiệm thu 08F](reports/human_models/TASK_08F_REPORT.md)
 
-TASK 09.00 đối chiếu đặc tả P1–P5 với mã nguồn. TASK 09.01 bắt đầu từ bộ sinh kịch bản, định danh và hình học đã có. Xem các quyết định còn mở trước khi khóa profile khởi tạo. [Ma trận P1–P5](schemas/EPISODE_IMPLEMENTATION_MATRIX.md) · [Đầu vào TASK 09.01](reports/dataset/TASK_09_00_REPORT.md#đầu-vào-task-0901)
+TASK 09.00 đã closeout 19 quyết định. Cổng Local 09.00E đã đạt cho fixture native của 09.01. Cổng Colab chưa chạy và áp dụng trước khi phân công thu trên Colab. [Ma trận P1–P5](schemas/EPISODE_IMPLEMENTATION_MATRIX.md) · [Đầu vào TASK 09.01](reports/dataset/TASK_09_00_REPORT.md#đầu-vào-task-0901) · [Báo cáo 09.00E](reports/dataset/TASK_09_00E_REPORT.md)
+
+TASK 09.01 có catalog P1 theo sáu Card, validator chạy MuJoCo và Master Episode Plan bảo toàn prefix. Đầu vào kỹ thuật Local cho 09.02 gồm các case tương tác, roster và profile H1–H3 ở trạng thái ứng viên. [Báo cáo TASK 09.01](reports/dataset/TASK_09_01_REPORT.md)
 
 ## Sensor và Dataset
 
 | Task | Đầu ra dự kiến |
 | --- | --- |
-| 09.01 → 09.03 | Khởi tạo và provenance, profile H1–H3, trích xuất GT và oracle kiểm định. |
+| 09.00, 09.00E | Đối chiếu schema, ghi quyết định và kiểm tra môi trường chạy thật trên Local và Colab theo từng cổng riêng. |
+| 09.01 | P1 và Master Episode Plan đã qua cổng Local. Giữ catalog cùng checksum khi mở rộng plan. |
+| 09.02 → 09.03 | Kiểm profile H1–H3 theo backend, trích xuất GT và oracle kiểm định. |
 | 09.04 → 09.06 | Depth/LiDAR, IMU/encoder/odometry, căn đồng hồ và track người từ sensor. Các profile cảm biến có thể phát triển song song. |
-| 09.07 → 09.08 | MPPI baseline từ đầu vào được phép và bản ghi trace lập kế hoạch. |
+| 09.07 → 09.08 | MPPI baseline không WM từ đầu vào được phép và bản ghi trace lập kế hoạch. Phạm vi baseline dùng tiến, giảm tốc, chờ, dịch ngang và quay theo giới hạn đã duyệt. Tìm hốc và recovery lùi chủ động nằm ngoài phạm vi. |
 | 09.09 → 09.10 | Nhánh thực thi vật lý từ prefix chung, điều kiện dừng và đánh giá episode. |
-| 09.11 → 09.12 | Writer/reader thống nhất, split theo nhóm trước khi cắt cửa sổ. Lưới 10 Hz với 21 mốc quan sát, 20 khoảng quá khứ và 30 khoảng lệnh tương lai, giữ nhịp native ở kênh nguồn. |
-| 09.13 → 09.14 | Pilot, kiểm dữ liệu/nhãn/leakage và thu tập đầy đủ sau nghiệm thu pilot. |
+| 09.11, 09.11B, 09.11C | Runner/writer/reader thống nhất, thu tăng dần và resume theo plan, merge các shard bất biến. Colab dùng cùng collector với profile runtime đã qua cổng tương thích. |
+| 09.12 | Gán split theo nhóm từ plan trước khi cắt cửa sổ. Lưới 10 Hz có 21 mốc quan sát, 20 khoảng hành động quá khứ, 30 khoảng lệnh ứng viên và 30 state tương lai. Kênh nguồn giữ nhịp native. |
+| 09.13 → 09.14 | Pilot, kiểm dữ liệu/nhãn/leakage và chỉ thu theo quy mô researcher yêu cầu sau khi qua cổng production. Chốt release bất biến theo membership và checksum. |
+| 09.15 | Bàn giao data scaling với tập đánh giá cố định, các tập train lồng nhau và giao thức kiểm định sim-to-real. |
 | Sau TASK 09 | Huấn luyện và đánh giá World Model, tích hợp Risk Map vào MPPI, kiểm chứng trên robot thật. ROS 2 là biên tích hợp. |
+
+[Danh mục TASK 09](tasks/dataset/README.md) · [Hợp đồng chung](tasks/dataset/COMMON_CONTRACT.md) · [Định danh, plan và release](schemas/EPISODE_SCHEMA.md#hợp-đồng-vận-hành-dự-kiến-trong-task-09)
 
 ## TASK 04B–04C · Từ schema đến dataset
 

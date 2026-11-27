@@ -16,3 +16,14 @@ def inspect_world(
             world.mjcf, world.visual_assets, allow_rotated_walls=allow_rotated_walls
         )
     return inspect_mjcf(world, allow_rotated_walls=allow_rotated_walls)
+
+
+def inspect_actors(world: BuiltWorld):
+    """Return geometry and copied footprint data at the authored initial pose."""
+    from .mujoco.geometry import inspect_actor_geometry
+
+    roster = (
+        world.scene.robot.entity_id,
+        *(human.entity_id for human in world.scene.humans),
+    )
+    return inspect_actor_geometry(world.mjcf, world.visual_assets, roster)

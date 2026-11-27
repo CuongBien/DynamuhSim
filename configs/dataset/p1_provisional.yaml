@@ -1,0 +1,58 @@
+schema_version: 1
+profile_id: p1_provisional_v1
+widths_m: [0.9, 1.2, 1.5, 1.7, 1.9, 2.1]
+planning_margin_m: 0.05
+pbl6_reference_actor_widths_m: [0.35, 0.60]
+# Social evaluation belongs to TASK 09.10/09.13.
+personal_space_m: null
+timeout_factor: 2.0
+timeout_reference_speed_mps: 0.35
+spawn_jitter_m: 0.04
+human_preferred_speed_mps:
+  default: 0.8
+  robot_overtaking: 0.7
+  following: 0.7
+  pedestrian_overtaking: 1.1
+witness_speed_mps:
+  default_robot: 0.45
+  robot_overtaking: {robot: 0.55, human: 0.35}
+  pedestrian_overtaking: {robot: 0.35}
+  following: {robot: 0.40, human: 0.45}
+backends: [orca, sfm_jupedsim, avm_jupedsim, csm_jupedsim]
+unqualified_cooperation_profiles: [H1, H2, H3]
+master_seed: 901
+# Engineering fixture allocation in family units, pending research release approval.
+evaluation_families: {validation: 6, test: 6}
+branch_schedules:
+  reference: {relative_intervention: null}
+  hold: {relative_intervention: {start_ns: 0, duration_ns: 1000000000, body_twist: [0.0, 0.0, 0.0]}}
+branch_anchor_candidate_ns: 2000000000
+robot_scope:
+  forward: true
+  lateral: true
+  yaw: true
+  passing_bay_search: false
+  active_reverse_recovery: false
+  vx_note: Signed realized velocity remains observable. No reversing intervention is scheduled.
+  planner_map: null
+cards:
+  FA_Corridor_Passing:
+    binding: FA_Corridor_Passing/critical/advance
+    interactions: [head_on]
+  ND_Doorway_Passing:
+    binding: ND_Doorway_Passing/critical/advance
+    interactions: [doorway_wait]
+  BC_Corner_Turn:
+    binding: BC_Corner_Turn/critical/advance
+    interactions: [blind_corner]
+  IN_Crossing_Paths:
+    binding: IN_Crossing_Paths/critical/advance
+    interactions: [crossing]
+  OT_Same_Direction:
+    binding: OT_Same_Direction/critical/advance/robot_overtaking
+    interactions: [robot_overtaking, pedestrian_overtaking, following]
+    subtype_bindings:
+      pedestrian_overtaking: OT_Same_Direction/critical/advance/pedestrian_overtaking
+  MG_Small_Group:
+    binding: MG_Small_Group/critical/advance
+    interactions: [small_group]

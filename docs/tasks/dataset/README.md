@@ -1,6 +1,6 @@
 # DynamuhSim — Bộ TASK triển khai dataset Local + Colab
 
-**Nguồn:** PBL6 DOCX (2), P1–P5; repository `https://github.com/CuongBien/DynamuhSim/tree/mujoco`, SHA audit `eea92801ef7e653fbae0e37c9503f5fe1a0cccaf`; TASK 08F và TASK 09 Entry Contract. Các nội dung orchestration, feasibility witnesses, resume/merge và data scaling là yêu cầu triển khai hoặc đề xuất mới từ trao đổi với researcher, không phải schema gốc. Chưa thực thi test repo hay Colab.
+Nguồn gồm PBL6 DOCX (2), P1–P5, snapshot audit `eea92801ef7e653fbae0e37c9503f5fe1a0cccaf`, TASK 08F và hợp đồng TASK 09. Orchestration, feasibility witnesses, resume/merge và data scaling là yêu cầu triển khai bổ sung từ researcher. Closeout 09.00 và preflight 09.00E Local đã có bằng chứng. Cổng Colab chờ chạy thực tế. [Closeout](../../reports/dataset/TASK_09_00_REPORT.md) · [Kết quả và workflow 09.00E](../../reports/dataset/TASK_09_00E_REPORT.md)
 
 ## Cách sử dụng
 
@@ -28,6 +28,10 @@
 | G4 | 09.11, 09.11B, 09.11C | Atomic recorder, resume, cross-platform merge |
 | G5 | 09.12–09.13 | Valid windows, split/QA, native pilot |
 | G6 | 09.14–09.15 | Immutable releases + WM training handoff |
+
+## CLI Master Episode Plan đã có
+
+Từ repository root, dùng `python -m scripts.dataset.plan` với `qualify`, `dry-run`, `build`, `extend` hoặc `inspect`. Chạy `qualify` bằng native runtime Local và dùng cùng catalog đóng băng cho mọi tiến trình lập kế hoạch. Hướng dẫn, lệnh tái lập và kết quả 09.01 nằm trong báo cáo. Các nhánh và H1–H3 tại đây là kế hoạch kiểm định. [Báo cáo TASK 09.01](../../reports/dataset/TASK_09_01_REPORT.md)
 
 ## CLI mục tiêu (chưa phải code hiện hành)
 

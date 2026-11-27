@@ -1,0 +1,734 @@
+"""Build and qualify provisional P1 scenario templates against MuJoCo collision geometry."""
+
+import hashlib
+import json
+import subprocess
+from collections import defaultdict
+from importlib.metadata import version
+from itertools import combinations, pairwise
+from math import ceil, dist, isclose, pi
+from pathlib import Path
+
+from omegaconf import OmegaConf, read_write
+from shapely.geometry import LineString
+
+from narrow_nav.core.validation import finite, positive
+from narrow_nav.evaluation.scenario_cards import CARD_IDS, compile_plan, fingerprint
+from narrow_nav.humans.jupedsim_bridge.geometry import build_walkable
+from narrow_nav.simulation.configuration import compose_config, validate_scene_config
+from narrow_nav.simulation.geometry_inspector import inspect_actors, inspect_world
+from narrow_nav.simulation.world_builder import build_world
+
+from .geometry import (
+    BUFFER_GUARD_M,
+    TOLERANCE_M,
+    Footprint,
+    centre_space,
+    centreline_order_proof,
+    pair_clearance,
+    shortest_path,
+    survey_sections,
+    timed_route,
+)
+from .master_plan import GENERATOR_VERSION
+
+PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
+
+
+def _source_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _actor(entity_id, x, y, goal_x, goal_y, yaw=0.0):
+    return {"id": entity_id, "initial_pose": [x, y, yaw], "goal": [goal_x, goal_y]}
+
+
+def _roster(code, interaction, width):
+    lane = min(0.36, width / 2 - 0.33)
+    if code == "FA":
+        robot = _actor("robot", -3.0, -lane, 3.0, -lane)
+        people = [_actor("human_01", 2.6, lane, -4.0, lane, -pi)]
+        if width == PBL6_WIDTHS_M[0]:
+            people.append(_actor("human_02", 3.6, lane, -3.0, lane, -pi))
+        return robot, people
+    if code == "ND":
+        waiting_y = -0.9 if interaction == "doorway_wait" else 0.0
+        return (
+            _actor("robot", -2.65, waiting_y, 2.65, 0),
+            [_actor("human_01", 1.85, 0, -3.75, 0, -pi)],
+        )
+    if code == "BC":
+        turn_x = 5.0 - width / 2
+        return (
+            _actor("robot", 0.85, -lane, turn_x + lane / 2, 2.7),
+            [_actor("human_01", turn_x - lane / 2, 3.65, 1.75, lane, -pi / 2)],
+        )
+    if code == "IN":
+        return (
+            _actor("robot", -1.65, 0, 2.65, 0),
+            [_actor("human_01", 0, -3.1, 0, 3.1, pi / 2)],
+        )
+    if code == "OT":
+        if interaction == "following":
+            robot = _actor("robot", -2.5, 0, 2.6, 0)
+            human = _actor("human_01", -1, 0, 3.8, 0)
+        elif interaction == "pedestrian_overtaking":
+            robot = _actor("robot", -2.0, -lane, 2.5, -lane)
+            human = _actor("human_01", -3.25, lane, 4.7, lane)
+        else:
+            robot = _actor("robot", -2.4, -lane, 4.2, -lane)
+            human = _actor("human_01", -1.4, lane, 3.8, lane)
+        return robot, [human]
+    if code == "MG":
+        count = 3 + PBL6_WIDTHS_M.index(width) % 3
+        lane = width / 2 - 0.33
+        robot = _actor("robot", -4.0, 0, 4.0, 0)
+        people = [
+            _actor("human_01", -2.9, -lane, 4.0, -lane),
+            _actor("human_02", -2.05, -lane, 4.85, -lane),
+            *(
+                _actor(
+                    f"human_{index:02d}",
+                    -1.1 + (index - 3) * 0.95,
+                    lane,
+                    -4.1 + (index - 3) * 0.75,
+                    lane,
+                    -pi,
+                )
+                for index in range(3, count + 1)
+            ),
+        ]
+        return robot, people
+    raise ValueError(f"unsupported Scenario Card {code}")
+
+
+def _runtime_config(repo, card, binding, interaction, width, backend, human_speed):
+    code = card["id"][:2]
+    # Reuse the world selection and Card scenario binding only. Historical commands,
+    # aperture and density are deliberately confined to the locked 08F fixtures.
+    world_mount = tuple(
+        item
+        for item in binding["overrides"]
+        if item.startswith(
+            (
+                "worlds=",
+                "worlds.length_m=",
+                "worlds.passing_bay_width_m=",
+                "worlds.passing_bay_center_x_m=",
+                "corridor_width=",
+                "scenarios.id=",
+            )
+        )
+    )
+    if not any(item == f"scenarios.id={card['runtime_id']}" for item in world_mount):
+        raise ValueError(f"benchmark runtime ID disagrees with {card['id']}")
+    width_override = (
+        f"corridor_width.width_m={width}"
+        if code in ("ND", "IN")
+        else f"worlds.width_m={width}"
+    )
+    robot, people = _roster(code, interaction, width)
+
+    def actor_override(actor):
+        fields = ",".join(
+            f"{key}:{json.dumps(value) if not isinstance(value, str) else value}"
+            for key, value in actor.items()
+        )
+        return "{" + fields + "}"
+
+    speed_field = "speed_mps" if backend == "orca" else "desired_speed"
+    return compose_config(
+        repo / "configs",
+        overrides=(
+            *world_mount,
+            width_override,
+            f"humans={backend}",
+            "robots=mecanum_robot",
+            "simulation.observation_sensors=[]",
+            "simulation.human_visuals=proxy",
+            f"scenarios.robot={actor_override(robot)}",
+            f"scenarios.humans=[{','.join(actor_override(person) for person in people)}]",
+            f"humans.{speed_field}={human_speed}",
+        ),
+    )
+
+
+def _routes(code, interaction, actors):
+    routes = {
+        actor.entity_id: [(actor.pose.x, actor.pose.y), (actor.goal.x, actor.goal.y)]
+        for actor in actors
+    }
+    r, h = routes[actors[0].entity_id], routes[actors[1].entity_id]
+    if interaction == "doorway_wait":
+        r.insert(1, (-0.85, 0.0))
+    elif code == "BC":
+        r.insert(1, (r[-1][0], r[0][1]))
+        h.insert(1, (h[0][0], h[-1][1]))
+    return routes
+
+
+def _surveys(code, routes, walkable):
+    robot, human = tuple(routes.values())[:2]
+    if code == "BC":
+        return [
+            survey_sections(walkable, "approach", 0, (robot[0][0], robot[1][0]), 0.0),
+            survey_sections(walkable, "turn_exit", 1, (0.0, robot[-1][1]), robot[1][0]),
+        ]
+    limit = [p[0] for p in robot]
+    spans = [
+        survey_sections(
+            walkable,
+            "doorway" if code == "ND" else "main",
+            0,
+            (min(limit), max(limit)),
+            0.0,
+        )
+    ]
+    if code == "IN":
+        spans.append(
+            survey_sections(walkable, "cross_arm", 1, (human[0][1], human[-1][1]), 0.0)
+        )
+    return spans
+
+
+def _scene_checks(actors, footprints, spaces, polygon, routes, margin, max_jitter):
+    """Check endpoints separately, every fixed-yaw sweep and seeded start bounds."""
+    paths, jitter, starts = {}, {}, {}
+    for actor in actors:
+        actor_id = actor.entity_id
+        points = routes[actor_id]
+        footprint = footprints[actor_id]
+        physical_space = centre_space(polygon, footprint.radius_m)
+        path = shortest_path(physical_space, points[0], points[-1])
+        if path is None:
+            raise ValueError(f"{actor_id} lacks a static actor route")
+        yaw = actor.pose.yaw
+        for xy in (points[0], points[-1]):
+            if not polygon.contains(footprint.at(xy, yaw)):
+                raise ValueError(f"{actor_id} has invalid spawn or goal footprint")
+
+        def min_wall_clearance(polyline, radius_m):
+            return min(
+                LineString((a, b)).distance(polygon.boundary) - radius_m
+                for a, b in pairwise(polyline)
+            )
+
+        wall_slack = min_wall_clearance(path, footprint.radius_m)
+        if wall_slack <= TOLERANCE_M or not all(
+            polygon.contains(footprint.sweep(a, b, yaw)) for a, b in pairwise(path)
+        ):
+            raise ValueError(
+                f"{actor_id} reference path fails swept clearance ({wall_slack:.6g} m)"
+            )
+        nominal_sweeps = min_wall_clearance(
+            points, footprint.radius_m
+        ) > margin + TOLERANCE_M and all(
+            spaces[actor_id].covers(LineString((a, b)))
+            and polygon.contains(footprint.sweep(a, b, yaw))
+            for a, b in pairwise(points)
+        )
+        paths[actor_id] = {
+            "static_shortest_path_xy_m": path,
+            "static_shortest_path_m": sum(dist(a, b) for a, b in pairwise(path)),
+            "static_path_lower_bound_m": dist(points[0], points[-1]),
+            "static_path_min_wall_clearance_m": wall_slack,
+            "interaction_route_xy_m": points,
+            "interaction_route_swept_clear": nominal_sweeps,
+            "planning_radius_m": footprint.radius_m + margin,
+        }
+        starts[actor_id] = footprint.at(points[0], yaw)
+        # Robot spawn immutable (so its SPL reference is invariant). Actor offsets
+        # shorten a validated first leg; no change to endpoints or to no-pass proof.
+        jitter[actor_id] = (
+            min(max_jitter, dist(*points[:2]) / 2)
+            if (actor is not actors[0] and nominal_sweeps)
+            else 0.0
+        )
+    for a, b in combinations(starts, 2):
+        if starts[a].distance(starts[b]) <= TOLERANCE_M:
+            raise ValueError(f"{a}/{b} have overlapping spawn footprints")
+        # Native runtime also checks its guard discs at reset. Bound displacement
+        # by the sum of the maximum offsets, even when their directions differ.
+        slack = dist(routes[a][0], routes[b][0]) - sum(
+            footprints[actor_id].radius_m + jitter[actor_id] for actor_id in (a, b)
+        )
+        if slack <= TOLERANCE_M:
+            raise ValueError(f"{a}/{b} are not separated across the spawn envelope")
+    return paths, jitter
+
+
+def _interaction_checks(
+    code,
+    interaction,
+    routes,
+    paths,
+    footprints,
+    jitter,
+    settings,
+    human_speed,
+    timeout,
+    walkable,
+    speed_limits,
+):
+    robot, human = tuple(routes)[:2]
+    params = settings["witness_speed_mps"]
+    selected = params.get(interaction, {})
+    speeds = {entity_id: selected.get("human", human_speed) for entity_id in routes}
+    speeds[robot] = selected.get("robot", params["default_robot"])
+    if interaction == "crossing":
+        # Conflict design: both actors aim for the same arrival time at the crossing.
+        speeds[robot] = speeds[human] * abs(routes[robot][0][0] / routes[human][0][1])
+    margin = settings["planning_margin_m"]
+    if any(
+        not 0
+        < finite(speed, "witness speed")
+        <= (speed_limits[0] if actor == robot else speed_limits[1])
+        for actor, speed in speeds.items()
+    ):
+        raise ValueError("witness speed must be positive and within the runtime cap")
+
+    result = {
+        "classification": "UNKNOWN",
+        "witness": None,
+        "infeasibility_proof": None,
+        "scope": "Fixed initial yaw, configured route family and effective speeds; no active reverse or bay search.",
+        "robot_human_spawn_los_clear": walkable.covers(
+            LineString((routes[robot][0], routes[human][0]))
+        ),
+    }
+    if code == "BC":
+        result["robot_turn_and_human_visible_at_robot_elbow"] = walkable.covers(
+            LineString((routes[robot][1], routes[human][0]))
+        )
+    if interaction == "doorway_centerline_counterexample":
+        proof = centreline_order_proof(
+            tuple(routes.values()), tuple(footprints.values())
+        )
+        if proof is None:
+            raise ValueError("doorway counterexample lacks an order proof")
+        result.update(
+            classification="INFEASIBLE_UNDER_DECLARED_CONSTRAINTS",
+            infeasibility_proof=proof,
+        )
+        return result
+    if not all(path["interaction_route_swept_clear"] for path in paths.values()):
+        result["reason"] = (
+            "At least one nominal interaction route lacks swept planning clearance."
+        )
+        return result
+
+    radii = {
+        actor: footprint.radius_m + margin for actor, footprint in footprints.items()
+    }
+    simultaneous = {
+        actor: timed_route(points, speeds[actor]) for actor, points in routes.items()
+    }
+    direct_slack, direct_limit = pair_clearance(simultaneous, radii, jitter)
+    result["simultaneous_min_pair_clearance_m"] = direct_slack
+    result["simultaneous_limiting_pair"] = direct_limit
+    candidates = [("SPATIALLY_FEASIBLE", simultaneous, 0.0)]
+    if interaction in ("doorway_wait", "crossing", "blind_corner"):
+        # Finishing first is sufficient for these fixtures. Retain the human
+        # at goal for the rest of the proof, so neither actor can disappear.
+        wait = simultaneous[human][-1][0]
+        candidates.append(
+            (
+                "TEMPORALLY_FEASIBLE",
+                {
+                    **simultaneous,
+                    robot: timed_route(routes[robot], speeds[robot], wait),
+                },
+                wait,
+            )
+        )
+    for label, schedules, wait in candidates:
+        slack, limiting = pair_clearance(schedules, radii, jitter)
+        finish = max(samples[-1][0] for samples in schedules.values())
+        if slack <= TOLERANCE_M or finish > timeout:
+            continue
+        result.update(
+            classification=label,
+            witness={
+                "method": "piecewise_linear_centre_paths_continuous_pair_distance",
+                "speeds_mps": speeds,
+                "robot_wait_s": wait,
+                "finish_s": finish,
+                "actor_timed_paths_world": schedules,
+                "min_pair_clearance_after_spawn_envelope_m": slack,
+                "limiting_pair": limiting,
+                "interpolation": "linear motion between waypoints, stationary before departure and after arrival",
+            },
+        )
+        if interaction == "doorway_wait":
+            human_start, human_end = routes[human]
+            door_centre_at_s = abs(human_start[0]) / speeds[human]
+            robot_start, approach, _ = routes[robot]
+            result["witness"]["doorway"] = {
+                "wait_xy_m": robot_start,
+                "human_centre_crosses_at_s": door_centre_at_s,
+                "human_staging_xy_m": human_end,
+                "robot_centre_crosses_at_s": wait
+                + (dist(robot_start, approach) + abs(approach[0])) / speeds[robot],
+            }
+        return result
+    result["reason"] = (
+        "No tested timed route has positive planning clearance within the timeout."
+    )
+    return result
+
+
+def _compile_case(repo, settings, card, binding_id, binding, interaction, width):
+    code = card["id"][:2]
+    declared_speeds = settings["human_preferred_speed_mps"]
+    human_speed = declared_speeds.get(interaction, declared_speeds["default"])
+    if not 0.7 <= human_speed <= 1.3:
+        raise ValueError("PBL6 preferred human speed must be within 1.0 ± 0.3 m/s")
+    base = _runtime_config(
+        repo, card, binding, interaction, width, settings["backends"][0], human_speed
+    )
+    world = build_world(base)
+    actors = (world.scene.robot, *world.scene.humans)
+    collision, measured = inspect_actors(world)
+    walkable = build_walkable(collision.planar_world())
+    polygon = walkable.native_polygon()
+    footprints = {
+        actor.entity_id: Footprint.from_measurement(
+            measured[actor.entity_id], actor.radius_m
+        )
+        for actor in actors
+    }
+    margin = settings["planning_margin_m"]
+    spaces = {
+        actor: centre_space(polygon, footprint.radius_m + margin)
+        for actor, footprint in footprints.items()
+    }
+    routes = _routes(code, interaction, actors)
+    paths, jitter = _scene_checks(
+        actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
+    )
+    sections = _surveys(code, routes, walkable)
+    opening = min(section["min_width_m"] for section in sections)
+    if not isclose(opening, width, abs_tol=TOLERANCE_M, rel_tol=0):
+        raise ValueError(f"{code}/{interaction} aperture {opening} != {width}")
+    robot_path = paths[actors[0].entity_id]
+    dt = base.simulation.control_dt_ns
+    ticks = ceil(
+        settings["timeout_factor"]
+        * robot_path["static_shortest_path_m"]
+        / settings["timeout_reference_speed_mps"]
+        * 1e9
+        / dt
+    )
+    with read_write(base):
+        base.experiments.duration_ns = ticks * dt
+    runtime = OmegaConf.to_container(base, resolve=True, throw_on_missing=True)
+    # Lock runtime backend defaults once, independent of batch size or host.
+    backend_configs = {}
+    for backend in settings["backends"]:
+        backend_config = OmegaConf.to_container(
+            OmegaConf.load(repo / "configs/humans" / f"{backend}.yaml"), resolve=True
+        )
+        backend_config["speed_mps" if backend == "orca" else "desired_speed"] = (
+            human_speed
+        )
+        if backend_config["backend"] != backend:
+            raise ValueError(f"inconsistent human backend config {backend}")
+        backend_configs[backend] = backend_config
+    runtime["humans"] = backend_configs[settings["backends"][0]]
+    actor_metadata = {}
+    for index, actor in enumerate(actors):
+        actor_id = actor.entity_id
+        foot = footprints[actor_id]
+        start = routes[actor_id][0]
+        compiled = measured[actor_id]
+        if not (
+            dist(compiled["compiled_root_xy_m"], start) <= TOLERANCE_M
+            and isclose(
+                compiled["compiled_root_yaw_rad"], actor.pose.yaw, abs_tol=TOLERANCE_M
+            )
+            and compiled["initial_velocity_world"] == [0.0, 0.0, 0.0]
+        ):
+            raise ValueError(f"native reset geometry mismatch for {actor_id}")
+        actor_metadata[actor_id] = {
+            "entity_id": actor_id,
+            "pose_world_m_rad": [*start, actor.pose.yaw],
+            "goal_world_m": list(routes[actor_id][-1]),
+            "initial_velocity_world_mps_radps": compiled["initial_velocity_world"],
+            "footprint": {
+                **compiled,
+                "runtime_guard_radius_m": actor.radius_m,
+                "outer_disc_radius_m": foot.radius_m,
+            },
+            "preferred_speed_mps": human_speed
+            if index
+            else settings["timeout_reference_speed_mps"],
+            "group_id": "group_01" if code == "MG" and index in (1, 2) else None,
+        }
+    # Validate the far bound in Hydra's authored frame as well as the surveyed world.
+    shifted = OmegaConf.create(runtime)
+    jitter_directions = {}
+    for raw in shifted.scenarios.humans:
+        actor_id = raw.id
+        a, b = routes[actor_id][:2]
+        norm = dist(a, b)
+        dx, dy = ((b[i] - a[i]) / norm for i in range(2))
+        jitter_directions[actor_id] = [dx, dy]
+        raw.initial_pose[0] += dx * jitter[actor_id]
+        raw.initial_pose[1] += dy * jitter[actor_id]
+    _, shifted_scene = validate_scene_config(shifted)
+    for actor in shifted_scene.humans:
+        actor_id = actor.entity_id
+        expected = [
+            a + b * jitter[actor_id]
+            for a, b in zip(
+                routes[actor_id][0], jitter_directions[actor_id], strict=True
+            )
+        ]
+        if dist(expected, (actor.pose.x, actor.pose.y)) > TOLERANCE_M:
+            raise ValueError("spawn jitter crosses a nonlinear authored resize band")
+
+    geometry_id = walkable.geometry_hash
+    layout_id = f"{runtime['worlds']['id']}_{geometry_id[:16]}"
+    geometry = {
+        "schema_version": 1,
+        "frame_id": "world",
+        "length_unit": "m",
+        "world_id": runtime["worlds"]["id"],
+        "layout_id": layout_id,
+        "geometry_sha256": geometry_id,
+        "static_projection_error_m": walkable.projection_error_m,
+        "navigable_area_m2": polygon.area,
+        "area_definition": "Compiled planar floor union minus static collision solids (zero-radius map).",
+        "robot_reference_centre_area_m2": centre_space(
+            polygon, footprints[actors[0].entity_id].radius_m
+        ).area,
+        "polygon_buffer_guard_m": BUFFER_GUARD_M,
+        "free_space_polygon_world_m": {
+            "exterior": tuple(polygon.exterior.coords),
+            "holes": [tuple(ring.coords) for ring in polygon.interiors],
+        },
+    }
+    feasibility = _interaction_checks(
+        code,
+        interaction,
+        routes,
+        paths,
+        footprints,
+        jitter,
+        settings,
+        human_speed,
+        runtime["experiments"]["duration_ns"] / 1e9,
+        polygon,
+        (base.robots.max_linear_speed_mps, base.scenarios.human_profile.max_speed_mps),
+    )
+    corridor = {
+        "corridor_width_m": width,
+        "min_effective_width_m": opening,
+        "bottlenecks": sections,
+        "planning_margin_per_actor_m": margin,
+        "personal_space_m": settings["personal_space_m"],
+        "pbl6_pair_screen": {
+            "reference_widths_m": settings["pbl6_reference_actor_widths_m"],
+            "reference_profile_slack_m": opening
+            - sum(settings["pbl6_reference_actor_widths_m"])
+            - 2 * margin,
+            "runtime_disc_profile_slack_m": opening
+            - 2 * (sum(actor.radius_m for actor in actors[:2]) + margin),
+            "formula": "width - robot_width - human_width - 2 * d_safe",
+        },
+        "transverse_slack_m": {
+            "body_y_at_zero_yaw": opening
+            - sum(measured[actor.entity_id]["body_y_width_m"] for actor in actors[:2]),
+            "rotation_independent_planning_slack": opening
+            - 2
+            * sum(
+                footprints[actor.entity_id].radius_m + margin for actor in actors[:2]
+            ),
+        },
+    }
+    return {
+        "case_id": f"{code.lower()}_{interaction}_w{round(width * 100):03d}",
+        "scenario_card_id": code,
+        "benchmark_card_id": card["id"],
+        "benchmark_binding_ref": binding_id,
+        "benchmark_binding_approval": binding["approval"],
+        "interaction": interaction,
+        "world_id": geometry["world_id"],
+        "layout_id": layout_id,
+        "geometry_sha256": geometry_id,
+        "corridor_geometry": corridor,
+        "shortest_feasible_path_m": robot_path["static_shortest_path_m"],
+        "timeout_s": runtime["experiments"]["duration_ns"] / 1e9,
+        "people_count": len(actors) - 1,
+        "actors": actor_metadata,
+        "actor_route_checks": paths,
+        "feasibility": feasibility,
+        "spawn_jitter_m": jitter,
+        "spawn_jitter_direction": jitter_directions,
+        "base_runtime_config": runtime,
+        "backend_configs": backend_configs,
+        "mjcf_sources_sha256": dict(world.source_sha256),
+        "prototype_model_sha256": hashlib.sha256(world.mjcf.encode()).hexdigest(),
+    }, geometry
+
+
+def compile_catalog(repo: Path, profile: Path):
+    """Freeze all geometry and runtime bases once. Planning thereafter is pure Python."""
+    settings = OmegaConf.to_container(
+        OmegaConf.load(profile), resolve=True, throw_on_missing=True
+    )
+    bindings_file = repo / "configs/benchmarks/bindings.yaml"
+    bindings = OmegaConf.to_container(OmegaConf.load(bindings_file), resolve=True)
+    historical = compile_plan(repo, 2, bindings)
+    if (
+        settings["schema_version"] != 1
+        or tuple(settings["widths_m"]) != PBL6_WIDTHS_M
+        or set(settings["cards"]) != set(CARD_IDS)
+        or set(settings["backends"]) != set(historical["matrix"]["backends"])
+    ):
+        raise ValueError(
+            "P1 catalog must preserve the research Card, width and engine rosters"
+        )
+    for field in ("planning_margin_m", "spawn_jitter_m"):
+        if finite(settings[field], field) < 0:
+            raise ValueError(f"{field} must be non-negative")
+    positive(settings["timeout_reference_speed_mps"], "timeout reference speed")
+    if settings["timeout_factor"] not in (1.5, 2.0):
+        raise ValueError("timeout factor must be 1.5 or 2.0 for PBL6")
+    if settings["personal_space_m"] is not None:
+        positive(settings["personal_space_m"], "personal space")
+    cases, layouts = [], {}
+    inventory = defaultdict(list)
+    for offset, card_id in enumerate(CARD_IDS):
+        item = settings["cards"][card_id]
+        widths = PBL6_WIDTHS_M[offset:] + PBL6_WIDTHS_M[:offset]
+        for interaction in item["interactions"]:
+            inventory[card_id].extend((interaction, width) for width in widths)
+        if card_id.startswith("ND"):
+            inventory[card_id].append(
+                ("doorway_centerline_counterexample", PBL6_WIDTHS_M[0])
+            )
+    # Round-robin Cards at each level. Secondary OT subtypes and the restricted ND
+    # case are inserted in the second round of card-specific reference conditions.
+    alternatives = {
+        "ND_Doorway_Passing": ("doorway_centerline_counterexample", 0.9),
+        "OT_Same_Direction": ("following", 2.1),
+    }
+    for card_id, item in alternatives.items():
+        inventory[card_id].remove(item)
+        inventory[card_id].insert(1, item)
+    for level in range(max(map(len, inventory.values()))):
+        for card_id in CARD_IDS:
+            if level >= len(inventory[card_id]):
+                continue
+            interaction, width = inventory[card_id][level]
+            entry = settings["cards"][card_id]
+            binding_id = entry.get("subtype_bindings", {}).get(
+                interaction, entry["binding"]
+            )
+            binding = bindings["conditions"][binding_id]
+            case, geometry = _compile_case(
+                repo,
+                settings,
+                historical["cards"][card_id],
+                binding_id,
+                binding,
+                interaction,
+                width,
+            )
+            cases.append(case)
+            layouts[geometry["layout_id"]] = geometry
+
+    def git(*args):
+        return subprocess.check_output(
+            ("git", "-C", str(repo), *args), text=True
+        ).strip()
+
+    proof_sources = (
+        "src/narrow_nav/dataset/scenarios.py",
+        "src/narrow_nav/dataset/geometry.py",
+        "src/narrow_nav/dataset/master_plan.py",
+        "src/narrow_nav/simulation/mujoco/geometry.py",
+        "src/narrow_nav/simulation/geometry_inspector.py",
+        "src/narrow_nav/simulation/world_builder.py",
+        "src/narrow_nav/simulation/configuration.py",
+        "src/narrow_nav/core/seed.py",
+    )
+    catalog = {
+        "schema_version": 1,
+        "generator_version": GENERATOR_VERSION,
+        "profile": settings,
+        "provenance": {
+            "git_commit": git("rev-parse", "HEAD"),
+            "git_dirty": bool(git("status", "--porcelain")),
+            "research_docx_sha256": _source_hash(
+                repo / "docs/research/PBL6_DATASET_SPECIFICATION.docx"
+            ),
+            "profile_sha256": _source_hash(profile),
+            "benchmark_bindings_sha256": _source_hash(bindings_file),
+            "benchmark_plan_manifest_sha256": historical["manifest_sha256"],
+            "source_sha256": {
+                name: _source_hash(repo / name) for name in proof_sources
+            },
+            "validation_packages": {
+                name: version(name)
+                for name in ("mujoco", "mujoco-core", "jupedsim", "pyrvo2", "shapely")
+            },
+        },
+        "cases": cases,
+        "geometry_by_layout_id": layouts,
+        "qualification": "PROVISIONAL_LOCAL",
+    }
+    catalog["catalog_sha256"] = fingerprint(catalog)
+    return catalog
+
+
+def prepare_episode(record, catalog, *, repo=None):
+    """Rebuild one locked P1 record for QA/runtime without exposing its oracle to the policy."""
+    if record["catalog_sha256"] != catalog["catalog_sha256"]:
+        raise ValueError("episode references a different catalog")
+    runtime = record["resolved_runtime_config"]
+    if (
+        fingerprint(runtime) != record["config_sha256"]
+        or runtime["seed"] != record["episode_seed"]
+    ):
+        raise ValueError("episode config fingerprint or seed mismatch")
+    case = next(
+        case for case in catalog["cases"] if case["case_id"] == record["case_id"]
+    )
+    config = OmegaConf.create(runtime)
+    world = (
+        build_world(config)
+        if repo is None
+        else build_world(config, mjcf_root=repo / "sim/mujoco")
+    )
+    if dict(world.source_sha256) != case["mjcf_sources_sha256"]:
+        raise ValueError("episode MJCF assets differ from qualified catalog")
+    if (
+        build_walkable(inspect_world(world).planar_world()).geometry_hash
+        != case["geometry_sha256"]
+    ):
+        raise ValueError("compiled episode world differs from qualified layout")
+    expected = {
+        actor["entity_id"]: actor
+        for actor in (record["robot_init_state"], *record["human_init_state"]["actors"])
+    }
+    actors = (world.scene.robot, *world.scene.humans)
+    if set(expected) != {actor.entity_id for actor in actors}:
+        raise ValueError("episode actor roster differs from locked P1")
+    for actor in actors:
+        expected_actor = expected[actor.entity_id]
+        if (
+            dist(
+                (actor.pose.x, actor.pose.y, actor.pose.yaw),
+                expected_actor["pose_world_m_rad"],
+            )
+            > TOLERANCE_M
+            or dist((actor.goal.x, actor.goal.y), expected_actor["goal_world_m"])
+            > TOLERANCE_M
+        ):
+            raise ValueError(
+                f"world resize changed locked pose/goal for {actor.entity_id}"
+            )
+    OmegaConf.set_readonly(config, True)
+    return config

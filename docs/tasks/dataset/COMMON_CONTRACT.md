@@ -11,3 +11,15 @@ Mỗi logical episode có định danh/seed/config/split ổn định, attempt r
 Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regression tùy task. Dùng môi trường repo và lệnh README (ví dụ `env -u DISPLAY -u WAYLAND_DISPLAY pytest -q`, `ruff check .`); ghi actual commands, số pass/fail/skip, nguyên nhân, log/fixture. Không sửa test để che lỗi, không báo PASS cho test chưa chạy hoặc chỉ mock thay native. Test lớn logic được dùng fixture nhẹ nhưng native gate phải chạy thật. Chốt các tolerance/threshold có căn cứ trước khi nghiệm thu; không bịa số hoặc tự chọn ngưỡng khoa học chưa duyệt. Mọi thiếu sót ghi rõ.
 
 Đầu ra mỗi task: code/config/test tối thiểu cần thiết, cập nhật tài liệu hiện có khi cần, báo cáo `docs/reports/dataset/TASK_<ID với dấu chấm thay bằng dấu gạch dưới>_REPORT.md` (hoặc vị trí tương đương đang dùng) gồm scope, entry checks, thay đổi file/symbol, provenance, test results, artifact paths, limitations, quyết định cần xác nhận, exit status `PASS`, `READY_WITH_LIMITATIONS` hoặc `BLOCKED`. PASS chỉ khi mọi gate bắt buộc đạt; limitation không được che blocker. Kết thúc bằng tóm tắt tiếng Việt. Không tự chạy task kế tiếp.
+
+## Autonomous Technical Decision Policy
+
+The implementation agent must autonomously resolve technical decisions using the research specification, existing source code, validated configurations, regression tests, official documentation, and verifiable scientific evidence.
+
+Unresolved decisions must not automatically block task execution. Decisions belonging to subsequent tasks must be deferred to their respective owners. Reversible implementation choices may use explicitly documented provisional configurations.
+
+Researcher approval is required only when a decision materially changes the research objective, scientific methodology, mandatory data schema, evaluation validity, or an irreversible experimental configuration.
+
+The agent must distinguish scientific uncertainty from implementation incompleteness and must continue all independent work that is not blocked.
+
+All decisions must be traceable, justified, and testable. Unsupported scientific assumptions and fabricated test results are strictly prohibited.

@@ -93,3 +93,77 @@ def collision_geometry(
             "compiled world must contain collision floors and walls"
         )
     return WorldCollision(tuple(floors), tuple(walls), tuple(wall_ids))
+
+
+def inspect_actor_geometry(source: str, assets, actor_ids):
+    """Copy local convex envelopes and reset poses/velocities from compiled MJCF."""
+    from itertools import pairwise
+    from math import cos, pi, sin
+
+    import numpy as np
+
+    model = mujoco.MjSpec.from_string(source, assets=dict(assets)).compile()
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    collision = collision_geometry(model, data)
+    owners = {}
+    for actor_id in actor_ids:
+        owners[model.body(actor_id).id] = actor_id
+    primitives = {actor_id: [] for actor_id in actor_ids}
+    for index in range(model.ngeom):
+        if not (model.geom_contype[index] or model.geom_conaffinity[index]):
+            continue
+        body = int(model.geom_bodyid[index])
+        while body and body not in owners:
+            body = int(model.body_parentid[body])
+        if body not in owners:
+            continue
+        root = data.xmat[body].reshape(3, 3)
+        center = root.T @ (data.geom_xpos[index] - data.xpos[body])
+        axes = root.T @ data.geom_xmat[index].reshape(3, 3)
+        primitives[owners[body]].append(
+            (model.geom_type[index], center, axes, model.geom_size[index])
+        )
+
+    def support(geom, normal):
+        kind, center, axes, size = geom
+        u, v, w = normal @ axes
+        if kind == mujoco.mjtGeom.mjGEOM_BOX:
+            radius = abs(u) * size[0] + abs(v) * size[1] + abs(w) * size[2]
+        elif kind == mujoco.mjtGeom.mjGEOM_CAPSULE:
+            radius = size[0] + abs(w) * size[1]
+        elif kind == mujoco.mjtGeom.mjGEOM_CYLINDER:
+            radius = np.hypot(u, v) * size[0] + abs(w) * size[1]
+        elif kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+            radius = size[0]
+        else:
+            raise ConfigurationError(f"unsupported actor collision primitive {kind}")
+        return float(normal @ center + radius)
+
+    directions = np.array([(cos(k * pi / 32), sin(k * pi / 32), 0) for k in range(64)])
+    result = {}
+    for body, actor_id in owners.items():
+        extents = np.array(
+            [max(support(geom, n) for geom in primitives[actor_id]) for n in directions]
+        )
+        # Intersect each pair of consecutive supporting lines and keep feasible vertices.
+        # Redundant planes can arise at the corners of the chassis box.
+        vertices = []
+        for a, b in pairwise((*range(64), 0)):
+            vertex = np.linalg.solve(directions[[a, b], :2], extents[[a, b]])
+            if np.all(directions[:, :2] @ vertex <= extents + GEOMETRY_TOLERANCE_M):
+                vertices.append(vertex.tolist())
+        velocity = np.empty(6)
+        mujoco.mj_objectVelocity(
+            model, data, mujoco.mjtObj.mjOBJ_BODY, body, velocity, 0
+        )
+        result[actor_id] = {
+            "vertices_xy_m": vertices,
+            "body_x_width_m": float(extents[0] + extents[32]),
+            "body_y_width_m": float(extents[16] + extents[48]),
+            "compiled_root_xy_m": data.xpos[body, :2].tolist(),
+            "compiled_root_yaw_rad": atan2(data.xmat[body, 3], data.xmat[body, 0]),
+            "initial_velocity_world": [float(velocity[i]) for i in (3, 4, 2)],
+            "collision_primitive_count": len(primitives[actor_id]),
+        }
+    return collision, result

@@ -55,3 +55,21 @@ Profile kiểm định người xuất GT trên các mốc nguyên 100 ms từ s
 Hai cờ kết thúc đều false ở step thường. Một episode đang mở chưa phải kết quả hoàn tất. Tick chỉ thuộc prefix hợp lệ khi các kênh của nó đã được công bố đồng bộ. Step mang cờ kết thúc và manifest tương ứng được công bố cùng nhau. Nếu không thể hoàn tất lần ghi cuối, lần thử chưa hoàn tất hoặc được ghi nhận là failed nếu có thể lưu trạng thái lỗi. Dừng khi kết thúc hoặc lỗi. Reset tiếp theo luôn tạo episode ID mới, kể cả khi lặp lại scenario và seed.
 
 Kiểm các bất biến frame, ID, shape và thời gian theo [schema state/action](STATE_AND_ACTION_SCHEMA.md). Giao thức so sánh dùng [kiểm định mô phỏng](../protocols/SIMULATION_VALIDATION_PROTOCOL.md) để xử lý episode lỗi hoặc chưa hoàn tất.
+
+## Hợp đồng vận hành dự kiến trong TASK 09
+
+Phần này quy định các bất biến cho master plan và công bố dữ liệu của các task sau. Hợp đồng runtime v1 ở trên vẫn dùng `episode_id = <run_id>:<episode_ordinal>` cho một lần reset. Các khái niệm dưới đây thuộc lớp orchestration. [COMMON_CONTRACT](../tasks/dataset/COMMON_CONTRACT.md) · [Audit TASK 09.00](../reports/dataset/TASK_09_00_REPORT.md)
+
+| Khái niệm | Bất biến cần kiểm |
+| --- | --- |
+| Planned ID (logical episode) | Một vị trí trong master plan, có logical index bắt đầu từ 1, ID ổn định, seed và stream seeds, fingerprint cấu hình đã resolve, nhóm/split và định danh branch đã khóa. Chạy lại hoặc đổi worker, nền tảng, batch size hay thứ tự thực thi đều giữ định danh và các giá trị đã khóa. TASK 09.01 sở hữu quy tắc sinh ID và phiên bản generator. |
+| Attempt ID | Định danh riêng cho mỗi lần thực thi một planned ID. Mỗi lần thử giữ liên kết với planned ID, `episode_id` của runtime nếu reset cấp được, provenance môi trường, kết quả nhiệm vụ và trạng thái kiểm dữ liệu. Retry cùng plan/seed tạo attempt mới. Episode hợp lệ về dữ liệu có thể mang outcome nhiệm vụ thất bại. |
+| Plan bất biến | Mỗi snapshot khóa membership, thứ tự, cấu hình và split. Mở rộng công bố snapshot mới theo append-only hoặc tái sinh tất định giữ nguyên prefix. Kiểm cấu hình, seed, split và fingerprint của các record cũ trước khi nhận phần bổ sung. |
+| Release bất biến | Snapshot tham chiếu plan đã khóa và profile runtime tương thích, tập planned ID và bản ghi canonical đã nghiệm thu, content checksum, split và phiên bản dẫn xuất. Chỉ công bố `COMPLETED` sau khi ghi dữ liệu bền vững và đọc lại để xác minh. Resume chỉ chạy mục thiếu hoặc chưa hợp lệ theo plan/seed cũ. Nếu cần sửa lỗi hoặc thêm dữ liệu, công bố snapshot mới có provenance. |
+| Local và Colab | Dùng cùng plan, release tương thích và cấu hình đã khóa. Phân công range hoặc family không giao nhau, chạy từng môi trường trên scratch riêng và công bố shard/manifest bất biến. Coordinator có một writer hợp nhất và xác minh. Bản trùng khớp đầy đủ được đối soát như một bản ghi. Xung đột ID, config hoặc checksum được cách ly để kiểm. |
+
+Kiểm fixture native theo profile nền tảng và tiêu chí tương thích đã duyệt. Đối chiếu ID, membership, cấu hình và schema theo giá trị đã khóa, xác minh byte/checksum của artifact tại nơi lưu, và so dữ liệu vật lý/cảm biến giữa các nền tảng theo tolerance đã duyệt. Khi môi trường chưa đạt gate, chỉ thu ở profile đã được duyệt. Checkpoint, batch và số lượng thu là cấu hình do researcher cấp. [Cổng native 09.00E](../tasks/dataset/TASK_09_00E.md) · [Thu tăng dần 09.11B](../tasks/dataset/TASK_09_11B.md) · [Colab 09.11C](../tasks/dataset/TASK_09_11C.md)
+
+### Catalog và plan P1 của TASK 09.01
+
+Catalog lưu hình học world XY, kích thước footprint đã đo và chứng cứ QA theo case/layout. Mỗi record plan giữ chỉ số từ 1, planned ID, seed và scope, split, family/branch, cấu hình đã resolve và SHA-256. Giữ trọn family khi xuất snapshot. Kích thước yêu cầu cắt qua family được làm tròn lên và header ghi cả hai kích thước. `inspect` kiểm record theo catalog đóng băng và từ chối execution key trùng. `attempt_key` nối planned ID với episode ID runtime sau khi so seed/config. Tọa độ, path và feasibility witness trong catalog thuộc kiểm định offline. [Báo cáo TASK 09.01](../reports/dataset/TASK_09_01_REPORT.md)
