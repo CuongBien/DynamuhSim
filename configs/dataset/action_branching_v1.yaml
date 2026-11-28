@@ -1,0 +1,49 @@
+schema_version: 1
+profile_id: action_branching_v1
+# Versioned TASK 09.09 closed-loop interaction & counterfactual action branching specification.
+# Keeps natural observational closed-loop runs strictly separated from paired interventional branches.
+provisional_pending_researcher_approval: true
+
+timing:
+  native_control_dt_ns: 50000000    # 20 Hz native robot control
+  dataset_grid_dt_ns: 100000000     # 10 Hz locked P3 dataset grid
+  min_prefix_history_ns: 2000000000 # 2.0 s = 21 observations / 20 past 100 ms intervals
+  branch_horizon_ns: 3000000000     # 3.0 s = 30 future 100 ms intervals / 30 future states
+  command_hold_convention: hold_100ms_two_50ms_subticks
+
+conditioning:
+  # Tolerance for applied_limited_10hz vs proposed_candidate_10hz L2 match mask (m/s or rad/s).
+  applied_match_tolerance_l2: 0.05
+  # Policy for extending H=20 (2.0 s) anchor MPPI selected_control_sequence to 30 (3.0 s) steps.
+  mppi_candidate_extension_policy: hold_zero_beyond_mppi_horizon
+  require_known_before_anchor: true
+  forbid_unexecuted_candidate_labels: true
+  forbid_post_terminal_fabrication: true
+  # Default strictly keeps observable safety shield active on intervention branches.
+  safety_shield_active_on_interventions: true
+  stress_test_safety_disabled: false
+
+# Scripted intervention profiles (30 x 100 ms = 3.0 s in robot_base [vx, vy, omega]).
+# All respect Mecanum kinematic bounds (min_vx >= 0.0; no active reverse recovery in baseline scope).
+scripted_profiles:
+  scripted_advance:
+    segments:
+      - {intervals: 30, twist: [0.45, 0.0, 0.0], intentional_wait: false}
+  scripted_slow:
+    segments:
+      - {intervals: 30, twist: [0.15, 0.0, 0.0], intentional_wait: false}
+  scripted_stop:
+    segments:
+      - {intervals: 30, twist: [0.0, 0.0, 0.0], intentional_wait: true}
+  scripted_lateral_left:
+    segments:
+      - {intervals: 15, twist: [0.15, 0.30, 0.0], intentional_wait: false}
+      - {intervals: 15, twist: [0.30, 0.0, 0.0], intentional_wait: false}
+  scripted_lateral_right:
+    segments:
+      - {intervals: 15, twist: [0.15, -0.30, 0.0], intentional_wait: false}
+      - {intervals: 15, twist: [0.30, 0.0, 0.0], intentional_wait: false}
+  scripted_turn_left:
+    segments:
+      - {intervals: 10, twist: [0.15, 0.0, 0.45], intentional_wait: false}
+      - {intervals: 20, twist: [0.25, 0.0, 0.0], intentional_wait: false}
