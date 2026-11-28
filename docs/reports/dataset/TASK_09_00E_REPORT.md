@@ -2,7 +2,7 @@
 
 ## Kết luận và phạm vi
 
-**`READY_WITH_LIMITATIONS`**. **Local `PASS_LOCAL`** cho profile kiểm thử kỹ thuật đầu vào TASK 09.01. **Colab `NOT_EXECUTED_ON_COLAB`**. Cần chạy workflow bên dưới trên Colab thực và xác minh parity và Drive trước khi đưa Colab vào phân công thu. Phạm vi gồm probe ABI, dependency, render headless, MuJoCo–D435i với backend native, fixture GT/contact/replay và đóng gói log. Không có lượt thu dataset production. [Yêu cầu 09.00E](../../tasks/dataset/TASK_09_00E.md) · [Closeout 09.00](TASK_09_00_REPORT.md)
+**`READY_WITH_LIMITATIONS`**. **Local `PASS_LOCAL`** cho profile kiểm thử kỹ thuật đầu vào TASK 09.01. **Colab `NOT_EXECUTED_ON_COLAB`**. Cần chạy workflow bên dưới trên Colab thực và xác minh parity và Drive trước khi đưa Colab vào phân công thu. Phạm vi gồm probe ABI, dependency, render headless, MuJoCo–D435i với backend native, fixture GT/contact/replay và đóng gói log. Không có lượt thu dataset production. [Yêu cầu 09.00E](../../tasks/dataset/TASK_09_00E.md) · [Closeout 09.00](TASK_09_00_REPORT.md) · [Hồ sơ quyết định D19](../../research/RESEARCHER_DECISION_REGISTER.md#d19--localcolab-runtime-compatibility)
 
 ## Checkout và profile đã kiểm
 

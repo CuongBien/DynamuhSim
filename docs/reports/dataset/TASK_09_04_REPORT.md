@@ -84,4 +84,4 @@ git diff --check
   - Chưa đo throughput và parity hình ảnh/depth trên Colab (`NOT_EXECUTED_ON_COLAB`, thuộc cổng 09.00E / 09.11C).
   - Kênh `imu`, `odometry`, `encoder` thuộc **TASK 09.05**; đồng bộ đa cảm biến lên lưới 10 Hz và tracker người từ Depth/LiDAR thuộc **TASK 09.06**.
   - Không bổ sung RGB (chờ quyết định researcher nếu cần cho phiên bản sau).
-- **Trạng thái kết thúc:** **`PASS`** (cổng Local; thông số provisional không dùng trực tiếp cho phát hành production trước khi qua cổng QA/calibration).
+- **Trạng thái kết thúc:** **`PASS`** (cổng Local; thông số provisional D04/D05 không dùng trực tiếp cho phát hành production trước khi qua phê duyệt researcher tại [Hồ sơ quyết định D04 & D05](../../research/RESEARCHER_DECISION_REGISTER.md#d04--depth-camera-profile)).

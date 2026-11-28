@@ -1,0 +1,118 @@
+schema_version: 1
+profile_id: sync_tracking_v1
+# Provisional TASK 09.06 synchronization, calibration, visibility & optional tracking profile.
+# Preserves all native simulation/sensor rates while defining causal 10 Hz dataset grid alignment.
+
+native_rates_hz:
+  physics: 500
+  robot_control: 20
+  depth: 20
+  lidar: 10
+  imu: 100
+  wheel_encoder: 100
+  odometry: 100
+
+dataset_grid:
+  rate_hz: 10
+  dt_ns: 100000000
+  history_observations: 21
+  history_intervals: 20
+  future_intervals: 30
+  future_states: 30
+  action_interval_policy: duration_weighted_with_subtick_change_flag
+
+synchronization:
+  strict_causal: true
+  allow_future_interpolation: false
+  allow_future_fill: false
+  sensors:
+    depth:
+      max_age_ns: 200000000
+      required: true
+    lidar:
+      max_age_ns: 250000000
+      required: true
+    imu:
+      max_age_ns: 100000000
+      required: true
+    wheel_encoder:
+      max_age_ns: 100000000
+      required: true
+    odometry:
+      max_age_ns: 100000000
+      required: true
+
+extrinsics:
+  robot_base_frame: robot_base
+  odom_frame: odom
+  # Translations relative to robot_base (base_footprint on floor z = 0 m, +X forward, +Y left, +Z up).
+  depth_optical:
+    parent_frame: robot_base
+    child_frame: depth_optical
+    translation_m: [-0.027, 0.0, 0.50]
+    # Columns are +X_opt (right=-Y_base), +Y_opt (down=-Z_base), +Z_opt (forward=+X_base).
+    rotation_matrix:
+      - [0.0, 0.0, 1.0]
+      - [-1.0, 0.0, 0.0]
+      - [0.0, -1.0, 0.0]
+  base_scan:
+    parent_frame: robot_base
+    child_frame: base_scan
+    translation_m: [0.065, 0.0, 0.20]
+    rotation_matrix:
+      - [1.0, 0.0, 0.0]
+      - [0.0, 1.0, 0.0]
+      - [0.0, 0.0, 1.0]
+  imu_link:
+    parent_frame: robot_base
+    child_frame: imu_link
+    translation_m: [0.0, 0.0, 0.10]
+    rotation_matrix:
+      - [1.0, 0.0, 0.0]
+      - [0.0, 1.0, 0.0]
+      - [0.0, 0.0, 1.0]
+
+visibility:
+  channel: ground_truth_only
+  inference_input: false
+  combined_rule: depth_or_lidar
+  sample_heights_m: [0.45, 0.85, 1.25]
+  lateral_probe_fraction: 0.6
+  los_samples: 80
+  depth_occlusion_margin_m: 0.35
+  lidar_occlusion_margin_m: 0.35
+
+human_tracker:
+  enabled: true
+  mode: sensor_lidar_depth_kf_v1
+  channel: observation_only
+  n_max: 6
+  output_frame: robot_base
+  # LiDAR cluster extraction + dominant straight-wall rejection (no GT or map shortcut).
+  lidar_cluster_jump_m: 0.24
+  lidar_min_cluster_points: 2
+  lidar_wall_line_min_length_m: 0.90
+  lidar_wall_line_max_rmse_m: 0.045
+  lidar_wall_inlier_dist_m: 0.085
+  lidar_min_human_width_m: 0.06
+  lidar_max_human_width_m: 0.85
+  lidar_radial_offset_max_m: 0.21
+  # Optional depth foreground fusion inside Depth FOV.
+  use_depth_fusion: true
+  depth_z_min_m: 0.35
+  depth_z_max_m: 1.45
+  depth_match_tolerance_m: 0.45
+  # 2D constant-velocity Kalman tracker in odom frame.
+  gating_distance_m: 0.80
+  min_confirm_hits: 2
+  max_missed_ticks: 5
+  process_accel_sigma_mps2: 1.5
+  measurement_pos_sigma_m: 0.08
+  coast_velocity_decay: 0.85
+
+policy_context:
+  channel: policy_observation_only
+  enable_pointgoal_gps_compass: true
+  enable_heading: true
+  enable_static_map: false
+  forbid_gt_and_future: true

@@ -1,0 +1,40 @@
+schema_version: 1
+id: proprioception_p22
+# Provisional P2.2 proprioception profile (IMU 6-axis + 4-wheel encoders + sensor-only EKF odometry).
+# Odometry integrates wheel kinematics + IMU gyro Z with 2-5% Mecanum slip and never reads GT pose.
+imu:
+  schema_version: 1
+  id: imu_6axis_p22
+  period_ns: 10000000
+  latency_ns: 0
+  stale_after_ns: 100000000
+  gravity_convention: specific_force_plus_z_up
+  noise:
+    enabled: true
+    accel_sigma_mps2: 0.02
+    gyro_sigma_radps: 0.005
+    accel_bias_init_sigma_mps2: 0.01
+    gyro_bias_init_sigma_radps: 0.002
+    accel_bias_walk_sigma: 0.001
+    gyro_bias_walk_sigma: 0.0005
+wheel_encoder:
+  schema_version: 1
+  id: mecanum_wheel_encoder_p22
+  period_ns: 10000000
+  latency_ns: 0
+  stale_after_ns: 100000000
+  noise:
+    enabled: true
+    angular_velocity_sigma_radps: 0.05
+    slip_scale_min: 0.02
+    slip_scale_max: 0.05
+    slip_jitter_sigma: 0.005
+odometry:
+  schema_version: 1
+  id: mecanum_ekf_odom_p22
+  period_ns: 10000000
+  latency_ns: 0
+  stale_after_ns: 100000000
+  fuse_imu_gyro: true
+  min_linear_process_sigma_mps: 0.005
+  min_angular_process_sigma_radps: 0.005

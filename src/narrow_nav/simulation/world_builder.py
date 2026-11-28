@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from math import cos, hypot, sin
 from pathlib import Path
+from typing import Literal
 from xml.etree import ElementTree as ET
 
 from omegaconf import DictConfig
@@ -27,6 +28,14 @@ from .configuration import (
 )
 from .depth_config import DepthCameraConfig, depth_from_config
 from .lidar_config import LidarConfig, lidar_from_config
+from .proprioception_config import (
+    ImuConfig,
+    OdometryConfig,
+    WheelEncoderConfig,
+    imu_from_config,
+    odometry_from_config,
+    wheel_encoder_from_config,
+)
 from .robot_controller import DriveProfile
 from .world_assets import MJCF_ROOT, WorldAsset
 from .world_geometry import Rectangle
@@ -42,6 +51,10 @@ class BuiltWorld:
     visual_assets: tuple[tuple[str, bytes], ...] = ()
     depth_camera: DepthCameraConfig | None = None
     lidar: LidarConfig | None = None
+    imu: ImuConfig | None = None
+    wheel_encoder: WheelEncoderConfig | None = None
+    odometry: OdometryConfig | None = None
+    human_collider_mode: Literal["fixed_cylinder", "articulated"] = "fixed_cylinder"
 
 
 def _read_mjcf(root: Path, path: str, sources: list[tuple[str, str]]) -> ET.Element:
@@ -333,6 +346,7 @@ def _add_humans(
     sources: list[tuple[str, str]],
     *,
     skinned: bool,
+    articulated: bool = False,
 ) -> None:
     if not humans:
         return
@@ -343,6 +357,13 @@ def _add_humans(
         body = deepcopy(pedestrian)
         collision = body.find("geom[@name='collision']")
         collision.set("size", _numbers(spawn.radius_m, 0.85))
+        if articulated:
+            # Keep the legacy cylinder as an inactive reference/broad-phase visual in group 4
+            # (contype=0, conaffinity=0) so physics contacts and LiDAR group 3 use only the
+            # pose-dependent articulated multi-colliders attached to the Quaternius bones.
+            collision.set("group", "4")
+            collision.set("contype", "0")
+            collision.set("conaffinity", "0")
         visual = body.find("geom[@name='visual']")
         if skinned:
             body.remove(visual)
@@ -393,6 +414,9 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
     episode, scene = validate_scene_config(config, mjcf_root=mjcf_root)
     depth = depth_from_config(config)
     lidar = lidar_from_config(config)
+    imu = imu_from_config(config)
+    wheel_encoder = wheel_encoder_from_config(config)
+    odometry = odometry_from_config(config)
     sources: list[tuple[str, str]] = []
     root = ET.Element("mujoco", model=config.worlds.id)
     defaults = _read_mjcf(mjcf_root, "templates/world_defaults.xml", sources)
@@ -403,6 +427,8 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
     worldbody = ET.SubElement(root, "worldbody")
     _add_environment(worldbody, scene, sources)
     skinned = config.simulation.get("human_visuals") == "quaternius"
+    collider_mode = config.simulation.get("human_collider_mode", "fixed_cylinder")
+    articulated = collider_mode == "articulated"
     if skinned:
         for prop in scene.human_props:
             worldbody.find(f"geom[@name='{prop.entity_id}']").set("group", "3")
@@ -447,7 +473,32 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
                 raise ConfigurationError(
                     "LiDAR base_scan_origin site is missing from the robot MJCF"
                 )
-        _add_humans(worldbody, scene.humans, mjcf_root, sources, skinned=skinned)
+        if imu is not None:
+            imu_site = worldbody.find(
+                f".//site[@name='{scene.robot.entity_id}/imu_link_origin']"
+            )
+            if imu_site is None:
+                raise ConfigurationError(
+                    "IMU imu_link_origin site is missing from the robot MJCF"
+                )
+        if wheel_encoder is not None:
+            drive = drive_from_config(config)
+            for wheel in drive.wheels:
+                joint = worldbody.find(
+                    f".//joint[@name='{scene.robot.entity_id}/{wheel}_axle']"
+                )
+                if joint is None:
+                    raise ConfigurationError(
+                        f"wheel joint {wheel}_axle is missing from the robot MJCF"
+                    )
+        _add_humans(
+            worldbody,
+            scene.humans,
+            mjcf_root,
+            sources,
+            skinned=skinned,
+            articulated=articulated,
+        )
     except ConfigurationError:
         raise
     except ContractError as exc:
@@ -458,6 +509,7 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
             root,
             {actor.actor_id: actor.character for actor in actors},
             initial_poses={actor.actor_id: actor.initial_bones() for actor in actors},
+            articulated_colliders=articulated,
         )
         if actors
         else {}
@@ -471,4 +523,8 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
         tuple(assets.items()),
         depth,
         lidar,
+        imu,
+        wheel_encoder,
+        odometry,
+        collider_mode,
     )

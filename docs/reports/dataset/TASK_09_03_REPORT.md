@@ -67,5 +67,5 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY \
   2. `sensor_clean_reference.lidar` → hoàn thiện tại **TASK 09.04**; `odometry`/`imu`/`encoder` → hoàn thiện tại **TASK 09.05**.
   3. `gt_interaction_events.is_deadlock` → chốt theo P5 tại **TASK 09.10**.
   4. `gt_human_trajectories_future` (`[30, Nmax, Dh]`) và `gt_bev_occupancy_future` (`[30, 80, 80]`) → dựng offline ở **TASK 09.12**.
-- **Vấn đề cần researcher xác nhận trước release:** Miền giá trị chính thức của biểu thức M2 bị khuyết sau token `∈` trong DOCX gốc (D10) và quy ước `d_h` mép–mép vs tâm–tâm cho đánh giá cuối ở P5 (D15 / TASK 09.10).
+- **Vấn đề cần researcher xác nhận trước release:** Miền giá trị chính thức của biểu thức M2 bị khuyết sau token `∈` trong DOCX gốc và bộ thông số BEV (xem hồ sơ đầy đủ tại [Hồ sơ quyết định D10](../../research/RESEARCHER_DECISION_REGISTER.md#d10--m2-future-bev-occupancy)) cùng quy ước `d_h` mép–mép vs tâm–tâm cho đánh giá cuối ở P5 (D15 / TASK 09.10).
 - **Trạng thái kết thúc:** **`READY_WITH_LIMITATIONS`** (100% phần độc lập và T01–T08 của 09.03 đạt `PASS` cổng Local; giới hạn là các dependency downstream 09.04/09.05/09.06/09.10/09.12 được đánh dấu tường minh, không che blocker).

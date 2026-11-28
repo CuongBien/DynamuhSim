@@ -29,6 +29,11 @@ from .corridor_width import AxisResize, CorridorResize
 from .depth_config import depth_from_config
 from .human_motion import HumanMotionLimits
 from .lidar_config import lidar_from_config
+from .proprioception_config import (
+    imu_from_config,
+    odometry_from_config,
+    wheel_encoder_from_config,
+)
 from .robot_controller import DriveProfile
 from .timing import Timing
 from .world_assets import MJCF_ROOT, WorldAsset, load_world_asset
@@ -381,6 +386,21 @@ def validate_scene_config(
             raise ConfigurationError(
                 "simulation.human_visuals must be quaternius or proxy"
             )
+        collider_mode = OmegaConf.select(
+            config, "simulation.human_collider_mode", default="fixed_cylinder"
+        )
+        if collider_mode not in ("fixed_cylinder", "articulated"):
+            raise ConfigurationError(
+                "simulation.human_collider_mode must be fixed_cylinder or articulated"
+            )
+        if (
+            collider_mode == "articulated"
+            and OmegaConf.select(config, "simulation.human_visuals", default="proxy")
+            != "quaternius"
+        ):
+            raise ConfigurationError(
+                "simulation.human_collider_mode=articulated requires simulation.human_visuals=quaternius"
+            )
         world_id = identifier(_required(config, "worlds.id"), "worlds.id")
         if _required(config, "scenarios.world_id") != world_id:
             raise ConfigurationError("scenarios.world_id must match the selected world")
@@ -402,6 +422,9 @@ def validate_scene_config(
             mecanum_sensor_heights(config)
         depth_from_config(config)
         lidar_from_config(config)
+        imu_from_config(config)
+        wheel_encoder_from_config(config)
+        odometry_from_config(config)
         _required_as(config, "experiments.terminate_on_contact", bool)
 
         for field in (

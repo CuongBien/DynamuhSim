@@ -1,0 +1,84 @@
+schema_version: 1
+profile_id: mppi_baseline_v1
+# Frozen provisional TASK 09.07 no-WM Mecanum MPPI baseline configuration.
+# Tuned on development fixtures only; strictly adheres to D17 scope: forward, deceleration,
+# wait/stop, omnidirectional lateral, and yaw rotation within Mecanum actuator limits;
+# NO World Model, NO passing-bay/pocket search, NO active reverse recovery (min_vx_mps = 0.0).
+
+horizon:
+  control_dt_s: 0.05          # 20 Hz native robot control cadence
+  model_dt_s: 0.10            # 10 Hz internal MPPI rollout step (distinct from control_dt_s)
+  horizon_steps: 20           # H = 20 steps -> 2.0 s horizon (distinct from WM 30 steps / 3.0 s)
+  num_samples: 128            # B = 128 sampled control sequences per planning cycle
+  num_iterations: 1           # Warm-started receding-horizon updates per control tick
+  temperature: 0.55           # Sharp softmax temperature avoids bimodal obstacle averaging
+
+motion_limits:
+  drive: mecanum
+  frame_id: robot_base
+  min_vx_mps: 0.0             # No active reverse recovery in baseline (D17)
+  max_vx_mps: 0.60            # Matches mecanum_robot.yaml max_linear_speed_mps
+  max_vy_mps: 0.45            # Omnidirectional lateral strafe bound within max_linear_speed_mps
+  max_linear_speed_mps: 0.60
+  max_omega_radps: 1.80
+  max_linear_acceleration_mps2: 1.50
+  max_angular_acceleration_radps2: 3.00
+  wheel_radius_m: 0.04
+  wheel_separation_m: 0.20
+  wheelbase_m: 0.16
+  wheel_speed_limit_radps: 32.0
+  allow_reverse_recovery: false
+  allow_pocket_search: false
+
+sampler:
+  sigma_vx_mps: 0.24
+  sigma_vy_mps: 0.26
+  sigma_omega_radps: 0.55
+  smooth_alpha: 0.35          # Low-pass temporal smoothing along horizon for physically smooth rollouts
+  include_structured_candidates: true
+
+costmap:
+  grid_height: 64
+  grid_width: 64
+  resolution_m: 0.075         # 4.8 m x 4.8 m local window around robot_base
+  robot_radius_m: 0.18
+  inflation_margin_m: 0.050   # Hard lethal radius = 0.230 m (cleanly fits 0.90-1.00 m doorways)
+  soft_inflation_radius_m: 0.34
+  soft_cost_decay_m: 0.10
+  use_depth_obstacles: true
+  depth_stride: 4
+  depth_z_min_m: 0.14
+  depth_z_max_m: 1.35
+  use_tracked_humans: true
+  human_radius_m: 0.25
+
+reference_path:
+  waypoint_spacing_m: 0.15
+  local_num_points: 16        # L = 16 local reference waypoints
+  lookahead_distance_m: 1.75
+  goal_tolerance_m: 0.06
+  static_clearance_margin_m: 0.05
+
+critics:
+  # C = 7 explicit named critics logged in cost_components [B, C]
+  goal_progress_weight: 11.0
+  path_tracking_weight: 1.2
+  heading_alignment_weight: 1.2
+  obstacle_cost_weight: 16.0
+  lethal_obstacle_penalty: 1200.0
+  dynamic_human_cost_weight: 22.0
+  human_hard_clearance_m: 0.07    # Hard center distance = 0.18 + 0.25 + 0.07 = 0.50 m
+  human_soft_clearance_m: 0.32    # Soft repulsive buffer up to 0.82 m center distance
+  human_lethal_penalty: 1500.0
+  smoothness_weight: 0.45
+  lateral_effort_weight: 0.20
+  wait_progress_weight: 0.55
+
+safety:
+  lidar_stop_clearance_m: 0.09    # Trigger swept-corridor safety stop if obstacle ahead within r_robot + 0.09 m
+  lidar_direction_cone_rad: 0.85  # Retained for config schema clarity; shield uses exact swept corridor
+  human_stop_clearance_m: 0.07    # Trigger safety stop if tracked human predicted within r_r + r_h + 0.07 m
+  human_stop_horizon_s: 0.35
+  max_planning_time_ms: 45.0      # Strictly below 50 ms (20 Hz) robot control period
+  require_lidar: true
+  require_odometry: true

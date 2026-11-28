@@ -12,14 +12,28 @@ Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regr
 
 Đầu ra mỗi task: code/config/test tối thiểu cần thiết, cập nhật tài liệu hiện có khi cần, báo cáo `docs/reports/dataset/TASK_<ID với dấu chấm thay bằng dấu gạch dưới>_REPORT.md` (hoặc vị trí tương đương đang dùng) gồm scope, entry checks, thay đổi file/symbol, provenance, test results, artifact paths, limitations, quyết định cần xác nhận, exit status `PASS`, `READY_WITH_LIMITATIONS` hoặc `BLOCKED`. PASS chỉ khi mọi gate bắt buộc đạt; limitation không được che blocker. Kết thúc bằng tóm tắt tiếng Việt. Không tự chạy task kế tiếp.
 
-## Autonomous Technical Decision Policy
+## Researcher Decision Reporting Protocol
 
-The implementation agent must autonomously resolve technical decisions using the research specification, existing source code, validated configurations, regression tests, official documentation, and verifiable scientific evidence.
+Khi phát hiện một vấn đề cần researcher phê duyệt, Codex phải cung cấp đầy đủ:
 
-Unresolved decisions must not automatically block task execution. Decisions belonging to subsequent tasks must be deferred to their respective owners. Reversible implementation choices may use explicitly documented provisional configurations.
+- Yêu cầu nghiên cứu ban đầu.
+- Thông số và đơn vị trong đặc tả.
+- Thông số thực tế trong source code.
+- Thông số provisional.
+- Sai khác và nguyên nhân.
+- Kết quả kiểm thử định lượng.
+- Căn cứ khoa học và kỹ thuật.
+- Các phương án có thể lựa chọn.
+- Ảnh hưởng của từng phương án.
+- Câu hỏi cụ thể researcher cần giải quyết.
+- TASK và cổng nghiệm thu bị ảnh hưởng.
 
-Researcher approval is required only when a decision materially changes the research objective, scientific methodology, mandatory data schema, evaluation validity, or an irreversible experimental configuration.
+Mỗi thông số cần phê duyệt phải được trình bày riêng biệt, không gộp chung thành một yêu cầu phê duyệt toàn bộ module.
 
-The agent must distinguish scientific uncertainty from implementation incompleteness and must continue all independent work that is not blocked.
+Codex chịu trách nhiệm nghiên cứu, triển khai, đo lường và cung cấp bằng chứng kỹ thuật.
 
-All decisions must be traceable, justified, and testable. Unsupported scientific assumptions and fabricated test results are strictly prohibited.
+Researcher chịu trách nhiệm quyết định cuối cùng đối với đặc tả khoa học, thông số nghiên cứu và protocol thực nghiệm.
+
+Không tự động xem cấu hình provisional là cấu hình production đã được phê duyệt.
+
+Tất cả quyết định chưa được xác nhận phải được tập trung trong RESEARCHER_DECISION_REGISTER.md và liên kết từ các TASK report liên quan.

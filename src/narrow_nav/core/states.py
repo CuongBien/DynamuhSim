@@ -145,6 +145,60 @@ class CleanLidarScan:
             raise ContractError("clean lidar requires a one-dimensional scan and mask")
 
 
+@dataclass(frozen=True, slots=True)
+class CleanImuSample:
+    """Privileged noise-free 6-axis IMU sample [ax, ay, az, wx, wy, wz] in imu_link."""
+
+    sample_index: int
+    capture_time_ns: int
+    frame_id: str
+    payload: SensorPayload
+
+    def __post_init__(self) -> None:
+        integer(self.sample_index, "sample_index")
+        integer(self.capture_time_ns, "capture_time_ns")
+        identifier(self.frame_id, "frame_id")
+        payload = require_type(self.payload, SensorPayload, "clean imu payload")
+        if payload.shape != (6,):
+            raise ContractError("clean imu payload must have shape (6,)")
+
+
+@dataclass(frozen=True, slots=True)
+class CleanWheelEncoderSample:
+    """Privileged noise-free physical wheel joint velocities (rad/s) in wheel order."""
+
+    sample_index: int
+    capture_time_ns: int
+    frame_id: str
+    payload: SensorPayload
+
+    def __post_init__(self) -> None:
+        integer(self.sample_index, "sample_index")
+        integer(self.capture_time_ns, "capture_time_ns")
+        identifier(self.frame_id, "frame_id")
+        payload = require_type(self.payload, SensorPayload, "clean encoder payload")
+        if len(payload.shape) != 1 or payload.shape[0] not in (2, 4):
+            raise ContractError("clean wheel encoder payload must have shape (2,) or (4,)")
+
+
+@dataclass(frozen=True, slots=True)
+class CleanOdometryReference:
+    """Privileged GT pose/twist aligned to the reset odom epoch [x, y, yaw, vx, vy, wz]."""
+
+    sample_index: int
+    capture_time_ns: int
+    frame_id: str
+    payload: SensorPayload
+
+    def __post_init__(self) -> None:
+        integer(self.sample_index, "sample_index")
+        integer(self.capture_time_ns, "capture_time_ns")
+        identifier(self.frame_id, "frame_id")
+        payload = require_type(self.payload, SensorPayload, "clean odometry payload")
+        if payload.shape != (6,):
+            raise ContractError("clean odometry reference must have shape (6,)")
+
+
 def _validate_humans(humans: tuple[HumanState, ...], stamp: SnapshotMetadata) -> None:
     require_type(humans, tuple, "humans")
     for human in humans:

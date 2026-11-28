@@ -54,6 +54,25 @@ class DriveProfile:
             speeds = (x - y - turn, x + y + turn, x + y - turn, x - y + turn)
         return tuple(speed / self.wheel_radius_m for speed in speeds)
 
+    def forward_kinematics(self, wheel_speeds_radps: tuple[float, ...]) -> Twist2D:
+        """Exact algebraic inverse of wheel_speeds() in robot_base frame."""
+        r = self.wheel_radius_m
+        if self.drive == "differential":
+            if len(wheel_speeds_radps) != 2:
+                raise ContractError("differential drive requires 2 wheel speeds")
+            w_l, w_r = wheel_speeds_radps
+            vx = 0.5 * r * (w_l + w_r)
+            wz = r * (w_r - w_l) / self.wheel_separation_m
+            return Twist2D(vx, 0.0, wz)
+        if len(wheel_speeds_radps) != 4:
+            raise ContractError("mecanum drive requires 4 wheel speeds")
+        w_fl, w_fr, w_rl, w_rr = wheel_speeds_radps
+        half_sum = (self.wheelbase_m + self.wheel_separation_m) / 2.0
+        vx = 0.25 * r * (w_fl + w_fr + w_rl + w_rr)
+        vy = 0.25 * r * (-w_fl + w_fr + w_rl - w_rr)
+        wz = 0.25 * r * (-w_fl + w_fr - w_rl + w_rr) / half_sum
+        return Twist2D(vx, vy, wz)
+
     def limit(self, requested: Twist2D, previous: Twist2D, dt_s: float) -> Twist2D:
         x, y, z = requested.linear_x, requested.linear_y, requested.angular_z
         if self.drive == "differential" and y != 0:

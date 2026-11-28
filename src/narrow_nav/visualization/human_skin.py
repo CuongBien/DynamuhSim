@@ -111,8 +111,16 @@ def bind_pose(character):
     )
 
 
-def append_visuals(root, actors, *, initial_poses=None):
+def append_visuals(
+    root,
+    actors,
+    *,
+    initial_poses=None,
+    articulated_colliders: bool = False,
+):
     """Append namespaced MJCF skins. Pass the returned VFS files when compiling the model."""
+    from .human_colliders import collider_geom_name, fit_articulated_colliders
+
     world = _section(root, "worldbody")
     assets = _section(root, "asset")
     deformable = _section(root, "deformable")
@@ -132,8 +140,13 @@ def append_visuals(root, actors, *, initial_poses=None):
             if initial_poses is not None
             else (bind_pos, bind_rot)
         )
+        segments_by_bone: dict[int, list] = {}
+        if articulated_colliders:
+            spec = fit_articulated_colliders(character)
+            for seg in spec.segments:
+                segments_by_bone.setdefault(seg.bone_index, []).append(seg)
         for bone, (pos, quat) in enumerate(zip(positions, rotations, strict=True)):
-            ET.SubElement(
+            bone_el = ET.SubElement(
                 world,
                 "body",
                 name=bone_name(actor_id, bone),
@@ -141,6 +154,22 @@ def append_visuals(root, actors, *, initial_poses=None):
                 pos=_numbers(pos),
                 quat=_numbers(quat),
             )
+            for seg in segments_by_bone.get(bone, ()):
+                attrs = {
+                    "name": collider_geom_name(actor_id, seg.name),
+                    "type": seg.geom_type,
+                    "group": "3",
+                    "contype": "8",
+                    "conaffinity": "2",
+                    "rgba": "0.12 0.78 0.32 0.38",
+                }
+                if seg.geom_type == "capsule" and seg.fromto_local_m is not None:
+                    attrs["fromto"] = _numbers(seg.fromto_local_m)
+                    attrs["size"] = _numbers((seg.size_m[0],))
+                else:
+                    attrs["pos"] = _numbers(seg.pos_local_m)
+                    attrs["size"] = _numbers(seg.size_m)
+                ET.SubElement(bone_el, "geom", attrs)
         for part_index, part in enumerate(character.parts):
             texture_name = ""
             if part.texture:

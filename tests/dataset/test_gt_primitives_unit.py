@@ -138,7 +138,9 @@ def test_padding_pending_statuses_and_no_gt_export_guard():
     assert gt["gt_interaction_events"]["is_deadlock"] is None
     assert gt["gt_interaction_events"]["deadlock_status"] == "deferred_to_task_09_10"
     assert gt["sensor_clean_reference"]["lidar"]["status"] == "not_configured_in_profile"
-    assert gt["sensor_clean_reference"]["imu"]["status"] == "pending_task_09_05"
+    assert gt["sensor_clean_reference"]["imu"]["status"] == "not_configured_in_profile"
+    assert gt["sensor_clean_reference"]["encoder"]["status"] == "not_configured_in_profile"
+    assert gt["sensor_clean_reference"]["odometry"]["status"] == "not_configured_in_profile"
     assert gt["future_tensors"]["status"] == "offline_constructed_in_task_09_12"
 
     # Geometric visibility distinguishes behind-robot outside FOV from valid existence

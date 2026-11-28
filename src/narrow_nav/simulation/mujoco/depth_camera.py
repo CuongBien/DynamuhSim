@@ -118,7 +118,10 @@ class D435iCapture:
         self.noise = D435iNoiseModel(profile.calibration, profile.noise)
         self.option = mujoco.MjvOption()
         self.option.geomgroup[3] = (
-            0  # Hide human collision proxies for the skinned actors.
+            0  # Hide active human collision proxies for the skinned actors.
+        )
+        self.option.geomgroup[4] = (
+            0  # Hide inactive legacy reference cylinders in articulated mode.
         )
         self.option.geomgroup[5] = 1
         self._gl = None

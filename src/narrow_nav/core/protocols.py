@@ -9,7 +9,15 @@ from .errors import ContractError
 from .metadata import EpisodeMetadata
 from .observations import Observation, SensorObservation
 from .planar_world import PlanarWorld
-from .states import CleanDepthFrame, CleanLidarScan, GroundTruthState, HumanContext
+from .states import (
+    CleanDepthFrame,
+    CleanImuSample,
+    CleanLidarScan,
+    CleanOdometryReference,
+    CleanWheelEncoderSample,
+    GroundTruthState,
+    HumanContext,
+)
 from .types import ROBOT_BASE_FRAME, WORLD_FRAME, Point2D
 from .validation import (
     finite,
@@ -74,6 +82,9 @@ class AdapterSnapshot:
     frame_ids: tuple[str, ...] = (WORLD_FRAME, ROBOT_BASE_FRAME)
     clean_depth: tuple[CleanDepthFrame, ...] = ()
     clean_lidar: tuple[CleanLidarScan, ...] = ()
+    clean_imu: tuple[CleanImuSample, ...] = ()
+    clean_wheel_encoder: tuple[CleanWheelEncoderSample, ...] = ()
+    clean_odometry: tuple[CleanOdometryReference, ...] = ()
 
     def __post_init__(self) -> None:
         require_type(self.ground_truth, GroundTruthState, "ground_truth")
@@ -83,11 +94,12 @@ class AdapterSnapshot:
         if not {WORLD_FRAME, ROBOT_BASE_FRAME}.issubset(frames):
             raise ContractError("frame_ids must include world and robot_base")
         require_type(self.sensor_samples, tuple, "sensor_samples")
+        snap_time_ns = self.ground_truth.stamp.timestamp.time_ns
         for sample in self.sensor_samples:
             require_type(sample, SensorObservation, "sensor_sample")
             if sample.frame_id not in frames:
                 raise ContractError(f"unregistered sensor frame {sample.frame_id!r}")
-            if sample.capture_time_ns > self.ground_truth.stamp.timestamp.time_ns:
+            if sample.capture_time_ns > snap_time_ns:
                 raise ContractError(
                     "sensor sample cannot be captured after the snapshot"
                 )
@@ -95,28 +107,21 @@ class AdapterSnapshot:
             ((sample.sensor_id, sample.sample_index) for sample in self.sensor_samples),
             "samples",
         )
-        require_type(self.clean_depth, tuple, "clean_depth")
-        for frame in self.clean_depth:
-            require_type(frame, CleanDepthFrame, "clean_depth frame")
-            if (
-                frame.frame_id not in frames
-                or frame.capture_time_ns > self.ground_truth.stamp.timestamp.time_ns
-            ):
-                raise ContractError(
-                    "clean depth must use a registered frame and capture time"
-                )
-        unique((frame.sample_index for frame in self.clean_depth), "clean depth")
-        require_type(self.clean_lidar, tuple, "clean_lidar")
-        for scan in self.clean_lidar:
-            require_type(scan, CleanLidarScan, "clean_lidar scan")
-            if (
-                scan.frame_id not in frames
-                or scan.capture_time_ns > self.ground_truth.stamp.timestamp.time_ns
-            ):
-                raise ContractError(
-                    "clean lidar must use a registered frame and capture time"
-                )
-        unique((scan.sample_index for scan in self.clean_lidar), "clean lidar")
+        for label, items, item_type in (
+            ("clean depth", self.clean_depth, CleanDepthFrame),
+            ("clean lidar", self.clean_lidar, CleanLidarScan),
+            ("clean imu", self.clean_imu, CleanImuSample),
+            ("clean wheel encoder", self.clean_wheel_encoder, CleanWheelEncoderSample),
+            ("clean odometry", self.clean_odometry, CleanOdometryReference),
+        ):
+            require_type(items, tuple, label)
+            for item in items:
+                require_type(item, item_type, label)
+                if item.frame_id not in frames or item.capture_time_ns > snap_time_ns:
+                    raise ContractError(
+                        f"{label} must use a registered frame and capture time"
+                    )
+            unique((item.sample_index for item in items), label)
 
 
 @dataclass(frozen=True, slots=True)

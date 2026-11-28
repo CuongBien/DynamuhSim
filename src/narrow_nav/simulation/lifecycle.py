@@ -34,7 +34,10 @@ from narrow_nav.core.protocols import (
 from narrow_nav.core.seed import derive_seed
 from narrow_nav.core.states import (
     CleanDepthFrame,
+    CleanImuSample,
     CleanLidarScan,
+    CleanOdometryReference,
+    CleanWheelEncoderSample,
     GroundTruthState,
     HumanContext,
     Obstacle,
@@ -44,15 +47,30 @@ from narrow_nav.core.validation import positive, require_type, uint64, unique
 
 from .backend import (
     DepthStreamMetadata,
+    ImuStreamMetadata,
     LidarStreamMetadata,
+    OdometryStreamMetadata,
     SimulationError,
     SimulationMetadata,
+    WheelEncoderStreamMetadata,
 )
 from .collision_monitor import Clearance, measure_clearance
 from .configuration import drive_from_config, timing_from_config
 from .depth_config import DEPTH_FRAME_ID, DEPTH_MODEL_VERSION, DEPTH_SENSOR_ID
 from .human_motion import HumanMotionLimits
 from .lidar_config import LIDAR_FRAME_ID, LIDAR_MODEL_VERSION, LIDAR_SENSOR_ID
+from .proprioception_config import (
+    IMU_FRAME_ID,
+    IMU_MODEL_VERSION,
+    IMU_SENSOR_ID,
+    ODOMETRY_FRAME_ID,
+    ODOMETRY_MODEL_VERSION,
+    ODOMETRY_PAYLOAD_SIZE,
+    ODOMETRY_SENSOR_ID,
+    WHEEL_ENCODER_FRAME_ID,
+    WHEEL_ENCODER_MODEL_VERSION,
+    WHEEL_ENCODER_SENSOR_ID,
+)
 from .robot_controller import DriveProfile
 from .state_extractor import executed_motion
 from .timing import Timing
@@ -60,6 +78,7 @@ from .world_builder import MJCF_ROOT, BuiltWorld, build_world
 from .world_geometry import GEOMETRY_TOLERANCE_M, WorldCollision
 
 _UNAVAILABLE_SENSORS = ("depth", "imu", "lidar", "odometry")
+_KNOWN_SENSORS = ("depth", "imu", "lidar", "odometry", "wheel_encoder")
 _STOP = Twist2D(0, 0, 0)
 _HUMAN_STOP = Velocity2D(0, 0)
 
@@ -126,6 +145,9 @@ class SimulationLifecycle:
         self._observation: Observation | None = None
         self._clean_depth: tuple[CleanDepthFrame, ...] = ()
         self._clean_lidar: tuple[CleanLidarScan, ...] = ()
+        self._clean_imu: tuple[CleanImuSample, ...] = ()
+        self._clean_wheel_encoder: tuple[CleanWheelEncoderSample, ...] = ()
+        self._clean_odometry: tuple[CleanOdometryReference, ...] = ()
         self._pending_samples: dict[str, list[SensorObservation]] = {}
         self._latest_published: dict[str, SensorObservation] = {}
         self._last_limited = _STOP
@@ -167,9 +189,9 @@ class SimulationLifecycle:
             ListConfig,
             "observation_sensors",
         )
-        if any(sensor not in _UNAVAILABLE_SENSORS for sensor in sensors):
+        if any(sensor not in _KNOWN_SENSORS for sensor in sensors):
             raise ConfigurationError(
-                "observation_sensors must be selected from depth, imu, lidar, odometry"
+                "observation_sensors must be selected from depth, imu, lidar, odometry, wheel_encoder"
             )
         unique(sensors, "observation_sensors")
         slots = tuple(
@@ -198,6 +220,9 @@ class SimulationLifecycle:
         self._metadata = self._truth = self._observation = None
         self._clean_depth = ()
         self._clean_lidar = ()
+        self._clean_imu = ()
+        self._clean_wheel_encoder = ()
+        self._clean_odometry = ()
         self._pending_samples = {}
         self._latest_published = {}
         self._last_limited = _STOP
@@ -250,11 +275,62 @@ class SimulationLifecycle:
             if lidar_profile is not None
             else None
         )
+        imu_profile = loaded.world.imu
+        imu_stream = (
+            ImuStreamMetadata(
+                imu_profile,
+                derive_seed(seed, "sensor", "sensor.imu"),
+                IMU_MODEL_VERSION,
+                IMU_SENSOR_ID,
+                IMU_FRAME_ID,
+                gravity_convention=imu_profile.gravity_convention,
+                latency_ns=imu_profile.latency_ns,
+            )
+            if imu_profile is not None
+            else None
+        )
+        enc_profile = loaded.world.wheel_encoder
+        wheel_encoder_stream = (
+            WheelEncoderStreamMetadata(
+                enc_profile,
+                derive_seed(seed, "sensor", "sensor.wheel_encoder"),
+                WHEEL_ENCODER_MODEL_VERSION,
+                WHEEL_ENCODER_SENSOR_ID,
+                WHEEL_ENCODER_FRAME_ID,
+                latency_ns=enc_profile.latency_ns,
+            )
+            if enc_profile is not None
+            else None
+        )
+        odom_profile = loaded.world.odometry
+        odometry_stream = (
+            OdometryStreamMetadata(
+                odom_profile,
+                ODOMETRY_MODEL_VERSION,
+                ODOMETRY_SENSOR_ID,
+                ODOMETRY_FRAME_ID,
+                latency_ns=odom_profile.latency_ns,
+            )
+            if odom_profile is not None
+            else None
+        )
         available_ids = set()
         if depth_stream is not None:
             available_ids.add(DEPTH_SENSOR_ID)
         if lidar_stream is not None:
             available_ids.add(LIDAR_SENSOR_ID)
+        if imu_stream is not None:
+            available_ids.add(IMU_SENSOR_ID)
+        if wheel_encoder_stream is not None:
+            available_ids.add(WHEEL_ENCODER_SENSOR_ID)
+        if odometry_stream is not None:
+            available_ids.add(ODOMETRY_SENSOR_ID)
+        requested_ids = {slot.sensor_id for slot in loaded.sensor_slots}
+        tracked_sensors = tuple(
+            sensor
+            for sensor in _KNOWN_SENSORS
+            if sensor in _UNAVAILABLE_SENSORS or sensor in requested_ids
+        )
         metadata = SimulationMetadata(
             episode=header,
             resolved_config=yaml,
@@ -268,11 +344,14 @@ class SimulationLifecycle:
             clocks=loaded.timing.clocks(0),
             unavailable_sensors=tuple(
                 sensor
-                for sensor in _UNAVAILABLE_SENSORS
+                for sensor in tracked_sensors
                 if sensor not in available_ids
             ),
             depth_stream=depth_stream,
             lidar_stream=lidar_stream,
+            imu_stream=imu_stream,
+            wheel_encoder_stream=wheel_encoder_stream,
+            odometry_stream=odometry_stream,
             human_motion_mode="stationary"
             if self._human_backend is None
             else "kinematic",
@@ -292,6 +371,9 @@ class SimulationLifecycle:
         self._truth = self._observation = None
         self._clean_depth = ()
         self._clean_lidar = ()
+        self._clean_imu = ()
+        self._clean_wheel_encoder = ()
+        self._clean_odometry = ()
         self._pending_samples = {}
         self._latest_published = {}
         self._last_limited = _STOP
@@ -302,6 +384,12 @@ class SimulationLifecycle:
                 seeds_list.append(SensorSeed(DEPTH_SENSOR_ID, depth_stream.seed))
             if lidar_stream is not None:
                 seeds_list.append(SensorSeed(LIDAR_SENSOR_ID, lidar_stream.seed))
+            if imu_stream is not None:
+                seeds_list.append(SensorSeed(IMU_SENSOR_ID, imu_stream.seed))
+            if wheel_encoder_stream is not None:
+                seeds_list.append(
+                    SensorSeed(WHEEL_ENCODER_SENSOR_ID, wheel_encoder_stream.seed)
+                )
             snapshot = require_type(
                 self._adapter.reset(
                     loaded.world, header, metadata.engine_seed, tuple(seeds_list)
@@ -345,6 +433,9 @@ class SimulationLifecycle:
         self._truth, self._observation = truth, observation
         self._clean_depth = snapshot.clean_depth
         self._clean_lidar = snapshot.clean_lidar
+        self._clean_imu = snapshot.clean_imu
+        self._clean_wheel_encoder = snapshot.clean_wheel_encoder
+        self._clean_odometry = snapshot.clean_odometry
         self._metadata = replace(metadata, last_valid_tick=0)
         return observation
 
@@ -355,7 +446,16 @@ class SimulationLifecycle:
         obs_time_ns = stamp.timestamp.time_ns
         depth_profile = loaded.world.depth_camera
         lidar_profile = loaded.world.lidar
-        if depth_profile is None and lidar_profile is None:
+        imu_profile = loaded.world.imu
+        enc_profile = loaded.world.wheel_encoder
+        odom_profile = loaded.world.odometry
+        if (
+            depth_profile is None
+            and lidar_profile is None
+            and imu_profile is None
+            and enc_profile is None
+            and odom_profile is None
+        ):
             return Observation(stamp, loaded.sensor_slots), ()
 
         depth_samples = tuple(
@@ -364,7 +464,23 @@ class SimulationLifecycle:
         lidar_samples = tuple(
             s for s in snapshot.sensor_samples if s.sensor_id == LIDAR_SENSOR_ID
         )
-        if len(depth_samples) + len(lidar_samples) != len(snapshot.sensor_samples):
+        imu_samples = tuple(
+            s for s in snapshot.sensor_samples if s.sensor_id == IMU_SENSOR_ID
+        )
+        enc_samples = tuple(
+            s for s in snapshot.sensor_samples if s.sensor_id == WHEEL_ENCODER_SENSOR_ID
+        )
+        odom_samples = tuple(
+            s for s in snapshot.sensor_samples if s.sensor_id == ODOMETRY_SENSOR_ID
+        )
+        if (
+            len(depth_samples)
+            + len(lidar_samples)
+            + len(imu_samples)
+            + len(enc_samples)
+            + len(odom_samples)
+            != len(snapshot.sensor_samples)
+        ):
             raise ContractError("unexpected sensor_id in adapter snapshot")
 
         if depth_profile is not None:
@@ -433,6 +549,115 @@ class SimulationLifecycle:
         elif lidar_samples or snapshot.clean_lidar:
             raise ContractError("unexpected lidar samples without configured LiDAR")
 
+        if imu_profile is not None:
+            period = imu_profile.period_ns
+            indices = range(start_time_ns // period + 1, obs_time_ns // period + 1)
+            clean_imu = snapshot.clean_imu
+            if len(imu_samples) != len(indices) or len(clean_imu) != len(indices):
+                raise ContractError("imu capture count does not match its schedule")
+            source = "imu_6axis_noisy" if imu_profile.noise.enabled else "imu_6axis_ideal"
+            for index, sample, clean in zip(
+                indices, imu_samples, clean_imu, strict=True
+            ):
+                if (
+                    sample.sensor_id != IMU_SENSOR_ID
+                    or sample.source != source
+                    or sample.frame_id != clean.frame_id
+                    or sample.frame_id != IMU_FRAME_ID
+                    or sample.sample_index != clean.sample_index
+                    or sample.sample_index != index
+                    or sample.capture_time_ns != clean.capture_time_ns
+                    or sample.capture_time_ns != index * period
+                    or sample.available_time_ns
+                    != sample.capture_time_ns + imu_profile.latency_ns
+                    or sample.payload is None
+                    or sample.payload.shape != (6,)
+                    or clean.payload.shape != (6,)
+                    or sample.payload is clean.payload
+                ):
+                    raise ContractError("invalid IMU capture pair")
+            self._pending_samples.setdefault(IMU_SENSOR_ID, []).extend(imu_samples)
+        elif imu_samples or snapshot.clean_imu:
+            raise ContractError("unexpected IMU samples without configured IMU")
+
+        if enc_profile is not None:
+            period = enc_profile.period_ns
+            indices = range(start_time_ns // period + 1, obs_time_ns // period + 1)
+            clean_enc = snapshot.clean_wheel_encoder
+            if len(enc_samples) != len(indices) or len(clean_enc) != len(indices):
+                raise ContractError(
+                    "wheel_encoder capture count does not match its schedule"
+                )
+            wheel_shape = (len(loaded.drive.wheels),)
+            source = (
+                "wheel_encoder_noisy"
+                if enc_profile.noise.enabled
+                else "wheel_encoder_ideal"
+            )
+            for index, sample, clean in zip(
+                indices, enc_samples, clean_enc, strict=True
+            ):
+                if (
+                    sample.sensor_id != WHEEL_ENCODER_SENSOR_ID
+                    or sample.source != source
+                    or sample.frame_id != clean.frame_id
+                    or sample.frame_id != WHEEL_ENCODER_FRAME_ID
+                    or sample.sample_index != clean.sample_index
+                    or sample.sample_index != index
+                    or sample.capture_time_ns != clean.capture_time_ns
+                    or sample.capture_time_ns != index * period
+                    or sample.available_time_ns
+                    != sample.capture_time_ns + enc_profile.latency_ns
+                    or sample.payload is None
+                    or sample.payload.shape != wheel_shape
+                    or clean.payload.shape != wheel_shape
+                    or sample.payload is clean.payload
+                ):
+                    raise ContractError("invalid wheel_encoder capture pair")
+            self._pending_samples.setdefault(WHEEL_ENCODER_SENSOR_ID, []).extend(
+                enc_samples
+            )
+        elif enc_samples or snapshot.clean_wheel_encoder:
+            raise ContractError(
+                "unexpected wheel_encoder samples without configured wheel_encoder"
+            )
+
+        if odom_profile is not None:
+            period = odom_profile.period_ns
+            indices = range(start_time_ns // period + 1, obs_time_ns // period + 1)
+            clean_odom = snapshot.clean_odometry
+            if len(odom_samples) != len(indices) or len(clean_odom) != len(indices):
+                raise ContractError(
+                    "odometry capture count does not match its schedule"
+                )
+            for index, sample, clean in zip(
+                indices, odom_samples, clean_odom, strict=True
+            ):
+                if (
+                    sample.sensor_id != ODOMETRY_SENSOR_ID
+                    or sample.source != "mecanum_ekf_odom"
+                    or sample.frame_id != clean.frame_id
+                    or sample.frame_id != ODOMETRY_FRAME_ID
+                    or sample.sample_index != clean.sample_index
+                    or sample.sample_index != index
+                    or sample.capture_time_ns != clean.capture_time_ns
+                    or sample.capture_time_ns != index * period
+                    or sample.available_time_ns
+                    != sample.capture_time_ns + odom_profile.latency_ns
+                    or sample.payload is None
+                    or sample.payload.shape != (ODOMETRY_PAYLOAD_SIZE,)
+                    or clean.payload.shape != (6,)
+                    or sample.payload is clean.payload
+                ):
+                    raise ContractError("invalid odometry capture pair")
+            self._pending_samples.setdefault(ODOMETRY_SENSOR_ID, []).extend(
+                odom_samples
+            )
+        elif odom_samples or snapshot.clean_odometry:
+            raise ContractError(
+                "unexpected odometry samples without configured odometry"
+            )
+
         # Release strictly causal samples with available_time_ns <= obs_time_ns.
         newly_available: list[SensorObservation] = []
         active_profiles = {}
@@ -440,6 +665,12 @@ class SimulationLifecycle:
             active_profiles[DEPTH_SENSOR_ID] = depth_profile
         if lidar_profile is not None:
             active_profiles[LIDAR_SENSOR_ID] = lidar_profile
+        if imu_profile is not None:
+            active_profiles[IMU_SENSOR_ID] = imu_profile
+        if enc_profile is not None:
+            active_profiles[WHEEL_ENCODER_SENSOR_ID] = enc_profile
+        if odom_profile is not None:
+            active_profiles[ODOMETRY_SENSOR_ID] = odom_profile
 
         for sensor_id in sorted(active_profiles):
             queue = self._pending_samples.get(sensor_id, [])
@@ -460,6 +691,13 @@ class SimulationLifecycle:
             if latest is None:
                 slots.append(
                     SensorSlot(sid, "missing", reason="awaiting_initial_sample")
+                )
+                continue
+            if latest.status == "invalid":
+                slots.append(
+                    SensorSlot(
+                        sid, "invalid", reason=latest.reason or "invalid_sensor_sample"
+                    )
                 )
                 continue
             stale_limit = active_profiles[sid].stale_after_ns
@@ -584,7 +822,13 @@ class SimulationLifecycle:
                 raise SimulationError(
                     "human displacement exceeds max speed for the control tick"
                 )
-            clearance = measure_clearance(loaded.collision, loaded.world.scene, truth)
+            if (
+                loaded.world.human_collider_mode == "articulated"
+                and hasattr(self._adapter, "measure_clearance")
+            ):
+                clearance = self._adapter.measure_clearance()
+            else:
+                clearance = measure_clearance(loaded.collision, loaded.world.scene, truth)
             if self._human_backend is not None and any(
                 distance is not None and distance < -GEOMETRY_TOLERANCE_M
                 for distance in (clearance.human_wall_m, clearance.human_human_m)
@@ -631,6 +875,9 @@ class SimulationLifecycle:
         self._truth, self._observation = truth, observation
         self._clean_depth = advance.snapshot.clean_depth
         self._clean_lidar = advance.snapshot.clean_lidar
+        self._clean_imu = advance.snapshot.clean_imu
+        self._clean_wheel_encoder = advance.snapshot.clean_wheel_encoder
+        self._clean_odometry = advance.snapshot.clean_odometry
         status = (
             "terminated"
             if result.terminated
@@ -673,6 +920,21 @@ class SimulationLifecycle:
         self.get_ground_truth()
         return self._clean_lidar
 
+    def get_clean_imu(self) -> tuple[CleanImuSample, ...]:
+        """Privileged noise-free IMU samples captured at reset or during the last step."""
+        self.get_ground_truth()
+        return self._clean_imu
+
+    def get_clean_wheel_encoder(self) -> tuple[CleanWheelEncoderSample, ...]:
+        """Privileged noise-free wheel encoder samples captured at reset or during the last step."""
+        self.get_ground_truth()
+        return self._clean_wheel_encoder
+
+    def get_clean_odometry(self) -> tuple[CleanOdometryReference, ...]:
+        """Privileged odom-epoch GT pose/twist references captured at reset or during the last step."""
+        self.get_ground_truth()
+        return self._clean_odometry
+
     def get_metadata(self) -> SimulationMetadata:
         if self._metadata is None:
             raise SimulationError("no episode metadata; reset first")
@@ -680,6 +942,12 @@ class SimulationLifecycle:
 
     def get_clearance(self) -> Clearance:
         loaded = self._require_loaded()
+        self.get_ground_truth()
+        if (
+            loaded.world.human_collider_mode == "articulated"
+            and hasattr(self._adapter, "measure_clearance")
+        ):
+            return self._adapter.measure_clearance()
         return measure_clearance(
             loaded.collision, loaded.world.scene, self.get_ground_truth()
         )
@@ -689,4 +957,8 @@ class SimulationLifecycle:
             self._adapter.close()
             self._loaded = self._metadata = self._truth = self._observation = None
             self._clean_depth = ()
+            self._clean_lidar = ()
+            self._clean_imu = ()
+            self._clean_wheel_encoder = ()
+            self._clean_odometry = ()
             self._closed = True

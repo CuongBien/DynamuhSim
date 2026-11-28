@@ -19,7 +19,14 @@ from omegaconf import OmegaConf
 from narrow_nav.core.geometry import body_velocity_to_world, wrap_yaw
 from narrow_nav.core.observations import Observation
 from narrow_nav.core.protocols import Clearance, ContactEvent, SimulationStepResult
-from narrow_nav.core.states import CleanDepthFrame, CleanLidarScan, GroundTruthState
+from narrow_nav.core.states import (
+    CleanDepthFrame,
+    CleanImuSample,
+    CleanLidarScan,
+    CleanOdometryReference,
+    CleanWheelEncoderSample,
+    GroundTruthState,
+)
 from narrow_nav.core.types import Pose2D
 from narrow_nav.simulation.world_geometry import (
     Circle,
@@ -46,6 +53,10 @@ FORBIDDEN_POLICY_INPUT_KEYS = frozenset(
         "desired_velocity_world",
         "sensor_clean_reference",
         "clean_depth",
+        "clean_lidar",
+        "clean_imu",
+        "clean_wheel_encoder",
+        "clean_odometry",
         "ground_truth",
         "human_valid_mask",
         "human_visibility_mask",
@@ -111,6 +122,80 @@ def _floor_contains_points(
     return inside
 
 
+def _convex_hull_ccw(points_xy: np.ndarray) -> np.ndarray:
+    pts = np.unique(np.round(points_xy, 7), axis=0)
+    if len(pts) <= 2:
+        return pts
+
+    def cross(o: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower: list[np.ndarray] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper: list[np.ndarray] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    return np.asarray(lower[:-1] + upper[:-1], dtype=np.float64)
+
+
+def _primitive_contains_points_xy(
+    prim: dict[str, Any], wx: np.ndarray, wy: np.ndarray
+) -> np.ndarray:
+    """Vectorized exact XY footprint projection of a 3D MuJoCo capsule, box, or sphere."""
+    kind = prim["type"]
+    pos = np.asarray(prim["pos"], dtype=np.float64)
+    mat = np.asarray(prim["mat"], dtype=np.float64).reshape(3, 3)
+    size = np.asarray(prim["size"], dtype=np.float64)
+    if kind == "sphere":
+        return (wx - pos[0]) ** 2 + (wy - pos[1]) ** 2 <= float(size[0]) ** 2
+    if kind == "capsule":
+        # MuJoCo capsule local axis is +Z with half-length size[1] and radius size[0].
+        axis = mat[:, 2] * float(size[1])
+        p0 = pos[:2] - axis[:2]
+        p1 = pos[:2] + axis[:2]
+        ab = p1 - p0
+        ab2 = float(ab[0] * ab[0] + ab[1] * ab[1])
+        if ab2 <= 1e-12:
+            return (wx - pos[0]) ** 2 + (wy - pos[1]) ** 2 <= float(size[0]) ** 2
+        t = np.clip(((wx - p0[0]) * ab[0] + (wy - p0[1]) * ab[1]) / ab2, 0.0, 1.0)
+        cx = p0[0] + t * ab[0]
+        cy = p0[1] + t * ab[1]
+        return (wx - cx) ** 2 + (wy - cy) ** 2 <= float(size[0]) ** 2
+    if kind == "box":
+        signs = np.array(
+            [
+                [-1, -1, -1],
+                [-1, -1, 1],
+                [-1, 1, -1],
+                [-1, 1, 1],
+                [1, -1, -1],
+                [1, -1, 1],
+                [1, 1, -1],
+                [1, 1, 1],
+            ],
+            dtype=np.float64,
+        )
+        corners = pos + (signs * size) @ mat.T
+        hull = _convex_hull_ccw(corners[:, :2])
+        if len(hull) < 3:
+            return np.zeros(wx.shape, dtype=bool)
+        inside = np.ones(wx.shape, dtype=bool)
+        n = len(hull)
+        for i in range(n):
+            x0, y0 = hull[i]
+            x1, y1 = hull[(i + 1) % n]
+            inside &= (x1 - x0) * (wy - y0) - (y1 - y0) * (wx - x0) >= -1e-9
+        return inside
+    if kind == "cylinder":
+        return (wx - pos[0]) ** 2 + (wy - pos[1]) ** 2 <= float(size[0]) ** 2
+    raise ValueError(f"unsupported human collider primitive {kind!r}")
+
+
 def rasterize_gt_bev(
     collision: WorldCollision,
     truth: GroundTruthState,
@@ -118,6 +203,7 @@ def rasterize_gt_bev(
     human_radius_m: float,
     bev_config: dict[str, Any],
     anchor_pose: Pose2D | None = None,
+    human_collider_primitives: tuple[dict[str, Any], ...] | None = None,
 ) -> dict[str, Any]:
     """Rasterize 80x80 binary GT BEV occupancy in anchor robot_base frame.
 
@@ -147,9 +233,15 @@ def rasterize_gt_bev(
     static_occupied = static_walls | out_of_floor
 
     dynamic_humans = np.zeros((h, w), dtype=bool)
-    r2 = float(human_radius_m) ** 2
-    for human in truth.humans:
-        dynamic_humans |= (wx - human.pose.x) ** 2 + (wy - human.pose.y) ** 2 <= r2
+    if human_collider_primitives:
+        for prim in human_collider_primitives:
+            dynamic_humans |= _primitive_contains_points_xy(prim, wx, wy)
+        human_geometry_mode = "pose_dependent_articulated_primitives"
+    else:
+        r2 = float(human_radius_m) ** 2
+        for human in truth.humans:
+            dynamic_humans |= (wx - human.pose.x) ** 2 + (wy - human.pose.y) ** 2 <= r2
+        human_geometry_mode = "fixed_cylinder_disc"
 
     combined = (static_occupied | dynamic_humans).astype(np.uint8)
     return {
@@ -169,6 +261,7 @@ def rasterize_gt_bev(
             "frame_id": "anchor_robot_base",
             "anchor_pose_world_m_rad": [anchor.x, anchor.y, anchor.yaw],
             "raster_rule": bev_config["raster_rule"],
+            "human_geometry_mode": human_geometry_mode,
             "encoding": bev_config["encoding"],
             "channel": "ground_truth_only",
         },
@@ -370,10 +463,15 @@ def extract_gt_tick(
     desired_velocity_by_id: dict[str, tuple[float, float]] | None = None,
     clean_depth_frames: tuple[CleanDepthFrame, ...] = (),
     clean_lidar_scans: tuple[CleanLidarScan, ...] = (),
+    clean_imu_samples: tuple[CleanImuSample, ...] = (),
+    clean_wheel_encoder_samples: tuple[CleanWheelEncoderSample, ...] = (),
+    clean_odometry_refs: tuple[CleanOdometryReference, ...] = (),
     n_max: int | None = None,
     anchor_pose: Pose2D | None = None,
     visibility_fov_config: dict[str, float] | None = None,
+    sensor_calibration: Any | None = None,
     candidate_twists_body: Any | None = None,
+    human_collider_primitives: tuple[dict[str, Any], ...] | None = None,
 ) -> dict[str, Any]:
     """Build a complete P2.1 GT primitive record for a reset or step tick."""
     roster_n_max = int(
@@ -501,10 +599,23 @@ def extract_gt_tick(
         human_radius_m=human_radius_m,
         bev_config=gt_config["bev"],
         anchor_pose=anchor_pose,
+        human_collider_primitives=human_collider_primitives,
     )
 
     # 5. Visibility (strictly separated from human_valid_mask)
-    if visibility_fov_config is not None:
+    if sensor_calibration is not None:
+        from .visibility_qa import compute_calibrated_gt_visibility
+
+        visibility = compute_calibrated_gt_visibility(
+            collision,
+            truth,
+            sensor_calibration,
+            n_max=roster_n_max,
+            human_radius_m=human_radius_m,
+            clean_depth=clean_depth_frames[-1] if clean_depth_frames else None,
+            clean_lidar=clean_lidar_scans[-1] if clean_lidar_scans else None,
+        )
+    elif visibility_fov_config is not None:
         visibility = compute_geometric_visibility_mask(
             collision,
             truth,
@@ -567,9 +678,42 @@ def extract_gt_tick(
             if clean_lidar_scans
             else {"status": "not_configured_in_profile", "payload": None}
         ),
-        "odometry": {"status": "pending_task_09_05", "payload": None},
-        "imu": {"status": "pending_task_09_05", "payload": None},
-        "encoder": {"status": "pending_task_09_05", "payload": None},
+        "odometry": (
+            {
+                "status": "available",
+                "sample_count": len(clean_odometry_refs),
+                "sample_indices": [r.sample_index for r in clean_odometry_refs],
+                "capture_times_ns": [r.capture_time_ns for r in clean_odometry_refs],
+                "frame_ids": [r.frame_id for r in clean_odometry_refs],
+            }
+            if clean_odometry_refs
+            else {"status": "not_configured_in_profile", "payload": None}
+        ),
+        "imu": (
+            {
+                "status": "available",
+                "sample_count": len(clean_imu_samples),
+                "sample_indices": [s.sample_index for s in clean_imu_samples],
+                "capture_times_ns": [s.capture_time_ns for s in clean_imu_samples],
+                "frame_ids": [s.frame_id for s in clean_imu_samples],
+                "gravity_convention": "specific_force_plus_z_up",
+            }
+            if clean_imu_samples
+            else {"status": "not_configured_in_profile", "payload": None}
+        ),
+        "encoder": (
+            {
+                "status": "available",
+                "sample_count": len(clean_wheel_encoder_samples),
+                "sample_indices": [s.sample_index for s in clean_wheel_encoder_samples],
+                "capture_times_ns": [
+                    s.capture_time_ns for s in clean_wheel_encoder_samples
+                ],
+                "frame_ids": [s.frame_id for s in clean_wheel_encoder_samples],
+            }
+            if clean_wheel_encoder_samples
+            else {"status": "not_configured_in_profile", "payload": None}
+        ),
     }
 
     return {
