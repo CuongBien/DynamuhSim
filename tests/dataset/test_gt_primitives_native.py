@@ -21,6 +21,7 @@ from narrow_nav.dataset.ground_truth import (
     rasterize_gt_bev,
 )
 from narrow_nav.humans.registry import create_human_backend
+from narrow_nav.simulation.configuration import compose_config
 from narrow_nav.simulation.mujoco_engine import MuJoCoEngine
 
 
@@ -325,7 +326,9 @@ def test_t05_native_bev_walls_humans_and_anchor_lock(
             bev_config=gt_primitives_config["bev"],
             anchor_pose=anchor_pose,
         )
-        assert bev_anchor_t1["gt_bev_occupancy"].shape == (80, 80)
+        assert bev_anchor_t1["gt_bev_occupancy"].shape == (120, 120)
+        assert bev_anchor_t1["gt_bev_class_channels"].shape == (4, 120, 120)
+        assert set(np.unique(bev_anchor_t1["gt_bev_occupancy"])).issuperset({0, 1, 3})
         # Static walls in the SAME locked anchor frame are bit-exact identical across time!
         np.testing.assert_array_equal(
             bev_anchor_t1["qa_bev_layers"]["static_total_occupancy"],
@@ -334,7 +337,7 @@ def test_t05_native_bev_walls_humans_and_anchor_lock(
         # Human moved inside the locked anchor frame!
         dyn1 = bev_anchor_t1["qa_bev_layers"]["dynamic_human_occupancy"]
         dyn2 = bev_anchor_t2["qa_bev_layers"]["dynamic_human_occupancy"]
-        assert int(dyn1.sum()) > 15 and int(dyn2.sum()) > 15
+        assert int(dyn1.sum()) > 40 and int(dyn2.sum()) > 40
         assert not np.array_equal(dyn1, dyn2)
 
         # Rotate anchor by 45 deg and confirm static/dynamic remain populated & well-formed
@@ -346,13 +349,17 @@ def test_t05_native_bev_walls_humans_and_anchor_lock(
             bev_config=gt_primitives_config["bev"],
             anchor_pose=rotated_anchor,
         )
-        assert int(bev_rot45["qa_bev_layers"]["dynamic_human_occupancy"].sum()) > 15
-        assert int(bev_rot45["qa_bev_layers"]["static_wall_occupancy"].sum()) > 100
+        assert int(bev_rot45["qa_bev_layers"]["dynamic_human_occupancy"].sum()) > 40
+        assert int(bev_rot45["qa_bev_layers"]["static_wall_occupancy"].sum()) > 200
         emit_gt_evidence(
             "t05_bev_raster",
             {
                 "shape": list(bev_anchor_t1["gt_bev_occupancy"].shape),
                 "resolution_m": gt_primitives_config["bev"]["resolution_m"],
+                "encoding": gt_primitives_config["bev"]["encoding"],
+                "class_names": list(bev_anchor_t1["metadata"]["class_names"]),
+                "static_wall_cells_t1": int(bev_anchor_t1["qa_bev_layers"]["static_wall_occupancy"].sum()),
+                "static_obstacle_cells_t1": int(bev_anchor_t1["qa_bev_layers"]["static_obstacle_occupancy"].sum()),
                 "static_cells_t1": int(bev_anchor_t1["qa_bev_layers"]["static_total_occupancy"].sum()),
                 "dynamic_cells_t1": int(dyn1.sum()),
                 "dynamic_cells_t2": int(dyn2.sum()),
@@ -362,6 +369,50 @@ def test_t05_native_bev_walls_humans_and_anchor_lock(
         )
     finally:
         engine.close()
+
+    # Verify static obstacle class (2) & SC contact on native arena_dataset with static_cylinder_b.
+    arena_cfg = compose_config(
+        overrides=[
+            "worlds=arena_dataset",
+            "scenarios=arena_dataset",
+            "scenarios.robot.initial_pose=[-9.3,-2.2,0]",
+        ]
+    )
+    arena_eng = MuJoCoEngine()
+    try:
+        arena_eng.load(arena_cfg)
+        obs_a = arena_eng.reset()
+        bev_arena = rasterize_gt_bev(
+            arena_eng._loaded.collision,
+            arena_eng.get_ground_truth(),
+            human_radius_m=arena_cfg.scenarios.human_profile.radius_m,
+            bev_config=gt_primitives_config["bev"],
+        )
+        assert bev_arena["gt_bev_occupancy"].shape == (120, 120)
+        assert int((bev_arena["gt_bev_occupancy"] == 2).sum()) > 10
+        assert int(bev_arena["qa_bev_layers"]["static_obstacle_occupancy"].sum()) > 10
+        sc_gt = None
+        for _ in range(65):
+            st = arena_eng.step(RobotAction("robot", Twist2D(0.65, 0.0, 0.0), obs_a.stamp.timestamp))
+            obs_a = st.observation
+            gt_a = extract_gt_tick(
+                st.ground_truth,
+                arena_eng._loaded.collision,
+                gt_config=gt_primitives_config,
+                robot_radius_m=arena_eng._loaded.world.scene.robot.radius_m,
+                human_radius_m=arena_cfg.scenarios.human_profile.radius_m,
+                step_result=st,
+            )
+            if gt_a["gt_interaction_events"]["is_collision_static_obstacle"]:
+                sc_gt = gt_a
+                break
+            if st.terminated or st.truncated:
+                break
+        assert sc_gt is not None
+        assert sc_gt["gt_interaction_events"]["is_collision_static_obstacle"] is True
+        assert sc_gt["gt_interaction_events"]["is_collision_wall"] is False
+    finally:
+        arena_eng.close()
 
 
 def test_t06_substep_contact_between_control_ticks(

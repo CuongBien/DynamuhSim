@@ -33,7 +33,15 @@ from narrow_nav.simulation.world_geometry import (
     Rectangle,
     RotatedRectangle,
     WorldCollision,
+    is_static_obstacle_collider,
+    is_static_obstacle_id,
 )
+
+BEV_CLASS_FREE = 0
+BEV_CLASS_WALL = 1
+BEV_CLASS_STATIC_OBSTACLE = 2
+BEV_CLASS_HUMAN = 3
+BEV_CLASS_NAMES = ("free", "wall", "static_obstacle", "human")
 
 FORBIDDEN_POLICY_INPUT_KEYS = frozenset(
     {
@@ -74,10 +82,16 @@ def load_gt_primitives_config(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise ValueError("gt_primitives config requires schema_version=1")
     bev = data["bev"]
-    if (bev["grid_height"], bev["grid_width"]) != (80, 80):
-        raise ValueError("BEV grid must preserve locked 80x80 P3 dimensions")
+    if (bev["grid_height"], bev["grid_width"]) != (120, 120):
+        raise ValueError("BEV grid must preserve approved D10 120x120 dimensions")
+    if abs(float(bev["resolution_m"]) - 0.05) > 1e-9:
+        raise ValueError("BEV resolution_m must preserve approved D10 0.05 m/cell")
     if abs(bev["grid_width"] * bev["resolution_m"] - bev["extent_m"]) > 1e-9:
         raise ValueError("BEV extent_m must equal grid_width * resolution_m")
+    if bev.get("encoding") != "multiclass_uint8":
+        raise ValueError("BEV encoding must be multiclass_uint8 per approved D10")
+    if tuple(bev.get("class_names", ())) != BEV_CLASS_NAMES:
+        raise ValueError(f"BEV class_names must match {BEV_CLASS_NAMES}")
     data["config_sha256"] = sha256(raw).hexdigest()
     return data
 
@@ -205,8 +219,11 @@ def rasterize_gt_bev(
     anchor_pose: Pose2D | None = None,
     human_collider_primitives: tuple[dict[str, Any], ...] | None = None,
 ) -> dict[str, Any]:
-    """Rasterize 80x80 binary GT BEV occupancy in anchor robot_base frame.
+    """Rasterize 120x120 multi-class GT BEV occupancy (6x6 m @ 0.05 m/cell) in anchor robot_base.
 
+    Semantic classes (uint8):
+      0 = free, 1 = wall (architectural walls + out-of-floor), 2 = static_obstacle, 3 = human.
+    Priority on overlap: human (3) > static_obstacle (2) > wall (1) > free (0).
     Axis 0 (ix): local +X forward in [-extent/2, +extent/2].
     Axis 1 (iy): local +Y left in [-extent/2, +extent/2].
     """
@@ -225,12 +242,20 @@ def rasterize_gt_bev(
     wy = anchor.y + s * gx_local + c * gy_local
 
     static_walls = np.zeros((h, w), dtype=bool)
-    for wall in collision.walls:
-        static_walls |= _wall_contains_points(wall, wx, wy)
+    static_obstacles = np.zeros((h, w), dtype=bool)
+    wall_ids = collision.wall_ids
+    for idx, wall in enumerate(collision.walls):
+        wid = wall_ids[idx] if idx < len(wall_ids) else None
+        hit = _wall_contains_points(wall, wx, wy)
+        if is_static_obstacle_collider(wid, wall):
+            static_obstacles |= hit
+        else:
+            static_walls |= hit
     in_floor = _floor_contains_points(collision.floors, wx, wy)
-    # Regions outside floor bounds are non-navigable static exterior space.
+    # Regions outside floor bounds are non-navigable architectural exterior space (wall class).
     out_of_floor = ~in_floor
-    static_occupied = static_walls | out_of_floor
+    wall_total = static_walls | out_of_floor
+    static_occupied = wall_total | static_obstacles
 
     dynamic_humans = np.zeros((h, w), dtype=bool)
     if human_collider_primitives:
@@ -243,17 +268,43 @@ def rasterize_gt_bev(
             dynamic_humans |= (wx - human.pose.x) ** 2 + (wy - human.pose.y) ** 2 <= r2
         human_geometry_mode = "fixed_cylinder_disc"
 
-    combined = (static_occupied | dynamic_humans).astype(np.uint8)
+    # Multi-class uint8 grid: 0=free, 1=wall, 2=static_obstacle, 3=human
+    multiclass = np.full((h, w), BEV_CLASS_FREE, dtype=np.uint8)
+    multiclass[wall_total] = BEV_CLASS_WALL
+    multiclass[static_obstacles] = BEV_CLASS_STATIC_OBSTACLE
+    multiclass[dynamic_humans] = BEV_CLASS_HUMAN
+
+    class_channels = np.stack(
+        [
+            (multiclass == BEV_CLASS_FREE).astype(np.uint8),
+            (multiclass == BEV_CLASS_WALL).astype(np.uint8),
+            (multiclass == BEV_CLASS_STATIC_OBSTACLE).astype(np.uint8),
+            (multiclass == BEV_CLASS_HUMAN).astype(np.uint8),
+        ],
+        axis=0,
+    )
+    binary = (multiclass != BEV_CLASS_FREE).astype(np.uint8)
     return {
-        "gt_bev_occupancy": combined,
+        "gt_bev_occupancy": multiclass,
+        "gt_bev_class_channels": class_channels,
         "qa_bev_layers": {
             "static_wall_occupancy": static_walls,
+            "static_obstacle_occupancy": static_obstacles,
             "out_of_floor_mask": out_of_floor,
             "static_total_occupancy": static_occupied,
             "dynamic_human_occupancy": dynamic_humans,
+            "binary_occupancy": binary,
         },
         "metadata": {
             "shape": [h, w],
+            "class_channels_shape": [len(BEV_CLASS_NAMES), h, w],
+            "class_names": list(BEV_CLASS_NAMES),
+            "class_ids": {
+                "free": BEV_CLASS_FREE,
+                "wall": BEV_CLASS_WALL,
+                "static_obstacle": BEV_CLASS_STATIC_OBSTACLE,
+                "human": BEV_CLASS_HUMAN,
+            },
             "resolution_m": res,
             "extent_m": float(bev_config["extent_m"]),
             "origin_local_m": [ox, oy],
@@ -565,12 +616,24 @@ def extract_gt_tick(
             limited_vel[idx] = (lv.linear_x, lv.linear_y)
             executed_vel[idx] = (ev.linear_x, ev.linear_y)
 
-    # 3. Substep contacts, clearance, and interaction events
+    # 3. Substep contacts, clearance, and interaction events (separating WC walls vs SC static obstacles)
     contacts: tuple[ContactEvent, ...] = (
         step_result.contacts if step_result is not None else ()
     )
     end_time_ns = truth.stamp.timestamp.time_ns
-    is_collision_wall = any(c.kind == "robot_wall" for c in contacts)
+    robot_id = truth.robot.entity_id
+
+    def _static_other_id(c: ContactEvent) -> str:
+        return c.second_id if c.first_id == robot_id else c.first_id
+
+    is_collision_static_obstacle = any(
+        c.kind == "robot_wall" and is_static_obstacle_id(_static_other_id(c))
+        for c in contacts
+    )
+    is_collision_wall = any(
+        c.kind == "robot_wall" and not is_static_obstacle_id(_static_other_id(c))
+        for c in contacts
+    )
     is_collision_human = any(c.kind == "robot_human" for c in contacts)
     has_transient_substep_contact = any(c.time_ns < end_time_ns for c in contacts)
 
@@ -800,6 +863,7 @@ def extract_gt_tick(
         "bev": bev,
         "gt_interaction_events": {
             "is_collision_wall": is_collision_wall,
+            "is_collision_static_obstacle": is_collision_static_obstacle,
             "is_collision_human": is_collision_human,
             "has_transient_substep_contact": has_transient_substep_contact,
             "substep_contacts": [

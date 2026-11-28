@@ -1,18 +1,24 @@
 schema_version: 1
 profile_id: gt_primitives_v1
-# Provisional BEV M2 parameters anchored to TASK 09.00 Decision Register D10.
+# Researcher-approved D10 M2 BEV Occupancy specification (6x6 m, 120x120, 0.05 m/cell, multi-class).
 bev:
-  grid_height: 80
-  grid_width: 80
-  resolution_m: 0.075
+  grid_height: 120
+  grid_width: 120
+  resolution_m: 0.05
   extent_m: 6.0
   origin_local_m: [-3.0, -3.0]
   axes: [x_forward_m, y_left_m]
   frame_mode: anchor_robot_base
   cell_center_convention: origin_plus_half_cell
   raster_rule: cell_center_inside_collider
-  encoding: binary_uint8
-  qa_layers: [static_wall_occupancy, dynamic_human_occupancy]
+  encoding: multiclass_uint8
+  class_names: [free, wall, static_obstacle, human]
+  class_ids:
+    free: 0
+    wall: 1
+    static_obstacle: 2
+    human: 3
+  qa_layers: [static_wall_occupancy, static_obstacle_occupancy, dynamic_human_occupancy]
 roster:
   default_n_max: 6
   ordering: lexicographical_entity_id

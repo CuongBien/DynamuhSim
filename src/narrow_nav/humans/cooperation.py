@@ -43,6 +43,7 @@ class Intent:
     predicted_clearance_m: float | None
     reaction: str | None
     scheduled_event: str | None
+    shoulder_yaw_offset_rad: float = 0.0
 
 
 @dataclass(slots=True)
@@ -110,6 +111,13 @@ class CooperationController:
                     raise ConfigurationError(
                         f"H3 does not support proactive {field}"
                     )
+            shoulder_yaw = finite(
+                actor.get("shoulder_yaw_offset_rad", 0.0), "shoulder_yaw_offset_rad"
+            )
+            if reaction_class == "H3" and shoulder_yaw != 0.0:
+                raise ConfigurationError(
+                    "H3 does not support proactive shoulder_yaw_offset_rad"
+                )
             pause, turn = actor["pause"], actor["turn"]
             for event in (pause, turn):
                 if event is not None and (
@@ -217,6 +225,8 @@ class CooperationController:
                 state = self._encounters[entity_id] = _Encounter()
 
             reaction = None
+            shoulder_yaw_rad = 0.0
+            configured_shoulder_yaw = abs(float(actor.get("shoulder_yaw_offset_rad", 0.0)))
             if (
                 state.detected_ns is not None
                 and speed
@@ -253,6 +263,12 @@ class CooperationController:
                     else:
                         speed *= profile.speed_scale
                         reaction = "slow"
+                        if configured_shoulder_yaw > 0.0:
+                            ux_cur, uy_cur = dx / distance, dy / distance
+                            nx_cur, ny_cur = -uy_cur, ux_cur
+                            away_sign = -1.0 if nx_cur * rx + ny_cur * ry > 0 else 1.0
+                            shoulder_yaw_rad = away_sign * configured_shoulder_yaw
+                            reaction = "step_slide_rotate"
                         if state.target is not None:
                             robot_stopped = (
                                 hypot(
@@ -283,7 +299,12 @@ class CooperationController:
                             ) and self._centre_space.covers(
                                 LineString((source, state.target))
                             ):
-                                goal, reaction = state.target, "lateral_yield"
+                                goal = state.target
+                                reaction = (
+                                    "step_slide_rotate"
+                                    if configured_shoulder_yaw > 0.0
+                                    else "lateral_yield"
+                                )
                             else:
                                 state.target = None
             intents.append(
@@ -291,13 +312,15 @@ class CooperationController:
                     entity_id,
                     goal,
                     speed,
-                    reaction == "lateral_yield",
+                    reaction in ("lateral_yield", "step_slide_rotate")
+                    and state.target is not None,
                     state.detected_ns,
                     state.response_ns,
                     closest,
                     clearance,
                     reaction,
                     event,
+                    shoulder_yaw_offset_rad=shoulder_yaw_rad,
                 )
             )
         self.last_intents = tuple(intents)

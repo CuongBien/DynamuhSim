@@ -17,6 +17,13 @@ variants:
     speed_scale: 1.0
     added_delay_ticks: 5
     hesitation_ticks: 10
+# Researcher-approved D13 pose-dependent variants requiring articulated 13-part collider + Quaternius visuals.
+articulated_variants:
+  step_slide_rotate:
+    speed_scale: 0.70
+    shoulder_yaw_offset_deg: 90.0
+    requires_collider_mode: articulated
+    requires_human_visuals: quaternius
 # Qualification covers verified P1 fixtures. Unsupported engine x profile x variant
 # combinations are excluded by version before collection and never receive fake labels.
 # Each episode uses a single native motion engine for all humans.
@@ -29,7 +36,10 @@ qualification:
     steady: [H1, H2, H3]
     stop_go_turn: [H1, H2, H3]
     late_hesitant: [H1, H2]
+  articulated_only_variants:
+    step_slide_rotate: [H1, H2]
   excluded_combinations:
     - {profile: H3, variant: late_hesitant, reason: h3_has_no_proactive_reaction_to_delay_or_hesitate}
+    - {profile: H3, variant: step_slide_rotate, reason: h3_has_no_proactive_reaction_to_step_slide_rotate}
   excluded_variants:
     step_slide_rotate: yaw_invariant_physical_footprint

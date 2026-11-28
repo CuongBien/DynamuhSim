@@ -271,7 +271,7 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
         expected_cylinder_depth_m = (0.0 - 0.25) - (-3.2 - 0.027)  # 2.977 m
         assert depth_nearest_human_m < expected_cylinder_depth_m - 0.10
 
-        # 3. GT BEV represents physical disc r=0.25 m (area ~ 35 cells at 0.075 m/cell)
+        # 3. GT BEV represents physical disc r=0.25 m (area ~ 78.5 cells at D10 0.05 m/cell, 120x120)
         # Anchor at human so human is inside 6x6 m grid
         gt_at_human = extract_gt_tick(
             sess.engine.get_ground_truth(),
@@ -282,7 +282,7 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
             anchor_pose=sess.engine.get_ground_truth().humans[0].pose,
         )
         bev_human_cells = int(gt_at_human["bev"]["qa_bev_layers"]["dynamic_human_occupancy"].sum())
-        assert 30 <= bev_human_cells <= 40
+        assert 70 <= bev_human_cells <= 88
 
         _emit(
             "t05_depth_lidar_bev_consistency",

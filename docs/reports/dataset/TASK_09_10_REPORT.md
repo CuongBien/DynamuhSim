@@ -123,3 +123,19 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl \
 - TASK 09.09 (rẽ nhánh đối chứng từ anchor) chưa triển khai, nên fixture T01–T11 dùng catalog 09.01, GT 09.03 và MPPI vòng kín 09.07.
 - Cổng Colab giữ `NOT_EXECUTED_ON_COLAB` (độc lập với cổng Local).
 - **Trạng thái kết thúc:** **`READY_WITH_LIMITATIONS`** (100% Work Packages và 11/11 test native Local đạt `PASS`; chờ researcher phê duyệt chính thức bộ quy tắc `D14`/`D15` trong `p5_protocol_v1.yaml` để khóa cổng production P5).
+
+---
+
+## Cập nhật theo quyết định Researcher (`D14` & `D15a`)
+
+- **Nội dung cập nhật (`p5_protocol_v1.yaml`, `p5_dataset.yaml`, `p5_protocol.py`, `lifecycle.py`):**
+  1. **`D14` — Thay `AC` bằng `SC` (`C = WC + SC + HC`):** Phân tách `robot_wall` kiến trúc (`WC`) và vật cản tĩnh (`SC` — `static_obstacle_collisions_sc`) dựa trên `is_static_obstacle_id`, giữ nguyên `ContactEvent` 08F.
+  2. **`D14` — `v_ref = 0,35 m/s` cố định & Soft (`α = 2,0`) / Hard (`α = 3,0`) Timeout:** Bổ sung `compute_p5_timeout_budgets_ns` và phân tách tường minh `TASK_SUCCESS` (`SUCCESS`, `t ≤ T_soft`), `TASK_DELAYED_SUCCESS` (`DELAYED_SUCCESS`, `T_soft < t ≤ T_hard`) và `POLICY_TIMEOUT_FAILURE` (`TIMEOUT`, `t ≥ T_hard`).
+  3. **`D15a` — Bộ phân loại 5 trạng thái tương tác HRI:** Loại bỏ quy tắc cứng `v < 0,05 m/s > 5 s → FP = 1` (`fp_p5_literal`), loại bỏ trần cứng `max_intentional_wait_s = 12,0 s` và bán kính cố định `4,0 m`. Triển khai phân loại theo tồn tại hành động an toàn + xung đột hành lang/TTC + tiến độ mục tiêu + dao động: `intentional_wait`, `temporary_blockage`, `stagnation`, `oscillation`, `deadlock` (+ `moving_progress`). Đứng yên đơn lẻ KHÔNG kết luận deadlock; cho phép nhường đường tới Hard Timeout; `fp_effective_deadlock` là metric chính; gắn cờ `calibration_status: pilot_calibration_required_before_schema_lock` để hiệu chuẩn ngưỡng trong **Pilot Data Collection** (09.13).
+  4. **Giữ nguyên ngoài phạm vi:** Toàn bộ các mục `D15b` (8 biến thể `PSC`, `DH_min` mép/tâm) và `D15c` (`STL`, `PLR`, `jerk_vector` vs `jerk_speed`) giữ nguyên chờ quyết định riêng của researcher.
+- **Kiểm chứng thực tế (`11/11` test native `test_p5_termination_evaluation_09_10.py` PASS; toàn repo `457 passed, 4 skipped, 0 failed`):**
+  - `T02` ([t02_substep_wall_human_collisions.json](../../../runs/task_09_10_local/evidence/t02_substep_wall_human_collisions.json)): xác minh đủ 3 loại va chạm `WC` (`1266 ms`, 18 substeps), `SC` trên `arena_dataset`/`static_cylinder_b` (`1508 ms`, 22 substeps, `WC=0`) và `HC` (`1148 ms`, 2 substeps), thỏa `C = WC + SC + HC`.
+  - `T04` ([t04_timeout_budget.json](../../../runs/task_09_10_local/evidence/t04_timeout_budget.json)): trên `6,0 m` (`v_ref=0,35 m/s`) cho `T_soft = 34,30 s` (`686` tick) / `T_hard = 51,45 s` (`1029` tick); kiểm chứng đủ 3 mức `SUCCESS` (`1,85 s`), `DELAYED_SUCCESS` (`7,0 s`) và `TIMEOUT` (`3,0 s`).
+  - `T05` ([t05_intentional_wait_vs_deadlock.json](../../../runs/task_09_10_local/evidence/t05_intentional_wait_vs_deadlock.json)): trên cửa hẹp `nd_doorway_w090` với người bắt đầu cách `4,5621 m`, robot nhường đường `16,2 s` (`> 12 s`) rồi về đích an toàn (`fp_effective_deadlock = 0`, `SUCCESS`); `mg_small_group_w210` chờ `5,8 s` (`fp = 0`); `temporary_blockage` `3,0 s` được giải tỏa về đích (`fp = 0`, `SUCCESS`).
+  - `T06` ([t06_true_deadlock.json](../../../runs/task_09_10_local/evidence/t06_true_deadlock.json)): bắt đúng `stagnation_deadlock` (`tick 100`, `stagnation_s = 4,95 s`), `mutual_standoff_deadlock` (`tick 100`), `oscillation_deadlock` (`tick 161`, `oscillation_s = 5,0 s`), và xác nhận đứng yên `16,0 s` khi người đang di chuyển xuyên hành lang từ `5,5 m` có `fp_effective_deadlock = 0`.
+- **Trạng thái kết thúc sau cập nhật:** **`READY_WITH_LIMITATIONS`** (các phần `D14` đã hoàn tất & đóng; `D15a` đã triển khai cơ chế được duyệt và chờ hiệu chuẩn ngưỡng trên dữ liệu Pilot 09.13; còn `D15b`/`D15c` chờ phê duyệt riêng của researcher).

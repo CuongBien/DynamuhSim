@@ -661,8 +661,9 @@ def test_t05_multimodal_depth_lidar_bev_synchronization(egl):
     # Outstretched front shin/foot at z=0.20 m is closer to robot than legacy cylinder (-0.25 m)
     assert b_180["lidar_human_min_range_m"] < a_180["lidar_human_min_range_m"] - 0.08
 
-    # 3. GT BEV keeps exact P1-P5 schema (80x80 uint8) while reflecting rotated articulated pose!
-    assert b_180["gt_bev_shape"] == [80, 80] and b_180["gt_bev_dtype"] == "uint8"
+    # 3. GT BEV matches researcher-approved D10 schema (120x120 uint8 multi-class @ 0.05 m/cell)
+    # while reflecting rotated articulated pose!
+    assert b_180["gt_bev_shape"] == [120, 120] and b_180["gt_bev_dtype"] == "uint8"
     assert not np.array_equal(b_180["gt_bev_human_mask"], b_90["gt_bev_human_mask"])
     assert not np.array_equal(a_180["gt_bev_human_mask"], b_180["gt_bev_human_mask"])
 
@@ -783,3 +784,110 @@ def test_t06_corridors_doorway_backends_and_compute_cost():
             "backends_120m": backend_results,
         },
     )
+
+
+def test_t07_closed_loop_step_slide_rotate_articulated_narrow_corridor():
+    """T07 (D13): Closed-loop H1 step_slide_rotate drives articulated shoulder yaw in a 1.20 m corridor."""
+    from math import pi
+
+    from narrow_nav.dataset.cooperation import (
+        build_cooperation_runtime_config,
+        load_cooperation_config,
+        resolve_cooperation_settings,
+    )
+    from narrow_nav.humans.registry import create_human_backend
+
+    catalog_path = REPO_ROOT / "runs/task_09_01_local/catalog.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    case = next(c for c in catalog["cases"] if c["case_id"] == "fa_head_on_w120")
+    coop_cfg = load_cooperation_config(REPO_ROOT / "configs/dataset/cooperation_v1.yaml")
+    gt_cfg = load_gt_primitives_config(GT_YAML)
+
+    coop_block, prov = resolve_cooperation_settings(
+        coop_cfg,
+        case,
+        backend_id="orca",
+        episode_seed=90299,
+        reaction_classes="H1",
+        variants="step_slide_rotate",
+        human_collider_mode="articulated",
+    )
+    rt = build_cooperation_runtime_config(
+        case,
+        backend_id="orca",
+        episode_seed=90299,
+        cooperation_block=coop_block,
+        terminate_on_contact=False,
+        human_collider_mode="articulated",
+    )
+
+    backend = create_human_backend("orca")
+    adapter = MuJoCoAdapter(human_motion_enabled=True)
+    engine = SimulationLifecycle(adapter, human_backend=backend)
+    try:
+        engine.load(rt)
+        engine.reset(seed=90299)
+        initial_width_y = adapter.measure_human_lateral_widths((0.0, 1.0))["human_01"]["width_m"]
+        rotated_ticks = 0
+        min_rotated_width_y = float("inf")
+        min_hw_clearance = float("inf")
+        observed_yaw_offsets: list[float] = []
+        bev_during_rotation = None
+
+        for _ in range(90):
+            truth = engine.get_ground_truth()
+            res = engine.step(
+                RobotAction(truth.robot.entity_id, Twist2D(0.35, 0.0, 0.0), truth.stamp.timestamp)
+            )
+            if res.clearance.human_wall_m is not None:
+                min_hw_clearance = min(min_hw_clearance, res.clearance.human_wall_m)
+            intents = backend.behavior.last_intents if backend.behavior is not None else ()
+            if intents and intents[0].reaction == "step_slide_rotate":
+                rotated_ticks += 1
+                yaw_off = abs(float(intents[0].shoulder_yaw_offset_rad))
+                observed_yaw_offsets.append(yaw_off)
+                assert abs(adapter._human_yaw_offsets.get("human_01", 0.0)) == pytest.approx(
+                    pi / 2.0, abs=1e-6
+                )
+                w_y = adapter.measure_human_lateral_widths((0.0, 1.0))["human_01"]["width_m"]
+                min_rotated_width_y = min(min_rotated_width_y, w_y)
+                if bev_during_rotation is None:
+                    bev_during_rotation = extract_gt_tick(
+                        res.ground_truth,
+                        engine._loaded.collision,
+                        gt_config=gt_cfg,
+                        robot_radius_m=engine._loaded.world.scene.robot.radius_m,
+                        human_radius_m=float(rt.scenarios.human_profile.radius_m),
+                        step_result=res,
+                        actor_provenance=prov,
+                        backend_id="orca",
+                        human_collider_primitives=adapter.export_human_collider_primitives(),
+                    )["bev"]
+            if res.terminated or res.truncated:
+                break
+
+        assert rotated_ticks >= 5
+        assert max(observed_yaw_offsets) == pytest.approx(pi / 2.0, abs=1e-6)
+        assert min_hw_clearance >= -1e-4
+        assert min_rotated_width_y < initial_width_y
+        assert bev_during_rotation is not None
+        assert bev_during_rotation["gt_bev_occupancy"].shape == (120, 120)
+        assert int((bev_during_rotation["gt_bev_occupancy"] == 3).sum()) > 20
+        assert int((bev_during_rotation["gt_bev_occupancy"] == 1).sum()) > 100
+
+        _emit(
+            "t07_closed_loop_step_slide_rotate",
+            {
+                "case_id": "fa_head_on_w120",
+                "backend": "orca",
+                "reaction_class": "H1",
+                "variant": "step_slide_rotate",
+                "rotated_ticks": rotated_ticks,
+                "initial_width_y_m": initial_width_y,
+                "min_rotated_width_y_m": min_rotated_width_y,
+                "min_human_wall_clearance_m": min_hw_clearance,
+                "bev_shape": list(bev_during_rotation["gt_bev_occupancy"].shape),
+            },
+        )
+    finally:
+        engine.close()

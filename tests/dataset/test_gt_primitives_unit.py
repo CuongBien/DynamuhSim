@@ -6,8 +6,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from narrow_nav.core.actions import MotionBatch, RobotAction
 from narrow_nav.core.metadata import EpisodeConfig, EpisodeMetadata
 from narrow_nav.core.observations import Observation, SensorSlot
+from narrow_nav.core.protocols import ContactEvent, SimulationStepResult
 from narrow_nav.core.states import GroundTruthState, HumanState, RobotState
 from narrow_nav.core.types import Point2D, Pose2D, Twist2D, Velocity2D
 from narrow_nav.dataset.ground_truth import (
@@ -19,7 +21,7 @@ from narrow_nav.dataset.ground_truth import (
     load_gt_primitives_config,
     rasterize_gt_bev,
 )
-from narrow_nav.simulation.world_geometry import Rectangle, WorldCollision
+from narrow_nav.simulation.world_geometry import Circle, Rectangle, WorldCollision
 
 ROOT = Path(__file__).resolve().parents[2]
 GT_YAML = ROOT / "configs/dataset/gt_primitives_v1.yaml"
@@ -43,9 +45,26 @@ def _corridor_collision():
     return WorldCollision((floor,), (north, south), ("wall_n", "wall_s"))
 
 
-def test_bev_wall_human_and_anchor_rotation_invariance():
+def _corridor_with_static_obstacles():
+    floor = Rectangle(-5.0, 5.0, -1.0, 1.0)
+    north = Rectangle(-5.0, 5.0, 1.0, 1.2)
+    south = Rectangle(-5.0, 5.0, -1.2, -1.0)
+    pillar = Circle(0.0, -0.55, 0.15)
+    bin_box = Rectangle(-1.5, -1.1, 0.2, 0.6)
+    return WorldCollision(
+        (floor,),
+        (north, south, pillar, bin_box),
+        ("wall_n", "wall_s", "static_cylinder_a", "trash_bin_01"),
+    )
+
+
+def test_bev_wall_static_obstacle_human_and_anchor_rotation_invariance():
     cfg = load_gt_primitives_config(GT_YAML)
-    collision = _corridor_collision()
+    assert cfg["bev"]["resolution_m"] == pytest.approx(0.05)
+    assert (cfg["bev"]["grid_height"], cfg["bev"]["grid_width"]) == (120, 120)
+    assert cfg["bev"]["encoding"] == "multiclass_uint8"
+
+    collision = _corridor_with_static_obstacles()
     stamp = _meta().stamp(0)
 
     # Place robot at origin facing +X, human 1.5 m directly ahead.
@@ -56,23 +75,39 @@ def test_bev_wall_human_and_anchor_rotation_invariance():
     )
     bev_0 = rasterize_gt_bev(collision, truth_0, human_radius_m=0.25, bev_config=cfg["bev"])
     grid_0 = bev_0["gt_bev_occupancy"]
+    ch_0 = bev_0["gt_bev_class_channels"]
     layers_0 = bev_0["qa_bev_layers"]
 
-    assert grid_0.shape == (80, 80)
+    assert grid_0.shape == (120, 120)
     assert grid_0.dtype == np.uint8
-    assert set(np.unique(grid_0)).issubset({0, 1})
+    assert ch_0.shape == (4, 120, 120)
+    assert ch_0.dtype == np.uint8
+    assert bev_0["metadata"]["class_names"] == ["free", "wall", "static_obstacle", "human"]
+    assert set(np.unique(grid_0)) == {0, 1, 2, 3}
+    # Channels are mutually exclusive and partition the full 120x120 grid.
+    assert np.all(ch_0.sum(axis=0) == 1)
     np.testing.assert_array_equal(
-        grid_0, (layers_0["static_total_occupancy"] | layers_0["dynamic_human_occupancy"]).astype(np.uint8)
+        layers_0["binary_occupancy"],
+        (layers_0["static_total_occupancy"] | layers_0["dynamic_human_occupancy"]).astype(np.uint8),
     )
-    # Human at (+1.5, 0.0) in local robot frame -> ix = round((1.5 - (-3.0))/0.075 - 0.5) = 60, iy = 40
-    assert layers_0["dynamic_human_occupancy"][60, 40]
-    assert not layers_0["static_total_occupancy"][60, 40]
-    # North wall at y=+1.1 -> iy = int((1.1 + 3.0)/0.075) = 54 -> static wall occupied
-    assert layers_0["static_wall_occupancy"][40, 55]
-    assert not layers_0["dynamic_human_occupancy"][40, 55]
+    # Human at (+1.5, 0.0) -> ix = int((1.5 + 3.0) / 0.05) = 90, iy = 60 -> class 3
+    assert grid_0[90, 60] == 3
+    assert layers_0["dynamic_human_occupancy"][90, 60]
+    assert not layers_0["static_total_occupancy"][90, 60]
+    # Static obstacle Circle(0.0, -0.55, 0.15) -> ix = 60, iy = int((-0.55 + 3.0) / 0.05) = 49 -> class 2
+    assert grid_0[60, 49] == 2
+    assert layers_0["static_obstacle_occupancy"][60, 49]
+    assert not layers_0["static_wall_occupancy"][60, 49]
+    # Named box obstacle trash_bin_01 at (-1.3, +0.4) -> ix = 34, iy = 68 -> class 2
+    assert grid_0[34, 68] == 2
+    assert layers_0["static_obstacle_occupancy"][34, 68]
+    # North wall at y=+1.1 -> ix = 60, iy = int((1.1 + 3.0) / 0.05) = 82 -> class 1
+    assert grid_0[60, 82] == 1
+    assert layers_0["static_wall_occupancy"][60, 82]
+    assert not layers_0["dynamic_human_occupancy"][60, 82]
 
     # Rotate anchor by +90 deg (robot facing +Y): the same world human at (+1.5, 0.0)
-    # now sits to the robot's RIGHT (local x=0, y=-1.5 -> ix=40, iy=20).
+    # now sits to the robot's RIGHT (local x=0, y=-1.5 -> ix=60, iy=30).
     bev_rot = rasterize_gt_bev(
         collision,
         truth_0,
@@ -81,10 +116,62 @@ def test_bev_wall_human_and_anchor_rotation_invariance():
         anchor_pose=Pose2D(0.0, 0.0, pi / 2.0),
     )
     dyn_rot = bev_rot["qa_bev_layers"]["dynamic_human_occupancy"]
-    assert dyn_rot[40, 20]
-    assert not dyn_rot[60, 40]
-    # Exact 90-degree symmetry: rotating world frame by +pi/2 maps (ix, iy) -> (79-iy, ix) approximately
+    assert bev_rot["gt_bev_occupancy"][60, 30] == 3
+    assert dyn_rot[60, 30]
+    assert not dyn_rot[90, 60]
     assert abs(int(dyn_rot.sum()) - int(layers_0["dynamic_human_occupancy"].sum())) <= 2
+
+
+def test_extract_gt_tick_splits_wall_vs_static_obstacle_contacts():
+    cfg = load_gt_primitives_config(GT_YAML)
+    collision = _corridor_with_static_obstacles()
+    stamp0 = _meta().stamp(0)
+    stamp1 = _meta().stamp(1)
+    truth = GroundTruthState(
+        stamp1,
+        RobotState("robot", Pose2D(0.0, 0.0, 0.0), Twist2D(0.0, 0.0, 0.0), stamp1.timestamp),
+        (),
+    )
+    obs = Observation(stamp1, (SensorSlot("depth", "missing", reason="not_configured"),))
+    batch = MotionBatch(stamp0, RobotAction("robot", Twist2D(0.0, 0.0, 0.0), stamp0.timestamp), ())
+    step_sc = SimulationStepResult(
+        batch,
+        batch,
+        batch,
+        obs,
+        truth,
+        contacts=(ContactEvent(stamp1.timestamp.time_ns, "robot", "static_cylinder_a", "robot_wall"),),
+    )
+    gt_sc = extract_gt_tick(
+        truth,
+        collision,
+        gt_config=cfg,
+        robot_radius_m=0.18,
+        human_radius_m=0.25,
+        step_result=step_sc,
+    )
+    assert gt_sc["gt_interaction_events"]["is_collision_static_obstacle"] is True
+    assert gt_sc["gt_interaction_events"]["is_collision_wall"] is False
+    assert gt_sc["gt_interaction_events"]["is_collision_human"] is False
+
+    step_wc = SimulationStepResult(
+        batch,
+        batch,
+        batch,
+        obs,
+        truth,
+        contacts=(ContactEvent(stamp1.timestamp.time_ns, "robot", "wall_n", "robot_wall"),),
+    )
+    gt_wc = extract_gt_tick(
+        truth,
+        collision,
+        gt_config=cfg,
+        robot_radius_m=0.18,
+        human_radius_m=0.25,
+        step_result=step_wc,
+    )
+    assert gt_wc["gt_interaction_events"]["is_collision_wall"] is True
+    assert gt_wc["gt_interaction_events"]["is_collision_static_obstacle"] is False
 
 
 def test_feasibility_oracle_distinguishes_safe_wall_and_human_candidates():

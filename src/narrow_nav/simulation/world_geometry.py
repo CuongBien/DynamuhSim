@@ -19,6 +19,38 @@ def is_yield_bay_cap(name: str) -> bool:
     return name.startswith("yield_bay_") and name.endswith("_cap")
 
 
+_STATIC_OBSTACLE_TOKENS = (
+    "obstacle",
+    "static_cylinder",
+    "trash_bin",
+    "pillar",
+    "column",
+    "crate",
+    "table",
+    "bench",
+    "chair",
+    "furniture",
+    "cart",
+    "waiting",
+)
+
+
+def is_static_obstacle_id(name: str) -> bool:
+    """Distinguish interior static obstacles (SC) from architectural walls (WC)."""
+    low = name.lower()
+    return any(token in low for token in _STATIC_OBSTACLE_TOKENS)
+
+
+def is_static_obstacle_collider(
+    name: str | None,
+    geometry: "Rectangle | RotatedRectangle | Circle | None" = None,
+) -> bool:
+    """Classify a static world collider as a static obstacle (SC) vs architectural wall (WC)."""
+    if isinstance(geometry, Circle):
+        return True
+    return name is not None and is_static_obstacle_id(name)
+
+
 def validate_bay_opening_height(height_m: float, wall_top_m: float) -> None:
     if positive(height_m, "yield_bay_opening_height_m") >= wall_top_m:
         raise ConfigurationError(

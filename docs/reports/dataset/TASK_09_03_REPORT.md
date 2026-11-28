@@ -69,3 +69,12 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY \
   4. `gt_human_trajectories_future` (`[30, Nmax, Dh]`) và `gt_bev_occupancy_future` (`[30, 80, 80]`) → dựng offline ở **TASK 09.12**.
 - **Vấn đề cần researcher xác nhận trước release:** Miền giá trị chính thức của biểu thức M2 bị khuyết sau token `∈` trong DOCX gốc và bộ thông số BEV (xem hồ sơ đầy đủ tại [Hồ sơ quyết định D10](../../research/RESEARCHER_DECISION_REGISTER.md#d10--m2-future-bev-occupancy)) cùng quy ước `d_h` mép–mép vs tâm–tâm cho đánh giá cuối ở P5 (D15 / TASK 09.10).
 - **Trạng thái kết thúc:** **`READY_WITH_LIMITATIONS`** (100% phần độc lập và T01–T08 của 09.03 đạt `PASS` cổng Local; giới hạn là các dependency downstream 09.04/09.05/09.06/09.10/09.12 được đánh dấu tường minh, không che blocker).
+
+---
+
+## Cập nhật theo quyết định Researcher (`D10` & `D14` `SC`)
+
+- **Nội dung cập nhật:**
+  1. **BEV đa lớp `6 × 6 m`, `120 × 120`, `0,05 m/ô` (`5 cm/ô`):** Cập nhật [gt_primitives_v1.yaml](../../../configs/dataset/gt_primitives_v1.yaml), [ground_truth.py](../../../src/narrow_nav/dataset/ground_truth.py), [world_geometry.py](../../../src/narrow_nav/simulation/world_geometry.py) và [human_geometry_diagnostics.py](../../../src/narrow_nav/simulation/mujoco/human_geometry_diagnostics.py). `gt_bev_occupancy` xuất lưới `uint8 (120, 120)` gồm 4 lớp (`0=free`, `1=wall`, `2=static_obstacle`, `3=human`) kèm tensor kênh tách `gt_bev_class_channels (4, 120, 120)` và `qa_bev_layers` (`static_wall_occupancy`, `static_obstacle_occupancy`, `out_of_floor_mask`, `static_total_occupancy`, `dynamic_human_occupancy`, `binary_occupancy`).
+  2. **Tách va chạm vật cản tĩnh (`SC`) khỏi tường (`WC`):** `extract_gt_tick` xuất `is_collision_wall` tách biệt `is_collision_static_obstacle` dựa trên `is_static_obstacle_id` (bảo toàn `ContactEvent.kind` của 08F).
+- **Kiểm chứng thực tế:** Unit `test_gt_primitives_unit.py` (`4/4` PASS, kiểm đủ 4 lớp `{0,1,2,3}` và tách `WC`/`SC`) + Native `test_gt_primitives_native.py` (`8/8` PASS; [t05_bev_raster.json](../../../runs/task_09_03_local/evidence/t05_bev_raster.json): `120×120`, `0,05 m/ô`, `dynamic_cells_t1=78`, `t2=77`, `rot45=79`, `anchor_static_identical=true`; `arena_dataset` xác minh lớp `2` vật cản tĩnh và `is_collision_static_obstacle=True, is_collision_wall=False`) + `09.02V`/`09.02R` đồng bộ. Toàn bộ native suite đạt **`457 passed, 4 skipped, 0 failed`**.

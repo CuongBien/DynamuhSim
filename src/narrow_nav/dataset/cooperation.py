@@ -90,12 +90,19 @@ def load_cooperation_config(path: Path) -> dict[str, Any]:
     return data
 
 
-def build_capability_matrix(config: dict[str, Any]) -> dict[str, Any]:
+def build_capability_matrix(
+    config: dict[str, Any],
+    *,
+    human_collider_mode: str = "fixed_cylinder",
+) -> dict[str, Any]:
     """Construct the versioned backend x profile x variant capability matrix."""
+    if human_collider_mode not in ("fixed_cylinder", "articulated"):
+        raise ValueError(f"unsupported human_collider_mode {human_collider_mode!r}")
     qual = config["qualification"]
     engines = tuple(qual["engines"])
     profiles = tuple(qual["profiles"])
     variants = qual["variants"]
+    articulated_variants = qual.get("articulated_only_variants", {})
     excluded_variants = qual.get("excluded_variants", {})
     excluded_combos = {
         (item["profile"], item["variant"]): item["reason"]
@@ -120,6 +127,7 @@ def build_capability_matrix(config: dict[str, Any]) -> dict[str, Any]:
                         "engine": engine,
                         "profile": profile,
                         "variant": variant_name,
+                        "human_collider_mode": human_collider_mode,
                         "status": status,
                         "reason": reason,
                         "desired_velocity_available": DESIRED_MOTION_CAPABILITY[engine][
@@ -128,13 +136,31 @@ def build_capability_matrix(config: dict[str, Any]) -> dict[str, Any]:
                     }
                 )
             for excluded_name, excluded_reason in excluded_variants.items():
+                if (
+                    human_collider_mode == "articulated"
+                    and excluded_name in articulated_variants
+                ):
+                    supported_profiles = articulated_variants[excluded_name]
+                    if profile in supported_profiles:
+                        status = "SUPPORTED"
+                        reason = None
+                    else:
+                        status = "UNSUPPORTED"
+                        reason = excluded_combos.get(
+                            (profile, excluded_name),
+                            f"{profile}_not_qualified_for_{excluded_name}",
+                        )
+                else:
+                    status = "UNSUPPORTED"
+                    reason = excluded_reason
                 entries.append(
                     {
                         "engine": engine,
                         "profile": profile,
                         "variant": excluded_name,
-                        "status": "UNSUPPORTED",
-                        "reason": excluded_reason,
+                        "human_collider_mode": human_collider_mode,
+                        "status": status,
+                        "reason": reason,
                         "desired_velocity_available": DESIRED_MOTION_CAPABILITY[engine][
                             "available"
                         ],
@@ -144,6 +170,7 @@ def build_capability_matrix(config: dict[str, Any]) -> dict[str, Any]:
     matrix = {
         "schema_version": 1,
         "profile_id": config["profile_id"],
+        "human_collider_mode": human_collider_mode,
         "config_sha256": config["config_sha256"],
         "qualification_case_id": qual["case_id"],
         "multi_human_case_id": qual.get("multi_human_case_id"),
@@ -157,14 +184,32 @@ def build_capability_matrix(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_combination(
-    config: dict[str, Any], engine: str, profile: str, variant: str
+    config: dict[str, Any],
+    engine: str,
+    profile: str,
+    variant: str,
+    *,
+    human_collider_mode: str = "fixed_cylinder",
 ) -> tuple[bool, str | None]:
     """Return (supported, reason) for one engine x profile x variant tuple."""
+    if human_collider_mode not in ("fixed_cylinder", "articulated"):
+        return False, f"unsupported_human_collider_mode:{human_collider_mode}"
     qual = config["qualification"]
     if engine not in qual["engines"]:
         return False, f"unsupported_engine:{engine}"
     if profile not in qual["profiles"]:
         return False, f"unsupported_profile:{profile}"
+    excluded_combos = {
+        (item["profile"], item["variant"]): item["reason"]
+        for item in qual.get("excluded_combinations", ())
+    }
+    articulated_variants = qual.get("articulated_only_variants", {})
+    if human_collider_mode == "articulated" and variant in articulated_variants:
+        if profile in articulated_variants[variant]:
+            return True, None
+        return False, excluded_combos.get(
+            (profile, variant), f"{profile}_not_qualified_for_{variant}"
+        )
     excluded_variants = qual.get("excluded_variants", {})
     if variant in excluded_variants:
         return False, excluded_variants[variant]
@@ -172,10 +217,6 @@ def check_combination(
     if variant not in variants:
         return False, f"unknown_variant:{variant}"
     if profile not in variants[variant]:
-        excluded_combos = {
-            (item["profile"], item["variant"]): item["reason"]
-            for item in qual.get("excluded_combinations", ())
-        }
         return False, excluded_combos.get(
             (profile, variant), f"{profile}_not_qualified_for_{variant}"
         )
@@ -183,20 +224,33 @@ def check_combination(
 
 
 def require_supported_combination(
-    config: dict[str, Any], engine: str, profile: str, variant: str
+    config: dict[str, Any],
+    engine: str,
+    profile: str,
+    variant: str,
+    *,
+    human_collider_mode: str = "fixed_cylinder",
 ) -> None:
     """Reject unsupported engine x profile x variant combinations before execution."""
-    supported, reason = check_combination(config, engine, profile, variant)
+    supported, reason = check_combination(
+        config,
+        engine,
+        profile,
+        variant,
+        human_collider_mode=human_collider_mode,
+    )
     if not supported:
         raise ValueError(
-            f"Unsupported combination ({engine}, {profile}, {variant}) under "
-            f"{config['profile_id']}: {reason}"
+            f"Unsupported combination ({engine}, {profile}, {variant}, "
+            f"collider={human_collider_mode}) under {config['profile_id']}: {reason}"
         )
 
 
 def filter_plan_combinations(
     config: dict[str, Any],
     items: list[dict[str, Any]],
+    *,
+    human_collider_mode: str = "fixed_cylinder",
 ) -> dict[str, Any]:
     """Exclude unsupported combinations from a plan before collection by version."""
     eligible, excluded = [], []
@@ -204,13 +258,21 @@ def filter_plan_combinations(
         engine = item["backend"]
         profile = item["cooperation_profile"]
         variant = item.get("motion_variant", "steady")
-        supported, reason = check_combination(config, engine, profile, variant)
+        item_collider = item.get("human_collider_mode", human_collider_mode)
+        supported, reason = check_combination(
+            config,
+            engine,
+            profile,
+            variant,
+            human_collider_mode=item_collider,
+        )
         if supported:
             eligible.append(
                 {
                     **item,
                     "cooperation_config_version": config["profile_id"],
                     "cooperation_config_sha256": config["config_sha256"],
+                    "human_collider_mode": item_collider,
                     "release_eligibility": "QUALIFIED_LOCAL_TASK_09_02",
                 }
             )
@@ -220,12 +282,14 @@ def filter_plan_combinations(
                     **item,
                     "cooperation_config_version": config["profile_id"],
                     "cooperation_config_sha256": config["config_sha256"],
+                    "human_collider_mode": item_collider,
                     "release_eligibility": "EXCLUDED_UNSUPPORTED",
                     "exclusion_reason": reason,
                 }
             )
     return {
         "profile_id": config["profile_id"],
+        "human_collider_mode": human_collider_mode,
         "config_sha256": config["config_sha256"],
         "eligible": eligible,
         "excluded": excluded,
@@ -244,6 +308,7 @@ def resolve_cooperation_settings(
     human_dt_ns: int = 100_000_000,
     pause_overrides: dict[str, dict[str, Any] | None] | None = None,
     turn_overrides: dict[str, dict[str, Any] | None] | None = None,
+    human_collider_mode: str = "fixed_cylinder",
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Build deterministic runtime cooperation settings and GT provenance per actor.
 
@@ -269,10 +334,19 @@ def resolve_cooperation_settings(
         variant_name = (
             variants if isinstance(variants, str) else variants[entity_id]
         )
-        require_supported_combination(config, backend_id, reaction_class, variant_name)
+        require_supported_combination(
+            config,
+            backend_id,
+            reaction_class,
+            variant_name,
+            human_collider_mode=human_collider_mode,
+        )
 
         profile = deepcopy(config["profiles"][reaction_class])
-        variant = deepcopy(config["variants"][variant_name])
+        if variant_name in config["variants"]:
+            variant = deepcopy(config["variants"][variant_name])
+        else:
+            variant = deepcopy(config["articulated_variants"][variant_name])
         case_actor = case["actors"][entity_id]
         base_speed = (
             preferred_speeds_mps[entity_id]
@@ -323,6 +397,8 @@ def resolve_cooperation_settings(
 
         added_delay_ticks = int(variant.get("added_delay_ticks", 0))
         hesitation_ticks = int(variant.get("hesitation_ticks", 0))
+        shoulder_yaw_offset_deg = float(variant.get("shoulder_yaw_offset_deg", 0.0))
+        shoulder_yaw_offset_rad = radians(shoulder_yaw_offset_deg)
         total_delay_ticks = int(profile["delay_ticks"]) + added_delay_ticks
 
         behavior_profile_id = f"{config['profile_id']}:{reaction_class}:{variant_name}"
@@ -334,6 +410,7 @@ def resolve_cooperation_settings(
             "group_id": case_actor["group_id"],
             "added_delay_ticks": added_delay_ticks,
             "hesitation_ticks": hesitation_ticks,
+            "shoulder_yaw_offset_rad": shoulder_yaw_offset_rad,
             "pause": resolved_pause,
             "turn": resolved_turn,
         }
@@ -354,6 +431,7 @@ def resolve_cooperation_settings(
             "reaction_class_gt_channel": "ground_truth_only",
             "inference_feature": False,
             "variant": variant_name,
+            "human_collider_mode": human_collider_mode,
             "cooperation_config_version": config["profile_id"],
             "cooperation_config_sha256": config["config_sha256"],
             "parameters": {
@@ -366,6 +444,9 @@ def resolve_cooperation_settings(
                     None
                     if reaction_class == "H3"
                     else hesitation_ticks * (human_dt_ns / NS_PER_SECOND)
+                ),
+                "shoulder_yaw_offset_rad": (
+                    None if reaction_class == "H3" else shoulder_yaw_offset_rad
                 ),
                 "profile_parameters": {
                     **profile,
@@ -408,6 +489,7 @@ def build_cooperation_runtime_config(
     duration_ns: int | None = None,
     human_visuals: str | None = None,
     terminate_on_contact: bool | None = None,
+    human_collider_mode: str | None = None,
 ):
     """Compose a read-only runtime OmegaConf config for one cooperation episode."""
     runtime = deepcopy(case["base_runtime_config"])
@@ -416,10 +498,16 @@ def build_cooperation_runtime_config(
     runtime["humans"]["cooperation"] = deepcopy(cooperation_block)
     if duration_ns is not None:
         runtime["experiments"]["duration_ns"] = int(duration_ns)
+    if human_collider_mode is not None:
+        runtime.setdefault("simulation", {})["human_collider_mode"] = human_collider_mode
+        if human_collider_mode == "articulated" and human_visuals is None:
+            human_visuals = "quaternius"
     if human_visuals is not None:
-        runtime["simulation"]["human_visuals"] = human_visuals
+        runtime.setdefault("simulation", {})["human_visuals"] = human_visuals
     if terminate_on_contact is not None:
-        runtime["experiments"]["terminate_on_contact"] = bool(terminate_on_contact)
+        runtime.setdefault("experiments", {})["terminate_on_contact"] = bool(
+            terminate_on_contact
+        )
     cfg = OmegaConf.create(runtime)
     OmegaConf.set_readonly(cfg, True)
     return cfg

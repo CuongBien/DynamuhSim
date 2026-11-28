@@ -1,5 +1,6 @@
 """Unit tests for TASK 09.02 cooperation capability matrix, gating, and provenance."""
 
+from math import pi
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from narrow_nav.dataset.cooperation import (
     REACTION_CLASSES,
     assert_observation_has_no_cooperation_leakage,
     build_capability_matrix,
+    build_cooperation_runtime_config,
     check_combination,
     filter_plan_combinations,
     load_cooperation_config,
@@ -163,6 +165,7 @@ def test_h3_controller_rejects_proactive_parameters():
         {"profile": {**base_actor["profile"], "delay_ticks": 1}},
         {"added_delay_ticks": 3},
         {"hesitation_ticks": 5},
+        {"shoulder_yaw_offset_rad": pi / 2.0},
     ]
     for override in bad_variants:
         actor = {**base_actor, **override}
@@ -185,6 +188,50 @@ def test_h3_controller_rejects_proactive_parameters():
 
     with pytest.raises(ConfigurationError):
         CooperationProfile(lookahead_s=-0.1, extra_clearance_m=0.0, delay_ticks=0, speed_scale=1.0, lateral_m=0.0)
+
+
+def test_articulated_mode_enables_step_slide_rotate_for_h1_h2_only():
+    """D13: Articulated human collider mode unlocks step_slide_rotate on H1/H2 (40/48), keeping H3 excluded."""
+    cfg = load_cooperation_config(COOP_YAML)
+    matrix_art = build_capability_matrix(cfg, human_collider_mode="articulated")
+    assert matrix_art["human_collider_mode"] == "articulated"
+    assert matrix_art["total_combinations"] == 48
+    assert matrix_art["supported_count"] == 40
+    assert matrix_art["unsupported_count"] == 8
+
+    for engine in NATIVE_ENGINES:
+        for profile in ("H1", "H2"):
+            assert check_combination(
+                cfg, engine, profile, "step_slide_rotate", human_collider_mode="articulated"
+            ) == (True, None)
+        ok_h3, reason_h3 = check_combination(
+            cfg, engine, "H3", "step_slide_rotate", human_collider_mode="articulated"
+        )
+        assert not ok_h3 and reason_h3 == "h3_has_no_proactive_reaction_to_step_slide_rotate"
+
+    case = _dummy_case()
+    block, prov = resolve_cooperation_settings(
+        cfg,
+        case,
+        backend_id="orca",
+        episode_seed=90209,
+        reaction_classes="H1",
+        variants="step_slide_rotate",
+        human_collider_mode="articulated",
+    )
+    assert block["actors"]["human_01"]["shoulder_yaw_offset_rad"] == pytest.approx(pi / 2.0)
+    assert prov["human_01"]["parameters"]["shoulder_yaw_offset_rad"] == pytest.approx(pi / 2.0)
+    assert prov["human_01"]["human_collider_mode"] == "articulated"
+
+    rt = build_cooperation_runtime_config(
+        case,
+        backend_id="orca",
+        episode_seed=90209,
+        cooperation_block=block,
+        human_collider_mode="articulated",
+    )
+    assert rt.simulation.human_collider_mode == "articulated"
+    assert rt.simulation.human_visuals == "quaternius"
 
 
 def test_observation_leakage_guard():

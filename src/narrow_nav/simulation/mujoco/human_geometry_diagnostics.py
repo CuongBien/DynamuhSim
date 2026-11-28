@@ -513,15 +513,19 @@ def render_bev_panel_rgb(
     *,
     size: int = 256,
 ) -> np.ndarray:
-    """Render 80x80 GT BEV occupancy (+X up, +Y left) with distinct static/dynamic colors."""
+    """Render multi-class 120x120 GT BEV occupancy (+X up, +Y left) with wall/obstacle/human colors."""
     h, w = gt_bev.shape
     grid_rgb = np.full((h, w, 3), (232, 236, 242), dtype=np.uint8)
     if qa_layers is not None:
         grid_rgb[qa_layers["out_of_floor_mask"]] = (34, 38, 46)
         grid_rgb[qa_layers["static_wall_occupancy"]] = (70, 92, 118)
+        if "static_obstacle_occupancy" in qa_layers:
+            grid_rgb[qa_layers["static_obstacle_occupancy"]] = (220, 155, 45)
         grid_rgb[qa_layers["dynamic_human_occupancy"]] = (235, 65, 48)
     else:
-        grid_rgb[gt_bev > 0] = (70, 92, 118)
+        grid_rgb[gt_bev == 1] = (70, 92, 118)
+        grid_rgb[gt_bev == 2] = (220, 155, 45)
+        grid_rgb[gt_bev == 3] = (235, 65, 48)
 
     # Orient so axis-0 (+X forward) points UP and axis-1 (+Y left) points LEFT:
     # row_img = (h - 1 - ix), col_img = (w - 1 - iy)

@@ -27,6 +27,7 @@ from narrow_nav.dataset.ground_truth import extract_gt_tick, load_gt_primitives_
 from narrow_nav.evaluation import (
     analyze_wait_and_deadlock,
     compute_p5_timeout_budget_ns,
+    compute_p5_timeout_budgets_ns,
     evaluate_p5_episode,
     goal_distance_satisfied,
     load_p5_protocol_config,
@@ -255,16 +256,23 @@ def test_t01_p5_goal_success_strict_lt_030_and_full_summary() -> None:
     )
     s = ev["evaluation_summary"]
     assert s["success"] == 1
+    assert s["standard_success"] == 1
+    assert s["delayed_success"] == 0
     assert s["collisions"] == 0
     assert s["wall_collisions_wc"] == 0
+    assert s["static_obstacle_collisions_sc"] == 0
+    assert s["sc_definition_status"] == "approved_sc_static_obstacle_collision_v1"
     assert s["human_collisions_hc"] == 0
-    assert s["other_actor_collisions_ac"] is None
     assert s["stl_value"] is None
     assert s["timeout"] == 0
+    assert s["soft_timeout_exceeded"] == 0
     assert s["deadlock_fp_effective"] == 0
-    assert s["deadlock_fp_p5_literal"] == 0
+    assert "deadlock_fp_p5_literal" not in s
+    assert "other_actor_collisions_ac" not in s
+    assert s["outcome_label"] == "SUCCESS"
     assert s["result"] == "PASS"
     assert ev["mission_outcome"] == "TASK_SUCCESS"
+    assert ev["p5_outcome_label"] == "SUCCESS"
     assert ev["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
     assert ev["quality_metrics"]["spl"]["unit"] == "ratio"
     assert ev["quality_metrics"]["motion"]["acceleration_mps2"]["unit"] == "m/s^2"
@@ -323,14 +331,66 @@ def test_t02_wall_and_human_collision_at_substep() -> None:
         scene_feasibility_status="SPATIALLY_FEASIBLE",
     )
     assert ev_wc["evaluation_summary"]["wall_collisions_wc"] >= 1
+    assert ev_wc["evaluation_summary"]["static_obstacle_collisions_sc"] == 0
     assert ev_wc["evaluation_summary"]["human_collisions_hc"] == 0
+    assert ev_wc["evaluation_summary"]["collisions"] == (
+        ev_wc["evaluation_summary"]["wall_collisions_wc"]
+        + ev_wc["evaluation_summary"]["static_obstacle_collisions_sc"]
+        + ev_wc["evaluation_summary"]["human_collisions_hc"]
+    )
     assert ev_wc["evaluation_summary"]["success"] == 0
     assert ev_wc["contacts"]["substep_samples"]["robot_wall"] >= 1
+    assert ev_wc["contacts"]["substep_samples"]["robot_static_obstacle"] == 0
     assert ev_wc["termination"]["first_robot_contact_substep_time_ns"] is not None
     assert ev_wc["mission_outcome"] == "POLICY_SAFETY_FAILURE"
+    assert ev_wc["p5_outcome_label"] == "COLLISION"
     assert ev_wc["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
 
-    # (b) Human collision (HC)
+    # (b) Static Obstacle Collision (SC) on authored arena_dataset hitting static_cylinder_b
+    sc_cfg = _compose_p5_config(
+        world="arena_dataset",
+        scenario="arena_dataset",
+        humans="scripted",
+        extra_overrides=[
+            "scenarios.robot.initial_pose=[-9.3,-2.2,0.0]",
+        ],
+    )
+    run_sc = _run_native_schedule(
+        sc_cfg,
+        seed=91022,
+        command_fn=lambda tick, truth: (Twist2D(0.65, 0.0, 0.0), False),
+        max_steps=80,
+    )
+    assert run_sc["end_reason"] == "robot_contact"
+    assert run_sc["terminated"] is True
+    ev_sc = evaluate_p5_episode(
+        run_sc["rows"],
+        run_sc["events"],
+        timing=run_sc["timing"],
+        end_reason=run_sc["end_reason"],
+        infra_valid=True,
+        goals=run_sc["goals"],
+        radii=run_sc["radii"],
+        protocol=protocol,
+        shortest_feasible_path_m=4.0,
+        scene_feasibility_status="SPATIALLY_FEASIBLE",
+    )
+    assert ev_sc["evaluation_summary"]["static_obstacle_collisions_sc"] >= 1
+    assert ev_sc["evaluation_summary"]["wall_collisions_wc"] == 0
+    assert ev_sc["evaluation_summary"]["human_collisions_hc"] == 0
+    assert ev_sc["evaluation_summary"]["collisions"] == (
+        ev_sc["evaluation_summary"]["wall_collisions_wc"]
+        + ev_sc["evaluation_summary"]["static_obstacle_collisions_sc"]
+        + ev_sc["evaluation_summary"]["human_collisions_hc"]
+    )
+    assert ev_sc["evaluation_summary"]["success"] == 0
+    assert ev_sc["contacts"]["substep_samples"]["robot_static_obstacle"] >= 1
+    assert ev_sc["contacts"]["substep_samples"]["robot_wall"] == 0
+    assert ev_sc["mission_outcome"] == "POLICY_SAFETY_FAILURE"
+    assert ev_sc["p5_outcome_label"] == "COLLISION"
+    assert ev_sc["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
+
+    # (c) Human collision (HC)
     hum_cfg = _compose_p5_config(
         world="corridor",
         scenario="head_on",
@@ -365,6 +425,12 @@ def test_t02_wall_and_human_collision_at_substep() -> None:
     )
     assert ev_hc["evaluation_summary"]["human_collisions_hc"] >= 1
     assert ev_hc["evaluation_summary"]["wall_collisions_wc"] == 0
+    assert ev_hc["evaluation_summary"]["static_obstacle_collisions_sc"] == 0
+    assert ev_hc["evaluation_summary"]["collisions"] == (
+        ev_hc["evaluation_summary"]["wall_collisions_wc"]
+        + ev_hc["evaluation_summary"]["static_obstacle_collisions_sc"]
+        + ev_hc["evaluation_summary"]["human_collisions_hc"]
+    )
     assert ev_hc["evaluation_summary"]["success"] == 0
     assert ev_hc["contacts"]["substep_samples"]["robot_human"] >= 1
     assert ev_hc["mission_outcome"] == "POLICY_SAFETY_FAILURE"
@@ -375,15 +441,30 @@ def test_t02_wall_and_human_collision_at_substep() -> None:
         {
             "test": "T02",
             "status": "PASS",
+            "formula": "C = WC + SC + HC",
             "wall_collision": {
                 "end_reason": run_wc["end_reason"],
                 "wc_episodes": ev_wc["evaluation_summary"]["wall_collisions_wc"],
+                "sc_episodes": ev_wc["evaluation_summary"]["static_obstacle_collisions_sc"],
                 "wc_substep_samples": ev_wc["contacts"]["substep_samples"]["robot_wall"],
                 "first_contact_time_ns": ev_wc["termination"][
                     "first_robot_contact_substep_time_ns"
                 ],
                 "tick_end_time_ns": run_wc["rows"][-1]["time_ns"],
                 "data_validity_status": ev_wc["data_validity_status"],
+            },
+            "static_obstacle_collision": {
+                "end_reason": run_sc["end_reason"],
+                "wc_episodes": ev_sc["evaluation_summary"]["wall_collisions_wc"],
+                "sc_episodes": ev_sc["evaluation_summary"]["static_obstacle_collisions_sc"],
+                "sc_substep_samples": ev_sc["contacts"]["substep_samples"][
+                    "robot_static_obstacle"
+                ],
+                "first_contact_time_ns": ev_sc["termination"][
+                    "first_robot_contact_substep_time_ns"
+                ],
+                "tick_end_time_ns": run_sc["rows"][-1]["time_ns"],
+                "data_validity_status": ev_sc["data_validity_status"],
             },
             "human_collision": {
                 "end_reason": run_hc["end_reason"],
@@ -483,24 +564,110 @@ def test_t03_collision_and_goal_same_tick_precedence() -> None:
 
 
 def test_t04_timeout_budget_calculation_and_termination() -> None:
-    """T04: Verify P5 timeout budget formula (1.5x / 2.0x) and native timeout without deadlock."""
+    """T04 (D14): Fixed v_ref=0.35 m/s with Soft (alpha=2.0) & Hard (alpha=3.0) timeouts -> SUCCESS / DELAYED_SUCCESS / TIMEOUT."""
     protocol = load_p5_protocol_config(P5_CFG_PATH)
-    dur_2x, ticks_2x = compute_p5_timeout_budget_ns(
-        6.0, reference_speed_mps=0.35, timeout_factor=2.0, control_dt_ns=50_000_000
-    )
-    dur_15x, ticks_15x = compute_p5_timeout_budget_ns(
-        6.0, reference_speed_mps=0.35, timeout_factor=1.5, control_dt_ns=50_000_000
-    )
-    assert ticks_2x == 686 and dur_2x == 34_300_000_000
-    assert ticks_15x == 515 and dur_15x == 25_750_000_000
+    assert protocol.timeout_reference_speed_mps == pytest.approx(0.35)
+    assert protocol.timeout_reference_speed_mode == "fixed_nominal"
+    assert protocol.soft_timeout_factor == pytest.approx(2.0)
+    assert protocol.hard_timeout_factor == pytest.approx(3.0)
 
-    # Short 2.0 s budget where robot advances steadily (v = 0.25 m/s > 0.05 m/s, never stalls) -> pure timeout.
+    budgets_6m = compute_p5_timeout_budgets_ns(
+        6.0,
+        reference_speed_mps=0.35,
+        soft_timeout_factor=2.0,
+        hard_timeout_factor=3.0,
+        control_dt_ns=50_000_000,
+    )
+    assert budgets_6m["soft_max_ticks"] == 686 and budgets_6m["soft_duration_ns"] == 34_300_000_000
+    assert budgets_6m["hard_max_ticks"] == 1029 and budgets_6m["hard_duration_ns"] == 51_450_000_000
+
+    # Short 1.05 m path -> nominal T_nom = 3.0 s -> T_soft (2.0x) = 6.0 s (120 ticks), T_hard (3.0x) = 9.0 s (180 ticks).
+    budgets_short = compute_p5_timeout_budgets_ns(
+        1.05,
+        reference_speed_mps=0.35,
+        soft_timeout_factor=2.0,
+        hard_timeout_factor=3.0,
+        control_dt_ns=50_000_000,
+    )
+    assert budgets_short["soft_duration_ns"] == 6_000_000_000
+    assert budgets_short["hard_duration_ns"] == 9_000_000_000
+
+    base_overrides = [
+        f"experiments.duration_ns={budgets_short['hard_duration_ns']}",
+        "experiments.terminate_on_deadlock=false",
+        "scenarios.robot.initial_pose=[-2.0,-0.4,0.0]",
+        "scenarios.robot.goal=[-0.95,-0.4]",
+        "scenarios.humans.0.initial_pose=[3.5,0.5,-3.14159265]",
+    ]
+
+    # (a) SUCCESS: reaches goal at ~2.2 s <= T_soft (6.0 s)
+    cfg_fast = _compose_p5_config(
+        world="corridor", scenario="head_on", humans="scripted", extra_overrides=base_overrides
+    )
+    run_fast = _run_native_schedule(
+        cfg_fast,
+        seed=910051,
+        command_fn=lambda tick, truth: (Twist2D(0.45, 0.0, 0.0), False),
+        max_steps=200,
+    )
+    assert run_fast["end_reason"] == "goal_reached"
+    ev_fast = evaluate_p5_episode(
+        run_fast["rows"],
+        run_fast["events"],
+        timing=run_fast["timing"],
+        end_reason=run_fast["end_reason"],
+        infra_valid=True,
+        goals=run_fast["goals"],
+        radii=run_fast["radii"],
+        protocol=protocol,
+        shortest_feasible_path_m=1.05,
+        scene_feasibility_status="SPATIALLY_FEASIBLE",
+    )
+    assert ev_fast["evaluation_summary"]["success"] == 1
+    assert ev_fast["evaluation_summary"]["standard_success"] == 1
+    assert ev_fast["evaluation_summary"]["delayed_success"] == 0
+    assert ev_fast["evaluation_summary"]["soft_timeout_exceeded"] == 0
+    assert ev_fast["evaluation_summary"]["timeout"] == 0
+    assert ev_fast["mission_outcome"] == "TASK_SUCCESS"
+    assert ev_fast["p5_outcome_label"] == "SUCCESS"
+
+    # (b) DELAYED_SUCCESS: steady slow advance reaches goal at ~7.2 s (T_soft 6.0 s < t <= T_hard 9.0 s)
+    run_delayed = _run_native_schedule(
+        cfg_fast,
+        seed=910052,
+        command_fn=lambda tick, truth: (Twist2D(0.11, 0.0, 0.0), False),
+        max_steps=200,
+    )
+    assert run_delayed["end_reason"] == "goal_reached"
+    assert budgets_short["soft_duration_ns"] < run_delayed["rows"][-1]["time_ns"] <= budgets_short["hard_duration_ns"]
+    ev_delayed = evaluate_p5_episode(
+        run_delayed["rows"],
+        run_delayed["events"],
+        timing=run_delayed["timing"],
+        end_reason=run_delayed["end_reason"],
+        infra_valid=True,
+        goals=run_delayed["goals"],
+        radii=run_delayed["radii"],
+        protocol=protocol,
+        shortest_feasible_path_m=1.05,
+        scene_feasibility_status="SPATIALLY_FEASIBLE",
+    )
+    assert ev_delayed["evaluation_summary"]["success"] == 1
+    assert ev_delayed["evaluation_summary"]["standard_success"] == 0
+    assert ev_delayed["evaluation_summary"]["delayed_success"] == 1
+    assert ev_delayed["evaluation_summary"]["soft_timeout_exceeded"] == 1
+    assert ev_delayed["evaluation_summary"]["timeout"] == 0
+    assert ev_delayed["evaluation_summary"]["deadlock_fp_effective"] == 0
+    assert ev_delayed["mission_outcome"] == "TASK_DELAYED_SUCCESS"
+    assert ev_delayed["p5_outcome_label"] == "DELAYED_SUCCESS"
+    assert ev_delayed["evaluation_summary"]["result"] == "DELAYED_SUCCESS"
+
+    # (c) TIMEOUT: hard timeout hit before reaching goal (moving steadily -> no deadlock)
     budget_ns, budget_ticks = compute_p5_timeout_budget_ns(
-        0.35, reference_speed_mps=0.35, timeout_factor=2.0, control_dt_ns=50_000_000
+        0.35, reference_speed_mps=0.35, timeout_factor=3.0, control_dt_ns=50_000_000
     )
-    assert budget_ticks == 40 and budget_ns == 2_000_000_000
-
-    cfg = _compose_p5_config(
+    assert budget_ticks == 60 and budget_ns == 3_000_000_000
+    cfg_to = _compose_p5_config(
         world="corridor",
         scenario="head_on",
         humans="scripted",
@@ -511,84 +678,109 @@ def test_t04_timeout_budget_calculation_and_termination() -> None:
             "scenarios.humans.0.initial_pose=[3.5,0.5,-3.14159265]",
         ],
     )
-    run = _run_native_schedule(
-        cfg,
+    run_to = _run_native_schedule(
+        cfg_to,
         seed=91005,
         command_fn=lambda tick, truth: (Twist2D(0.25, 0.0, 0.0), False),
         max_steps=100,
     )
-    assert run["end_reason"] == "time_budget"
-    assert run["truncated"] is True
-    assert run["terminated"] is False
-    assert run["last_valid_tick"] == budget_ticks
+    assert run_to["end_reason"] == "time_budget"
+    assert run_to["truncated"] is True
+    assert run_to["terminated"] is False
+    assert run_to["last_valid_tick"] == budget_ticks
 
-    ev = evaluate_p5_episode(
-        run["rows"],
-        run["events"],
-        timing=run["timing"],
-        end_reason=run["end_reason"],
+    ev_to = evaluate_p5_episode(
+        run_to["rows"],
+        run_to["events"],
+        timing=run_to["timing"],
+        end_reason=run_to["end_reason"],
         infra_valid=True,
-        goals=run["goals"],
-        radii=run["radii"],
+        goals=run_to["goals"],
+        radii=run_to["radii"],
         protocol=protocol,
         shortest_feasible_path_m=6.0,
         scene_feasibility_status="SPATIALLY_FEASIBLE",
     )
-    s = ev["evaluation_summary"]
+    s = ev_to["evaluation_summary"]
     assert s["timeout"] == 1
     assert s["success"] == 0
+    assert s["standard_success"] == 0
+    assert s["delayed_success"] == 0
     assert s["collisions"] == 0
     assert s["deadlock_fp_effective"] == 0
-    assert s["deadlock_fp_p5_literal"] == 0
-    assert ev["mission_outcome"] == "POLICY_TIMEOUT_FAILURE"
-    assert ev["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
+    assert ev_to["mission_outcome"] == "POLICY_TIMEOUT_FAILURE"
+    assert ev_to["p5_outcome_label"] == "TIMEOUT"
+    assert ev_to["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
 
     _write_evidence(
         "t04_timeout_budget",
         {
             "test": "T04",
             "status": "PASS",
-            "budget_6m_factor2_s": dur_2x / 1e9,
-            "budget_6m_factor15_s": dur_15x / 1e9,
-            "native_budget_ticks": budget_ticks,
-            "native_end_reason": run["end_reason"],
-            "evaluation_summary": s,
-            "mission_outcome": ev["mission_outcome"],
-            "data_validity_status": ev["data_validity_status"],
+            "reference_speed_mps": protocol.timeout_reference_speed_mps,
+            "budgets_6m": budgets_6m,
+            "budgets_105m": budgets_short,
+            "success_case": {
+                "duration_s": ev_fast["termination"]["simulated_duration_s"],
+                "outcome_label": ev_fast["p5_outcome_label"],
+                "mission_outcome": ev_fast["mission_outcome"],
+            },
+            "delayed_success_case": {
+                "duration_s": ev_delayed["termination"]["simulated_duration_s"],
+                "outcome_label": ev_delayed["p5_outcome_label"],
+                "mission_outcome": ev_delayed["mission_outcome"],
+            },
+            "timeout_case": {
+                "duration_s": ev_to["termination"]["simulated_duration_s"],
+                "outcome_label": ev_to["p5_outcome_label"],
+                "mission_outcome": ev_to["mission_outcome"],
+                "data_validity_status": ev_to["data_validity_status"],
+            },
         },
     )
 
 
 def test_t05_intentional_wait_doorway_and_group_then_resume() -> None:
-    """T05: Valid >5.0 s intentional wait in ND doorway & MG small group is NOT deadlock."""
+    """T05 (D15a): Long (>13 s, >4.5 m) intentional_wait & temporary_blockage resolved safely -> NOT deadlock."""
     protocol = load_p5_protocol_config(P5_CFG_PATH)
 
-    # (a) Native ND doorway w=0.90 m from TASK 09.01 catalog with active ORCA pedestrian.
+    # (a) Native ND doorway w=0.90 m from TASK 09.01 catalog with slow ORCA pedestrian starting >4.5 m away!
+    # Robot yields for 13.5 s (> 12.0 s old cap and > 5.0 s old rule, starting > 4.5 m away > 4.0 m old radius)
+    # while pedestrian traverses doorway, then drives smoothly to goal -> DELAYED_SUCCESS (NOT deadlock!).
     nd_case = _load_catalog_case("nd_doorway_wait_w090")
     nd_cfg = OmegaConf.create(nd_case["base_runtime_config"])
     nd_cfg.humans = OmegaConf.create(nd_case["backend_configs"]["orca"])
+    nd_cfg.humans.speed_mps = 0.25
     nd_cfg.experiments.goal_tolerance_m = 0.30
     nd_cfg.experiments.goal_strict_inequality = True
     nd_cfg.experiments.terminate_on_deadlock = True
-    nd_cfg.experiments.p5_deadlock_speed_mps = 0.05
-    nd_cfg.experiments.p5_deadlock_duration_s = 5.0
-    nd_cfg.experiments.max_intentional_wait_s = 12.0
-    nd_cfg.experiments.wait_justification_radius_m = 4.0
-    nd_cfg.experiments.wait_human_active_speed_mps = 0.10
-    nd_cfg.experiments.duration_ns = 32_000_000_000
+    nd_cfg.experiments.deadlock_progress_window_s = 3.0
+    nd_cfg.experiments.deadlock_progress_eps_m = 0.05
+    nd_cfg.experiments.deadlock_escalation_s = 5.0
+    nd_cfg.experiments.human_moving_speed_mps = 0.05
+    nd_cfg.experiments.conflict_ttc_horizon_s = 8.0
+    nd_cfg.experiments.path_conflict_margin_m = 0.60
+    nd_cfg.experiments.immediate_block_clearance_m = 0.60
+    nd_budgets = compute_p5_timeout_budgets_ns(
+        float(nd_case["shortest_feasible_path_m"]),
+        reference_speed_mps=protocol.timeout_reference_speed_mps,
+        soft_timeout_factor=protocol.soft_timeout_factor,
+        hard_timeout_factor=protocol.hard_timeout_factor,
+        control_dt_ns=50_000_000,
+    )
+    nd_cfg.experiments.duration_ns = nd_budgets["hard_duration_ns"]
 
-    # Robot yields for 6.0 s (120 ticks > 5.0 s literal P5 threshold) while ORCA pedestrian clears doorway,
-    # then drives smoothly along doorway path to goal!
     goal_nd = (
         float(nd_cfg.scenarios.robot.goal[0]),
         float(nd_cfg.scenarios.robot.goal[1]),
     )
 
-    def _nd_wait_then_go(tick: int, truth: Any) -> tuple[Twist2D, bool]:
-        if tick < 120:
+    def _nd_long_wait_then_go(tick: int, truth: Any) -> tuple[Twist2D, bool]:
+        # Wait until pedestrian has cleanly passed past x = -2.1 m (takes >15 s at 0.25 m/s!).
+        hx = truth.humans[0].pose.x
+        if hx > -2.1:
             return Twist2D(0.0, 0.0, 0.0), True
         rx, ry = truth.robot.pose.x, truth.robot.pose.y
-        # First align y=0 through doorway jamb, then proceed straight to goal.
         if rx < 0.4 and abs(ry) > 0.05:
             vy = max(-0.35, min(0.35, -1.2 * ry))
             return Twist2D(0.15, vy, 0.0), False
@@ -602,14 +794,18 @@ def test_t05_intentional_wait_doorway_and_group_then_resume() -> None:
     run_nd = _run_native_schedule(
         nd_cfg,
         seed=91006,
-        command_fn=_nd_wait_then_go,
+        command_fn=_nd_long_wait_then_go,
         human_backend_id="orca",
-        max_steps=640,
+        max_steps=nd_budgets["hard_max_ticks"],
     )
+    init_sep_m = hypot(
+        run_nd["rows"][0]["humans"]["human_01"]["xy"][0] - run_nd["rows"][0]["robot"]["xy"][0],
+        run_nd["rows"][0]["humans"]["human_01"]["xy"][1] - run_nd["rows"][0]["robot"]["xy"][1],
+    )
+    assert init_sep_m > 4.5  # Proves no 4.0 m cutoff!
     assert run_nd["end_reason"] == "goal_reached"
     assert len(run_nd["events"]) == 0
 
-    # Evaluate directly with default p5_protocol_v1.yaml (no custom radius override needed!).
     ev_nd = evaluate_p5_episode(
         run_nd["rows"],
         run_nd["events"],
@@ -621,32 +817,29 @@ def test_t05_intentional_wait_doorway_and_group_then_resume() -> None:
         protocol=protocol,
         shortest_feasible_path_m=float(nd_case["shortest_feasible_path_m"]),
         scene_feasibility_status="TEMPORALLY_FEASIBLE",
+        collision=run_nd["world"].scene.collision,
     )
-    # Literal P5 rule fires (proving we did NOT alter the 5.0 s / 0.05 m/s threshold!),
-    # while wait-aware P5 classifies this as justified intentional_wait_resumed (NOT deadlock!).
-    assert ev_nd["wait_and_deadlock"]["observed_stall_s"] > 5.0
-    assert ev_nd["evaluation_summary"]["deadlock_fp_p5_literal"] == 1
-    assert ev_nd["wait_and_deadlock"]["intentional_wait_s"] > 5.0
+    assert ev_nd["wait_and_deadlock"]["observed_stall_s"] > 12.5
+    assert ev_nd["wait_and_deadlock"]["intentional_wait_s"] > 12.5  # Proves NO 12.0 s cap!
     assert ev_nd["evaluation_summary"]["deadlock_fp_effective"] == 0
     assert ev_nd["evaluation_summary"]["success"] == 1
-    assert ev_nd["mission_outcome"] == "TASK_SUCCESS"
+    assert ev_nd["p5_outcome_label"] in ("SUCCESS", "DELAYED_SUCCESS")
     assert any(
-        w["classification"] == "intentional_wait_resumed"
-        for w in ev_nd["wait_and_deadlock"]["wait_events"]
+        w["state"] == "intentional_wait" and w["resumed_progress"] is True
+        for w in ev_nd["wait_and_deadlock"]["state_events"]
     )
 
-    # (b) Native MG small group (5 active ORCA pedestrians): advance toward group, yield >5.0 s as group passes, resume.
+    # (b) Native MG small group (5 active ORCA pedestrians): yield >5.0 s as group streams past, then resume.
     mg_case = _load_catalog_case("mg_small_group_w210")
     mg_cfg = OmegaConf.create(mg_case["base_runtime_config"])
     mg_cfg.humans = OmegaConf.create(mg_case["backend_configs"]["orca"])
     mg_cfg.experiments.goal_tolerance_m = 0.30
     mg_cfg.experiments.goal_strict_inequality = True
     mg_cfg.experiments.terminate_on_deadlock = True
-    mg_cfg.experiments.wait_justification_radius_m = 4.0
     mg_cfg.experiments.duration_ns = 15_000_000_000
 
     def _mg_yield_then_resume(tick: int, truth: Any) -> tuple[Twist2D, bool]:
-        if tick < 112:  # Yield 5.60 s (> 5.0 s literal P5 threshold) while the 5-person group streams past
+        if tick < 112:  # Yield 5.60 s while the 5-person group streams past
             return Twist2D(0.0, 0.0, 0.0), True
         return Twist2D(0.45, 0.0, 0.0), False
 
@@ -663,48 +856,108 @@ def test_t05_intentional_wait_doorway_and_group_then_resume() -> None:
         robot_goal_xy=run_mg["goals"]["robot"],
         dt_s=0.05,
         config=protocol,
+        radii=run_mg["radii"],
+        collision=run_mg["world"].scene.collision,
     )
     assert mg_wait["observed_stall_s"] > 5.0
-    assert mg_wait["fp_p5_literal"] == 1
     assert mg_wait["intentional_wait_s"] >= 4.5
-    assert mg_wait["unjustified_stall_s"] < 1.5
     assert mg_wait["fp_effective_deadlock"] == 0
     assert mg_wait["is_deadlock"] is False
-    assert any(w["classification"] == "intentional_wait_resumed" for w in mg_wait["wait_events"])
+
+    # (c) Temporary blockage that resolves before deadlock -> robot finishes safely -> NOT deadlock!
+    temp_rows = []
+    # Ticks 0..60 (3.0 s): human stationary directly in front blocking path -> temporary_blockage
+    for i in range(61):
+        temp_rows.append(
+            {
+                "time_ns": i * 50_000_000,
+                "robot": {"xy": (-1.5, 0.0), "yaw": 0.0, "velocity": (0.0, 0.0)},
+                "humans": {
+                    "human_01": {"xy": (-0.85, 0.0), "yaw": pi, "velocity": (0.0, 0.0)}
+                },
+                "clearance": {
+                    "robot_wall_m": 0.6,
+                    "robot_human_m": 0.22,
+                    "human_wall_m": 0.6,
+                    "human_human_m": None,
+                },
+                "intentional_wait": True,
+                "safe_action_available": False,
+            }
+        )
+    # Ticks 61..120 (3.0 s): human moves aside, robot drives smoothly to goal (x=+0.5)
+    for k in range(1, 61):
+        i = 60 + k
+        rx = -1.5 + (2.0 * k / 60.0)
+        temp_rows.append(
+            {
+                "time_ns": i * 50_000_000,
+                "robot": {"xy": (rx, 0.0), "yaw": 0.0, "velocity": (0.65, 0.0)},
+                "humans": {
+                    "human_01": {"xy": (-0.85, 1.2), "yaw": pi / 2.0, "velocity": (0.0, 0.5)}
+                },
+                "clearance": {
+                    "robot_wall_m": 0.6,
+                    "robot_human_m": 1.0,
+                    "human_wall_m": 0.6,
+                    "human_human_m": None,
+                },
+                "intentional_wait": False,
+                "safe_action_available": True,
+            }
+        )
+    ev_temp = evaluate_p5_episode(
+        temp_rows,
+        [],
+        timing={"robot_control_dt_ns": 50_000_000, "physics_dt_ns": 2_000_000},
+        end_reason="goal_reached",
+        infra_valid=True,
+        goals={"robot": (0.5, 0.0), "human_01": (-0.85, 2.0)},
+        radii={"robot": 0.18, "human_01": 0.25},
+        protocol=protocol,
+        shortest_feasible_path_m=2.0,
+        scene_feasibility_status="TEMPORALLY_FEASIBLE",
+    )
+    assert ev_temp["wait_and_deadlock"]["temporary_blockage_s"] >= 2.5
+    assert ev_temp["evaluation_summary"]["deadlock_fp_effective"] == 0
+    assert ev_temp["evaluation_summary"]["success"] == 1
+    assert ev_temp["p5_outcome_label"] in ("SUCCESS", "DELAYED_SUCCESS")
 
     _write_evidence(
         "t05_intentional_wait_vs_deadlock",
         {
             "test": "T05",
             "status": "PASS",
-            "nd_doorway_w090": {
+            "nd_doorway_w090_long_wait": {
+                "initial_human_robot_distance_m": round(init_sep_m, 4),
                 "end_reason": run_nd["end_reason"],
                 "observed_stall_s": ev_nd["wait_and_deadlock"]["observed_stall_s"],
                 "intentional_wait_s": ev_nd["wait_and_deadlock"]["intentional_wait_s"],
-                "fp_p5_literal": ev_nd["evaluation_summary"]["deadlock_fp_p5_literal"],
-                "fp_effective_deadlock": ev_nd["evaluation_summary"][
-                    "deadlock_fp_effective"
-                ],
-                "success": ev_nd["evaluation_summary"]["success"],
-                "wait_events": ev_nd["wait_and_deadlock"]["wait_events"],
+                "fp_effective_deadlock": ev_nd["evaluation_summary"]["deadlock_fp_effective"],
+                "outcome_label": ev_nd["p5_outcome_label"],
+                "state_durations_s": ev_nd["wait_and_deadlock"]["state_durations_s"],
             },
             "mg_small_group_w210": {
                 "observed_stall_s": mg_wait["observed_stall_s"],
                 "intentional_wait_s": mg_wait["intentional_wait_s"],
-                "fp_p5_literal": mg_wait["fp_p5_literal"],
                 "fp_effective_deadlock": mg_wait["fp_effective_deadlock"],
-                "wait_events": mg_wait["wait_events"],
+                "state_durations_s": mg_wait["state_durations_s"],
+            },
+            "temporary_blockage_resolved": {
+                "temporary_blockage_s": ev_temp["wait_and_deadlock"]["temporary_blockage_s"],
+                "fp_effective_deadlock": ev_temp["evaluation_summary"]["deadlock_fp_effective"],
+                "outcome_label": ev_temp["p5_outcome_label"],
             },
         },
     )
 
 
 def test_t06_true_deadlock_detection_and_online_termination() -> None:
-    """T06: True deadlock (unjustified stall, mutual standoff, and max-wait exceeded) terminates online."""
+    """T06 (D15a): Stagnation, mutual standoff, and oscillation deadlock vs standing still during active clearing."""
     protocol = load_p5_protocol_config(P5_CFG_PATH)
     gt_cfg = load_gt_primitives_config(GT_CFG_PATH)
 
-    # (a) Unjustified no-progress stall in open corridor (no blocking moving human) -> terminates at 5.05 s.
+    # (a) Stagnation -> stagnation_deadlock: open path + NO human conflict + safe action exists + zero progress.
     stuck_cfg = _compose_p5_config(
         world="corridor",
         scenario="head_on",
@@ -712,7 +965,7 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
         extra_overrides=[
             "experiments.terminate_on_deadlock=true",
             "scenarios.robot.initial_pose=[-3.0,0.0,0.0]",
-            "scenarios.robot.goal=[3.0,0.0]",
+            "scenarios.robot.goal=[1.0,0.0]",
             "scenarios.humans.0.initial_pose=[3.5,0.5,-3.14159265]",
         ],
     )
@@ -724,7 +977,7 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
     )
     assert run_stuck["end_reason"] == "deadlock_freezing"
     assert run_stuck["terminated"] is True
-    assert run_stuck["last_valid_tick"] == 101  # strictly > 5.00 s at 50 ms dt
+    assert run_stuck["last_valid_tick"] == 100
 
     ev_stuck = evaluate_p5_episode(
         run_stuck["rows"],
@@ -735,13 +988,15 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
         goals=run_stuck["goals"],
         radii=run_stuck["radii"],
         protocol=protocol,
-        shortest_feasible_path_m=6.0,
+        shortest_feasible_path_m=4.0,
         scene_feasibility_status="SPATIALLY_FEASIBLE",
+        collision=run_stuck["world"].scene.collision,
     )
-    assert ev_stuck["evaluation_summary"]["deadlock_fp_p5_literal"] == 1
     assert ev_stuck["evaluation_summary"]["deadlock_fp_effective"] == 1
-    assert ev_stuck["wait_and_deadlock"]["deadlock_type"] == "no_progress_stuck"
+    assert ev_stuck["wait_and_deadlock"]["stagnation_s"] > 4.0
+    assert ev_stuck["wait_and_deadlock"]["deadlock_type"] == "stagnation_deadlock"
     assert ev_stuck["mission_outcome"] == "POLICY_DEADLOCK_FAILURE"
+    assert ev_stuck["p5_outcome_label"] == "DEADLOCK"
     assert ev_stuck["data_validity_status"] == "VALID_KEEP_FOR_DATASET"
 
     # Verify integration with TASK 09.03 extract_gt_tick(deadlock_state=...).
@@ -764,9 +1019,9 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
     finally:
         eng_gt.close()
     assert gt_tick["gt_interaction_events"]["is_deadlock"] is True
-    assert gt_tick["gt_interaction_events"]["deadlock_type"] == "no_progress_stuck"
+    assert gt_tick["gt_interaction_events"]["deadlock_type"] == "stagnation_deadlock"
 
-    # (b) Mutual standoff deadlock: robot & stationary close human both v=0 (even with intentional_wait=True!).
+    # (b) Mutual standoff deadlock: robot & stationary blocking human in corridor both v=0.
     standoff_cfg = _compose_p5_config(
         world="corridor",
         scenario="head_on",
@@ -785,7 +1040,7 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
         max_steps=200,
     )
     assert run_standoff["end_reason"] == "deadlock_freezing"
-    assert run_standoff["last_valid_tick"] == 101
+    assert run_standoff["last_valid_tick"] == 100
     ev_standoff = evaluate_p5_episode(
         run_standoff["rows"],
         run_standoff["events"],
@@ -796,61 +1051,113 @@ def test_t06_true_deadlock_detection_and_online_termination() -> None:
         radii=run_standoff["radii"],
         protocol=protocol,
         shortest_feasible_path_m=4.0,
+        collision=run_standoff["world"].scene.collision,
     )
     assert ev_standoff["evaluation_summary"]["deadlock_fp_effective"] == 1
-    assert ev_standoff["wait_and_deadlock"]["deadlock_type"] == "mutual_standoff"
+    assert ev_standoff["wait_and_deadlock"]["deadlock_type"] == "mutual_standoff_deadlock"
     assert ev_standoff["mission_outcome"] == "POLICY_DEADLOCK_FAILURE"
 
-    # (c) Max intentional wait exceeded (> 12.0 s even with continuously moving nearby human).
-    max_wait_rows = [
+    # (c) Oscillation -> oscillation_deadlock: robot paces back and forth +/-0.35 m/s with zero net goal progress!
+    osc_cfg = _compose_p5_config(
+        world="corridor",
+        scenario="head_on",
+        humans="scripted",
+        extra_overrides=[
+            "experiments.terminate_on_deadlock=true",
+            "scenarios.robot.initial_pose=[-2.0,0.0,0.0]",
+            "scenarios.robot.goal=[2.0,0.0]",
+            "scenarios.humans.0.initial_pose=[3.5,0.5,-3.14159265]",
+        ],
+    )
+    run_osc = _run_native_schedule(
+        osc_cfg,
+        seed=91019,
+        command_fn=lambda tick, truth: (
+            Twist2D(0.35 if (tick // 10) % 2 == 0 else -0.35, 0.0, 0.0),
+            False,
+        ),
+        max_steps=260,
+    )
+    assert run_osc["end_reason"] == "deadlock_freezing"
+    assert run_osc["terminated"] is True
+    ev_osc = evaluate_p5_episode(
+        run_osc["rows"],
+        run_osc["events"],
+        timing=run_osc["timing"],
+        end_reason=run_osc["end_reason"],
+        infra_valid=True,
+        goals=run_osc["goals"],
+        radii=run_osc["radii"],
+        protocol=protocol,
+        shortest_feasible_path_m=4.0,
+        collision=run_osc["world"].scene.collision,
+    )
+    assert ev_osc["evaluation_summary"]["deadlock_fp_effective"] == 1
+    assert ev_osc["wait_and_deadlock"]["oscillation_s"] > 3.0
+    assert ev_osc["wait_and_deadlock"]["deadlock_type"] == "oscillation_deadlock"
+    assert ev_osc["mission_outcome"] == "POLICY_DEADLOCK_FAILURE"
+
+    # (d) Standing still 16.0 s (> 12 s old cap) while conflicting human at 5.5 m (> 4 m old cap) moves through corridor:
+    # NEVER classified as deadlock!
+    long_wait_rows = [
         {
             "time_ns": i * 50_000_000,
             "robot": {"xy": (0.0, 0.0), "yaw": 0.0, "velocity": (0.0, 0.0)},
             "humans": {
                 "human_01": {
-                    "xy": (1.8, 0.0),
+                    "xy": (5.5 - i * 0.01, 0.0),
                     "yaw": pi,
-                    "velocity": (0.0, 0.50),
+                    "velocity": (-0.20, 0.0),
                 }
             },
             "clearance": {
                 "robot_wall_m": 1.0,
-                "robot_human_m": 1.37,
+                "robot_human_m": 4.5,
                 "human_wall_m": 1.0,
                 "human_human_m": None,
             },
             "intentional_wait": True,
         }
-        for i in range(250)  # 12.45 s > 12.0 s cap
+        for i in range(321)  # 16.0 s
     ]
-    mw_analysis = analyze_wait_and_deadlock(
-        max_wait_rows, robot_goal_xy=(5.0, 0.0), dt_s=0.05, config=protocol
+    lw_analysis = analyze_wait_and_deadlock(
+        long_wait_rows, robot_goal_xy=(6.0, 0.0), dt_s=0.05, config=protocol
     )
-    assert mw_analysis["fp_effective_deadlock"] == 1
-    assert mw_analysis["deadlock_type"] == "max_wait_exceeded"
-    assert mw_analysis["intentional_wait_s"] == pytest.approx(12.0)
+    assert lw_analysis["standing_still_sufficient_for_deadlock"] is False
+    assert lw_analysis["fp_effective_deadlock"] == 0
+    assert lw_analysis["is_deadlock"] is False
+    assert lw_analysis["intentional_wait_s"] == pytest.approx(16.0)
 
     _write_evidence(
         "t06_true_deadlock",
         {
             "test": "T06",
             "status": "PASS",
-            "no_progress_stuck": {
+            "stagnation_deadlock": {
                 "end_reason": run_stuck["end_reason"],
                 "terminated_at_tick": run_stuck["last_valid_tick"],
+                "stagnation_s": ev_stuck["wait_and_deadlock"]["stagnation_s"],
                 "deadlock_type": ev_stuck["wait_and_deadlock"]["deadlock_type"],
                 "gt_is_deadlock": gt_tick["gt_interaction_events"]["is_deadlock"],
                 "data_validity_status": ev_stuck["data_validity_status"],
             },
-            "mutual_standoff": {
+            "mutual_standoff_deadlock": {
                 "end_reason": run_standoff["end_reason"],
                 "terminated_at_tick": run_standoff["last_valid_tick"],
                 "deadlock_type": ev_standoff["wait_and_deadlock"]["deadlock_type"],
             },
-            "max_wait_exceeded": {
-                "deadlock_type": mw_analysis["deadlock_type"],
-                "intentional_wait_s": mw_analysis["intentional_wait_s"],
-                "first_effective_deadlock_ns": mw_analysis["first_effective_deadlock_ns"],
+            "oscillation_deadlock": {
+                "end_reason": run_osc["end_reason"],
+                "terminated_at_tick": run_osc["last_valid_tick"],
+                "oscillation_s": ev_osc["wait_and_deadlock"]["oscillation_s"],
+                "deadlock_type": ev_osc["wait_and_deadlock"]["deadlock_type"],
+            },
+            "long_16s_active_clearing_not_deadlock": {
+                "intentional_wait_s": lw_analysis["intentional_wait_s"],
+                "fp_effective_deadlock": lw_analysis["fp_effective_deadlock"],
+                "standing_still_sufficient_for_deadlock": lw_analysis[
+                    "standing_still_sufficient_for_deadlock"
+                ],
             },
         },
     )
