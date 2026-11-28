@@ -159,6 +159,18 @@ def rollout_mecanum_odom(
 
 
 @dataclass(frozen=True, slots=True)
+class MPPIIterationSnapshot:
+    """Per-iteration optimizer state recorded when ``num_iterations > 1``."""
+
+    iteration_index: int
+    sampled_controls: np.ndarray  # (B, H, 3)
+    candidate_costs: np.ndarray  # (B,)
+    cost_components: np.ndarray  # (B, C)
+    candidate_weights: np.ndarray  # (B,)
+    optimized_controls: np.ndarray  # (H, 3)
+
+
+@dataclass(frozen=True, slots=True)
 class MPPIPlanResult:
     """Full P2.2/P2.3 planning output and trace hook for one MPPI control cycle."""
 
@@ -191,6 +203,14 @@ class MPPIPlanResult:
     state_frame_id: str = ODOMETRY_FRAME_ID
     action_frame_id: str = ROBOT_BASE_FRAME
     channel: str = "policy_observation_only"
+    optimizer_executed: bool = True
+    iteration_count: int = 1
+    iteration_index: int = 0
+    iteration_convention: str = "final_iteration_snapshot"
+    iteration_traces: tuple[MPPIIterationSnapshot, ...] = ()
+    input_max_sensor_available_time_ns: int | None = None
+    local_goal_available: bool = True
+    temperature: float = 0.55
 
     def to_robot_action(self, entity_id: str, tick: int) -> RobotAction:
         return RobotAction(
@@ -227,6 +247,13 @@ class MPPIPlanResult:
             "planning_time_ms": self.planning_time_ms,
             "action_valid_mask": self.action_valid_mask,
             "planning_status": self.planning_status,
+            "candidate_weights_available": self.optimizer_executed,
+            "optimizer_executed": self.optimizer_executed,
+            "iteration_count": self.iteration_count,
+            "iteration_index": self.iteration_index,
+            "iteration_convention": self.iteration_convention,
+            "input_max_sensor_available_time_ns": self.input_max_sensor_available_time_ns,
+            "local_goal_available": self.local_goal_available,
             "local_goal_odom": [float(v) for v in self.local_goal],
             "local_costmap_meta": self.local_costmap.metadata_dict(),
         }
@@ -296,6 +323,15 @@ class MPPIBaselineController:
         )
         return self._ref_path
 
+    @staticmethod
+    def _max_input_available_time_ns(view: PolicyObservationView) -> int | None:
+        times = [
+            slot.sample.available_time_ns
+            for slot in view.sensors
+            if slot.status == "valid" and slot.sample is not None
+        ]
+        return max(times) if times else None
+
     def _fallback_result(
         self,
         *,
@@ -307,6 +343,7 @@ class MPPIBaselineController:
         reason: str,
         status: PlanningStatus,
         t_start: float,
+        local_goal_available: bool = False,
     ) -> MPPIPlanResult:
         cfg = self._cfg
         h = cfg.horizon_steps
@@ -326,6 +363,7 @@ class MPPIBaselineController:
         self._nominal_controls = zero_u.copy()
         self._last_plan_time_ns = view.query_time_ns
         elapsed_ms = (perf_counter() - t_start) * 1000.0
+        # Never fabricate softmax weights or costs when the optimizer did not execute.
         return MPPIPlanResult(
             plan_id=plan_id,
             planning_timestamp_ns=view.query_time_ns,
@@ -338,10 +376,10 @@ class MPPIBaselineController:
             sampled_trajectories=np.broadcast_to(
                 zero_traj[None, :, :], (b, h + 1, 3)
             ).copy(),
-            candidate_costs=np.zeros(b, dtype=np.float64),
-            cost_components=np.zeros((b, len(CRITIC_NAMES)), dtype=np.float64),
+            candidate_costs=np.full(b, np.nan, dtype=np.float64),
+            cost_components=np.full((b, len(CRITIC_NAMES)), np.nan, dtype=np.float64),
             critic_names=CRITIC_NAMES,
-            candidate_weights=np.full(b, 1.0 / b, dtype=np.float64),
+            candidate_weights=np.zeros(b, dtype=np.float64),
             optimized_cost=None,
             selected_control_sequence=zero_u.copy(),
             action_feasibility_mask=np.zeros(b, dtype=bool),
@@ -355,6 +393,14 @@ class MPPIBaselineController:
             planning_time_ms=elapsed_ms,
             action_valid_mask=True,
             planning_status=status,
+            optimizer_executed=False,
+            iteration_count=0,
+            iteration_index=-1,
+            iteration_convention="not_executed_fallback",
+            iteration_traces=(),
+            input_max_sensor_available_time_ns=self._max_input_available_time_ns(view),
+            local_goal_available=local_goal_available,
+            temperature=cfg.temperature,
         )
 
     def _sample_controls(
@@ -723,8 +769,9 @@ class MPPIBaselineController:
         components = np.zeros((cfg.num_samples, len(CRITIC_NAMES)), dtype=np.float64)
         weights = np.full(cfg.num_samples, 1.0 / cfg.num_samples, dtype=np.float64)
         feasible_mask = np.zeros(cfg.num_samples, dtype=bool)
+        iter_traces: list[MPPIIterationSnapshot] = []
 
-        for _ in range(cfg.num_iterations):
+        for iter_idx in range(cfg.num_iterations):
             sampled_u = self._sample_controls(u_opt, prev_twist)
             sampled_traj = rollout_mecanum_odom(
                 odom_pose, sampled_u, dt_s=cfg.model_dt_s
@@ -755,12 +802,24 @@ class MPPIBaselineController:
                     reason="non_finite_optimizer_weights",
                     status="error",
                     t_start=t_start,
+                    local_goal_available=True,
                 )
             weights = exp_w / w_sum
             u_raw = np.tensordot(weights, sampled_u, axes=([0], [0]))
             u_opt = project_mecanum_controls(
                 u_raw, previous_twist=prev_twist, dt_s=cfg.model_dt_s, config=cfg
             )
+            if cfg.num_iterations > 1:
+                iter_traces.append(
+                    MPPIIterationSnapshot(
+                        iteration_index=iter_idx,
+                        sampled_controls=sampled_u.copy(),
+                        candidate_costs=costs.copy(),
+                        cost_components=components.copy(),
+                        candidate_weights=weights.copy(),
+                        optimized_controls=u_opt.copy(),
+                    )
+                )
 
         # Roll out and evaluate final optimized control sequence.
         pred_states = rollout_mecanum_odom(odom_pose, u_opt, dt_s=cfg.model_dt_s)
@@ -865,4 +924,69 @@ class MPPIBaselineController:
             planning_time_ms=elapsed_ms,
             action_valid_mask=True,
             planning_status=status,
+            optimizer_executed=True,
+            iteration_count=cfg.num_iterations,
+            iteration_index=cfg.num_iterations - 1,
+            iteration_convention=(
+                "all_iterations_with_final_primary"
+                if len(iter_traces) > 1
+                else "final_iteration_snapshot"
+            ),
+            iteration_traces=tuple(iter_traces),
+            input_max_sensor_available_time_ns=self._max_input_available_time_ns(view),
+            local_goal_available=True,
+            temperature=cfg.temperature,
         )
+
+    def recompute_costs(
+        self,
+        *,
+        controls: np.ndarray,
+        view: PolicyObservationView,
+        costmap: LocalCostmap | None = None,
+        local_path: np.ndarray | None = None,
+        local_goal: np.ndarray | None = None,
+        risk_map_hook: RiskMapHook | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Deterministic cost & rollout recomputation helper for TASK 09.08 QA verification."""
+        assert_policy_view_clean(view)
+        if self._ref_path is None:
+            raise ContractError("controller must be reset before recompute_costs()")
+        if view.odom_pose_est is None:
+            raise ContractError("recompute_costs requires valid odometry in view")
+        arr = np.asarray(controls, dtype=np.float64)
+        single = arr.ndim == 2
+        if single:
+            arr = arr[None, :, :]
+        cm = (
+            self._costmap_builder.build(view, self._calibration)
+            if costmap is None
+            else costmap
+        )
+        lp, lg, rem = extract_local_reference(
+            self._ref_path,
+            view.odom_pose_est,
+            num_points=self._cfg.local_num_points,
+            lookahead_distance_m=self._cfg.lookahead_distance_m,
+        )
+        if local_path is not None:
+            lp = np.asarray(local_path, dtype=np.float64)
+        if local_goal is not None:
+            lg = np.asarray(local_goal, dtype=np.float64)
+        trajs = rollout_mecanum_odom(
+            view.odom_pose_est, arr, dt_s=self._cfg.model_dt_s
+        )
+        tot, comps, feas = self._evaluate_candidates(
+            controls=arr,
+            trajectories=trajs,
+            odom_pose=view.odom_pose_est,
+            costmap=cm,
+            local_path=lp,
+            local_goal=lg,
+            remaining_dist_m=rem,
+            view=view,
+            risk_map_hook=risk_map_hook,
+        )
+        if single:
+            return tot[0], comps[0], feas[0], trajs[0]
+        return tot, comps, feas, trajs

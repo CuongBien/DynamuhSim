@@ -472,6 +472,7 @@ def extract_gt_tick(
     sensor_calibration: Any | None = None,
     candidate_twists_body: Any | None = None,
     human_collider_primitives: tuple[dict[str, Any], ...] | None = None,
+    deadlock_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a complete P2.1 GT primitive record for a reset or step tick."""
     roster_n_max = int(
@@ -827,8 +828,21 @@ def extract_gt_tick(
                 if step_result is not None
                 else 0
             ),
-            "is_deadlock": None,
-            "deadlock_status": "deferred_to_task_09_10",
+            "is_deadlock": (
+                bool(deadlock_state["is_deadlock"])
+                if deadlock_state is not None
+                else None
+            ),
+            "deadlock_status": (
+                str(deadlock_state.get("state", "evaluated_p5_v1"))
+                if deadlock_state is not None
+                else "deferred_to_task_09_10"
+            ),
+            "deadlock_type": (
+                deadlock_state.get("deadlock_type")
+                if deadlock_state is not None
+                else None
+            ),
         },
         "feasibility": feasibility,
         "sensor_clean_reference": clean_refs,

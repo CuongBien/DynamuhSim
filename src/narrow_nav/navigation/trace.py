@@ -1,0 +1,954 @@
+"""TASK 09.08 P2.3 MPPI planning trace recorder, atomic publisher, reader & verifier.
+
+Records all 21 P2.3 MPPI planning trace fields cleanly separated into:
+1. Decision-time plan channel (``mppi_plans.jsonl`` + ``mppi_tensors.npz``), recorded
+   BEFORE execution and strictly free of ground-truth or future data.
+2. Post-execution command-join channel (``mppi_execution_join.jsonl``), linking
+   ``plan_id`` to runtime ``requested``, ``limited``, and ``executed`` stages.
+3. Immutable manifest (``manifest.json``) with SHA-256 checksums, retention policy,
+   and explicit ``unavailable_fields`` declarations (never silently dropping P2.3 fields).
+
+Strictly engine-independent: never imports MuJoCo or ``GroundTruthState``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass
+from hashlib import sha256
+from math import hypot
+from pathlib import Path
+from tempfile import mkdtemp
+from typing import Any, Literal
+
+import numpy as np
+from omegaconf import OmegaConf
+
+from narrow_nav.core.errors import ConfigurationError, ContractError
+from narrow_nav.core.protocols import SimulationStepResult
+from narrow_nav.core.validation import identifier, integer, require_type
+from narrow_nav.perception.policy_view import assert_policy_view_clean
+
+from .config import CRITIC_NAMES, MPPIBaselineConfig
+from .mppi import MPPIPlanResult
+
+TRACE_SCHEMA_VERSION = 1
+TRACE_FORMAT_ID = "narrow_nav_mppi_trace_v1"
+
+P23_ALL_21_FIELDS: tuple[str, ...] = (
+    "mppi.plan_id",
+    "mppi.planning_timestamp_ns",
+    "mppi.action_apply_timestamp_ns",
+    "mppi.control_dt",
+    "mppi.model_dt",
+    "mppi.optimized_controls",
+    "mppi.predicted_states",
+    "mppi.sampled_controls",
+    "mppi.sampled_trajectories",
+    "mppi.candidate_costs",
+    "mppi.cost_components",
+    "mppi.candidate_weights",
+    "mppi.optimized_cost",
+    "mppi.safety_override",
+    "mppi.safety_override_reason",
+    "mppi.local_reference_path",
+    "mppi.local_costmap",
+    "mppi.local_goal",
+    "mppi.planning_time_ms",
+    "mppi.action_valid_mask",
+    "mppi.planning_status",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MPPITraceStorageProfile:
+    """Explicit retention policy for MPPI trace recording (never silently omits P2.3)."""
+
+    profile_name: str
+    researcher_approved_for_production: bool = False
+    tensor_dtype: Literal["float32", "float64"] = "float32"
+    compress_npz: bool = True
+    retain_sampled_controls: bool = True
+    retain_sampled_trajectories: bool = True
+    retain_candidate_costs: bool = True
+    retain_cost_components: bool = True
+    retain_candidate_weights: bool = True
+    retain_local_costmap: bool = True
+    retain_iteration_traces: bool = True
+    candidate_retention_mode: Literal["all", "top_k_by_cost"] = "all"
+    candidate_retention_k: int | None = None
+    sampling_policy_version: str = "full_all_candidates_v1"
+
+    def __post_init__(self) -> None:
+        identifier(self.profile_name, "profile_name")
+        if self.tensor_dtype not in ("float32", "float64"):
+            raise ConfigurationError(f"unsupported tensor_dtype {self.tensor_dtype!r}")
+        if self.candidate_retention_mode not in ("all", "top_k_by_cost"):
+            raise ConfigurationError(
+                f"unsupported candidate_retention_mode {self.candidate_retention_mode!r}"
+            )
+        if self.candidate_retention_mode == "top_k_by_cost":
+            if self.candidate_retention_k is None:
+                raise ConfigurationError(
+                    "candidate_retention_k is required for top_k_by_cost mode"
+                )
+            integer(self.candidate_retention_k, "candidate_retention_k", minimum=1)
+
+    @property
+    def np_dtype(self) -> Any:
+        return np.float32 if self.tensor_dtype == "float32" else np.float64
+
+    def unavailable_p23_fields(self) -> tuple[str, ...]:
+        """Explicit list of P2.3 fields omitted under this retention profile."""
+        missing: list[str] = []
+        if not self.retain_sampled_controls:
+            missing.append("mppi.sampled_controls")
+        if not self.retain_sampled_trajectories:
+            missing.append("mppi.sampled_trajectories")
+        if not self.retain_candidate_costs:
+            missing.append("mppi.candidate_costs")
+        if not self.retain_cost_components:
+            missing.append("mppi.cost_components")
+        if not self.retain_candidate_weights:
+            missing.append("mppi.candidate_weights")
+        if not self.retain_local_costmap:
+            missing.append("mppi.local_costmap")
+        return tuple(missing)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "profile_name": self.profile_name,
+            "researcher_approved_for_production": self.researcher_approved_for_production,
+            "tensor_dtype": self.tensor_dtype,
+            "compress_npz": self.compress_npz,
+            "retain_sampled_controls": self.retain_sampled_controls,
+            "retain_sampled_trajectories": self.retain_sampled_trajectories,
+            "retain_candidate_costs": self.retain_candidate_costs,
+            "retain_cost_components": self.retain_cost_components,
+            "retain_candidate_weights": self.retain_candidate_weights,
+            "retain_local_costmap": self.retain_local_costmap,
+            "retain_iteration_traces": self.retain_iteration_traces,
+            "candidate_retention_mode": self.candidate_retention_mode,
+            "candidate_retention_k": self.candidate_retention_k,
+            "sampling_policy_version": self.sampling_policy_version,
+            "unavailable_fields": list(self.unavailable_p23_fields()),
+            "all_21_p23_fields_present": len(self.unavailable_p23_fields()) == 0
+            and self.candidate_retention_mode == "all",
+        }
+
+
+def load_mppi_trace_profile(
+    path: Path, profile_name: str | None = None
+) -> tuple[MPPITraceStorageProfile, str]:
+    """Load one named storage profile and SHA-256 digest from ``mppi_trace_v1.yaml``."""
+    raw_bytes = path.read_bytes()
+    digest = sha256(raw_bytes).hexdigest()
+    data = OmegaConf.to_container(
+        OmegaConf.load(path), resolve=True, throw_on_missing=True
+    )
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise ConfigurationError("mppi_trace config requires schema_version=1")
+    chosen = profile_name or str(data["default_profile"])
+    profiles = data["profiles"]
+    if chosen not in profiles:
+        raise ConfigurationError(f"unknown MPPI trace storage profile {chosen!r}")
+    p = profiles[chosen]
+    return (
+        MPPITraceStorageProfile(
+            profile_name=chosen,
+            researcher_approved_for_production=bool(
+                p["researcher_approved_for_production"]
+            ),
+            tensor_dtype=p["tensor_dtype"],
+            compress_npz=bool(p["compress_npz"]),
+            retain_sampled_controls=bool(p["retain_sampled_controls"]),
+            retain_sampled_trajectories=bool(p["retain_sampled_trajectories"]),
+            retain_candidate_costs=bool(p["retain_candidate_costs"]),
+            retain_cost_components=bool(p["retain_cost_components"]),
+            retain_candidate_weights=bool(p["retain_candidate_weights"]),
+            retain_local_costmap=bool(p["retain_local_costmap"]),
+            retain_iteration_traces=bool(p["retain_iteration_traces"]),
+            candidate_retention_mode=p["candidate_retention_mode"],
+            candidate_retention_k=(
+                int(p["candidate_retention_k"])
+                if p["candidate_retention_k"] is not None
+                else None
+            ),
+            sampling_policy_version=str(p["sampling_policy_version"]),
+        ),
+        digest,
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    h = sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _fsync_file(path: Path) -> None:
+    with path.open("rb") as fh:
+        os.fsync(fh.fileno())
+
+
+def _select_candidate_indices(
+    plan: MPPIPlanResult,
+    profile: MPPITraceStorageProfile,
+) -> np.ndarray:
+    b = int(plan.sampled_controls.shape[0])
+    if profile.candidate_retention_mode == "all":
+        return np.arange(b, dtype=np.int32)
+    k = min(b, int(profile.candidate_retention_k or b))
+    if not plan.optimizer_executed or not np.all(np.isfinite(plan.candidate_costs)):
+        return np.arange(k, dtype=np.int32)
+    return np.argsort(plan.candidate_costs, kind="stable")[:k].astype(np.int32)
+
+
+class MPPITraceRecorder:
+    """Streams causal decision-time P2.3 plans and post-execution joins for one episode."""
+
+    def __init__(
+        self,
+        *,
+        episode_id: str,
+        mppi_config: MPPIBaselineConfig,
+        storage_profile: MPPITraceStorageProfile | None = None,
+        trace_config_sha256: str = "",
+        mppi_seed: int | None = None,
+    ) -> None:
+        identifier(episode_id, "episode_id")
+        require_type(mppi_config, MPPIBaselineConfig, "mppi_config")
+        self._episode_id = episode_id
+        self._cfg = mppi_config
+        self._profile = (
+            storage_profile
+            if storage_profile is not None
+            else MPPITraceStorageProfile(profile_name="pilot_full_p23")
+        )
+        self._trace_config_sha256 = trace_config_sha256
+        self._mppi_seed = mppi_seed
+
+        self._plan_records: list[dict[str, Any]] = []
+        self._exec_records: list[dict[str, Any]] = []
+        self._plan_by_id: dict[str, tuple[int, MPPIPlanResult]] = {}
+        self._seen_plan_ids: set[str] = set()
+        self._joined_plan_ids: set[str] = set()
+
+        # Stacked tensor buffers (axis 0 = plan row index).
+        self._opt_controls: list[np.ndarray] = []
+        self._sel_controls: list[np.ndarray] = []
+        self._pred_states: list[np.ndarray] = []
+        self._sampled_controls: list[np.ndarray] = []
+        self._sampled_trajs: list[np.ndarray] = []
+        self._cand_costs: list[np.ndarray] = []
+        self._cost_comps: list[np.ndarray] = []
+        self._cand_weights: list[np.ndarray] = []
+        self._cand_feas_mask: list[np.ndarray] = []
+        self._cand_indices: list[np.ndarray] = []
+        self._local_ref_paths: list[np.ndarray] = []
+        self._local_costmaps: list[np.ndarray] = []
+        self._local_costmap_lethals: list[np.ndarray] = []
+        self._local_goals: list[np.ndarray] = []
+        self._iter_opt_controls: list[np.ndarray] = []
+        self._iter_cand_costs: list[np.ndarray] = []
+
+    @property
+    def num_plans(self) -> int:
+        return len(self._plan_records)
+
+    @property
+    def num_executions(self) -> int:
+        return len(self._exec_records)
+
+    def record_plan(self, plan: MPPIPlanResult, *, tick: int) -> int:
+        """Record one MPPI plan at decision time BEFORE ``engine.step()`` executes."""
+        require_type(plan, MPPIPlanResult, "plan")
+        integer(tick, "tick", minimum=0)
+        if plan.plan_id in self._seen_plan_ids:
+            raise ContractError(f"duplicate mppi.plan_id {plan.plan_id!r}")
+        if plan.channel != "policy_observation_only":
+            raise ContractError(
+                f"MPPI plan must come from policy_observation_only channel, got {plan.channel!r}"
+            )
+        if plan.planning_timestamp_ns > plan.action_apply_timestamp_ns:
+            raise ContractError(
+                "planning_timestamp_ns cannot exceed action_apply_timestamp_ns"
+            )
+        if (
+            plan.input_max_sensor_available_time_ns is not None
+            and plan.input_max_sensor_available_time_ns > plan.planning_timestamp_ns
+        ):
+            raise ContractError(
+                f"causal violation: sensor available_time_ns "
+                f"{plan.input_max_sensor_available_time_ns} > planning_timestamp_ns "
+                f"{plan.planning_timestamp_ns}"
+            )
+
+        # Validate exact shape contracts before accepting into buffer.
+        h = self._cfg.horizon_steps
+        b = self._cfg.num_samples
+        c = len(CRITIC_NAMES)
+        l_pts = self._cfg.local_num_points
+        h_map = self._cfg.costmap_grid_height
+        w_map = self._cfg.costmap_grid_width
+        if plan.optimized_controls.shape != (h, 3):
+            raise ContractError(f"optimized_controls must have shape ({h}, 3)")
+        if plan.selected_control_sequence.shape != (h, 3):
+            raise ContractError(f"selected_control_sequence must have shape ({h}, 3)")
+        if plan.predicted_states.shape != (h + 1, 3):
+            raise ContractError(f"predicted_states must have shape ({h + 1}, 3)")
+        if plan.sampled_controls.shape != (b, h, 3):
+            raise ContractError(f"sampled_controls must have shape ({b}, {h}, 3)")
+        if plan.sampled_trajectories.shape != (b, h + 1, 3):
+            raise ContractError(
+                f"sampled_trajectories must have shape ({b}, {h + 1}, 3)"
+            )
+        if plan.candidate_costs.shape != (b,):
+            raise ContractError(f"candidate_costs must have shape ({b},)")
+        if plan.cost_components.shape != (b, c):
+            raise ContractError(f"cost_components must have shape ({b}, {c})")
+        if plan.candidate_weights.shape != (b,):
+            raise ContractError(f"candidate_weights must have shape ({b},)")
+        if plan.action_feasibility_mask.shape != (b,):
+            raise ContractError(f"action_feasibility_mask must have shape ({b},)")
+        if plan.local_reference_path.shape != (l_pts, 3):
+            raise ContractError(f"local_reference_path must have shape ({l_pts}, 3)")
+        if plan.local_costmap.grid.shape != (h_map, w_map):
+            raise ContractError(f"local_costmap must have shape ({h_map}, {w_map})")
+        if plan.local_goal.shape != (3,):
+            raise ContractError("local_goal must have shape (3,)")
+
+        # Validate finite costs & normalized softmax weights when optimizer executed.
+        if plan.optimizer_executed:
+            if not (
+                np.all(np.isfinite(plan.candidate_costs))
+                and np.all(np.isfinite(plan.cost_components))
+                and np.all(np.isfinite(plan.candidate_weights))
+                and np.all(np.isfinite(plan.optimized_controls))
+                and np.all(np.isfinite(plan.predicted_states))
+            ):
+                raise ContractError(
+                    "non-finite MPPI optimizer tensors on optimizer_executed=True"
+                )
+            w_sum = float(np.sum(plan.candidate_weights))
+            if abs(w_sum - 1.0) > 1e-5 or float(np.min(plan.candidate_weights)) < -1e-12:
+                raise ContractError(
+                    f"invalid candidate_weights normalization (sum={w_sum:.6f})"
+                )
+        else:
+            if np.any(np.isfinite(plan.candidate_costs)):
+                raise ContractError(
+                    "candidate_costs must be NaN (never fabricated) when optimizer_executed=False"
+                )
+            if float(np.sum(np.abs(plan.candidate_weights))) > 1e-12:
+                raise ContractError(
+                    "candidate_weights must be zero (never fabricated) when optimizer_executed=False"
+                )
+
+        row_idx = len(self._plan_records)
+        dtype = self._profile.np_dtype
+        sel_idx = _select_candidate_indices(plan, self._profile)
+
+        self._opt_controls.append(plan.optimized_controls.astype(dtype, copy=True))
+        self._sel_controls.append(plan.selected_control_sequence.astype(dtype, copy=True))
+        self._pred_states.append(plan.predicted_states.astype(dtype, copy=True))
+        self._cand_indices.append(sel_idx)
+        self._cand_feas_mask.append(
+            plan.action_feasibility_mask[sel_idx].astype(np.bool_, copy=True)
+        )
+        if self._profile.retain_sampled_controls:
+            self._sampled_controls.append(
+                plan.sampled_controls[sel_idx].astype(dtype, copy=True)
+            )
+        if self._profile.retain_sampled_trajectories:
+            self._sampled_trajs.append(
+                plan.sampled_trajectories[sel_idx].astype(dtype, copy=True)
+            )
+        if self._profile.retain_candidate_costs:
+            self._cand_costs.append(
+                plan.candidate_costs[sel_idx].astype(dtype, copy=True)
+            )
+        if self._profile.retain_cost_components:
+            self._cost_comps.append(
+                plan.cost_components[sel_idx].astype(dtype, copy=True)
+            )
+        if self._profile.retain_candidate_weights:
+            self._cand_weights.append(
+                plan.candidate_weights[sel_idx].astype(dtype, copy=True)
+            )
+        self._local_ref_paths.append(plan.local_reference_path.astype(dtype, copy=True))
+        if self._profile.retain_local_costmap:
+            self._local_costmaps.append(plan.local_costmap.grid.astype(dtype, copy=True))
+            self._local_costmap_lethals.append(
+                plan.local_costmap.lethal_mask.astype(np.bool_, copy=True)
+            )
+        self._local_goals.append(plan.local_goal.astype(dtype, copy=True))
+
+        if self._profile.retain_iteration_traces and self._cfg.num_iterations > 1:
+            if len(plan.iteration_traces) == self._cfg.num_iterations:
+                self._iter_opt_controls.append(
+                    np.stack(
+                        [
+                            it.optimized_controls.astype(dtype)
+                            for it in plan.iteration_traces
+                        ],
+                        axis=0,
+                    )
+                )
+                self._iter_cand_costs.append(
+                    np.stack(
+                        [
+                            it.candidate_costs[sel_idx].astype(dtype)
+                            for it in plan.iteration_traces
+                        ],
+                        axis=0,
+                    )
+                )
+            else:
+                self._iter_opt_controls.append(
+                    np.full(
+                        (self._cfg.num_iterations, h, 3), np.nan, dtype=dtype
+                    )
+                )
+                self._iter_cand_costs.append(
+                    np.full(
+                        (self._cfg.num_iterations, len(sel_idx)), np.nan, dtype=dtype
+                    )
+                )
+
+        rec: dict[str, Any] = {
+            "schema_version": TRACE_SCHEMA_VERSION,
+            "channel": "mppi_decision_trace_only",
+            "episode_id": self._episode_id,
+            "row_index": row_idx,
+            "tick": tick,
+            "plan_id": plan.plan_id,
+            "planning_timestamp_ns": plan.planning_timestamp_ns,
+            "action_apply_timestamp_ns": plan.action_apply_timestamp_ns,
+            "input_max_sensor_available_time_ns": plan.input_max_sensor_available_time_ns,
+            "control_dt": plan.control_dt_s,
+            "model_dt": plan.model_dt_s,
+            "horizon_steps": h,
+            "num_samples_total": b,
+            "num_samples_retained": len(sel_idx),
+            "num_critics": c,
+            "critic_names": list(plan.critic_names),
+            "temperature": float(plan.temperature),
+            "optimizer_executed": plan.optimizer_executed,
+            "candidates_available": bool(
+                plan.optimizer_executed and self._profile.retain_sampled_controls
+            ),
+            "weights_available": bool(
+                plan.optimizer_executed and self._profile.retain_candidate_weights
+            ),
+            "costs_available": bool(
+                plan.optimizer_executed and self._profile.retain_candidate_costs
+            ),
+            "iteration_count": plan.iteration_count,
+            "iteration_index": plan.iteration_index,
+            "iteration_convention": plan.iteration_convention,
+            "optimized_cost": (
+                float(plan.optimized_cost) if plan.optimized_cost is not None else None
+            ),
+            "optimized_cost_available": plan.optimized_cost is not None,
+            "safety_override": plan.safety_override,
+            "safety_override_reason": plan.safety_override_reason,
+            "local_goal_available": plan.local_goal_available,
+            "local_costmap_metadata": plan.local_costmap.metadata_dict(),
+            "state_frame_id": plan.state_frame_id,
+            "action_frame_id": plan.action_frame_id,
+            "planning_time_ms": float(plan.planning_time_ms),
+            "action_valid_mask": plan.action_valid_mask,
+            "planning_status": plan.planning_status,
+            "cmd_requested": [
+                plan.cmd_requested.linear_x,
+                plan.cmd_requested.linear_y,
+                plan.cmd_requested.angular_z,
+            ],
+            "cmd_filtered": [
+                plan.cmd_filtered.linear_x,
+                plan.cmd_filtered.linear_y,
+                plan.cmd_filtered.angular_z,
+            ],
+            "feasible_candidate_count": int(np.sum(plan.action_feasibility_mask)),
+            "candidate_human_labels_generated": False,
+        }
+        assert_policy_view_clean(rec, query_time_ns=plan.planning_timestamp_ns)
+        self._plan_records.append(rec)
+        self._seen_plan_ids.add(plan.plan_id)
+        self._plan_by_id[plan.plan_id] = (row_idx, plan)
+        return row_idx
+
+    def record_execution(
+        self,
+        *,
+        plan_id: str,
+        step_result: SimulationStepResult,
+    ) -> None:
+        """Record post-execution command join strictly separated from decision-time plans."""
+        require_type(step_result, SimulationStepResult, "step_result")
+        if plan_id not in self._plan_by_id:
+            raise ContractError(f"cannot join unknown plan_id {plan_id!r}")
+        if plan_id in self._joined_plan_ids:
+            raise ContractError(f"duplicate execution join for plan_id {plan_id!r}")
+
+        row_idx, plan = self._plan_by_id[plan_id]
+        start_ts = step_result.requested.stamp.timestamp
+        end_ts = step_result.ground_truth.stamp.timestamp
+        if start_ts.time_ns != plan.action_apply_timestamp_ns:
+            raise ContractError(
+                f"step start_time_ns {start_ts.time_ns} does not match "
+                f"plan.action_apply_timestamp_ns {plan.action_apply_timestamp_ns}"
+            )
+
+        r_req = step_result.requested.robot.velocity
+        r_lim = step_result.limited.robot.velocity
+        r_exe = step_result.executed.robot.velocity
+        f_cmd = plan.cmd_filtered
+
+        disc_filt_req = hypot(
+            f_cmd.linear_x - r_req.linear_x,
+            hypot(f_cmd.linear_y - r_req.linear_y, f_cmd.angular_z - r_req.angular_z),
+        )
+        disc_filt_lim = hypot(
+            f_cmd.linear_x - r_lim.linear_x,
+            hypot(f_cmd.linear_y - r_lim.linear_y, f_cmd.angular_z - r_lim.angular_z),
+        )
+        disc_lim_exe = hypot(
+            r_lim.linear_x - r_exe.linear_x,
+            hypot(r_lim.linear_y - r_exe.linear_y, r_lim.angular_z - r_exe.angular_z),
+        )
+        self._exec_records.append(
+            {
+                "schema_version": TRACE_SCHEMA_VERSION,
+                "channel": "execution_join_qa_only",
+                "inference_input": False,
+                "episode_id": self._episode_id,
+                "row_index": row_idx,
+                "plan_id": plan_id,
+                "tick": start_ts.tick,
+                "action_apply_timestamp_ns": start_ts.time_ns,
+                "step_end_time_ns": end_ts.time_ns,
+                "mppi_cmd_requested": [
+                    plan.cmd_requested.linear_x,
+                    plan.cmd_requested.linear_y,
+                    plan.cmd_requested.angular_z,
+                ],
+                "mppi_cmd_filtered": [
+                    f_cmd.linear_x,
+                    f_cmd.linear_y,
+                    f_cmd.angular_z,
+                ],
+                "runtime_requested": [
+                    r_req.linear_x,
+                    r_req.linear_y,
+                    r_req.angular_z,
+                ],
+                "runtime_limited": [
+                    r_lim.linear_x,
+                    r_lim.linear_y,
+                    r_lim.angular_z,
+                ],
+                "runtime_executed": [
+                    r_exe.linear_x,
+                    r_exe.linear_y,
+                    r_exe.angular_z,
+                ],
+                "safety_override": plan.safety_override,
+                "safety_override_reason": plan.safety_override_reason,
+                "planning_status": plan.planning_status,
+                "discrepancy_filtered_vs_requested_l2": float(disc_filt_req),
+                "discrepancy_filtered_vs_limited_l2": float(disc_filt_lim),
+                "discrepancy_limited_vs_executed_l2": float(disc_lim_exe),
+                "terminated": step_result.terminated,
+                "truncated": step_result.truncated,
+                "end_reason": step_result.end_reason,
+            }
+        )
+        self._joined_plan_ids.add(plan_id)
+
+    def publish(self, destination_dir: Path) -> Path:
+        """Atomically stage, fsync, checksum, and publish the complete P2.3 trace bundle."""
+        dest = destination_dir.resolve()
+        if dest.exists():
+            raise FileExistsError(
+                f"refusing to overwrite existing published MPPI trace directory: {dest}"
+            )
+        if not self._plan_records:
+            raise ContractError("cannot publish empty MPPI trace without recorded plans")
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(mkdtemp(prefix=".mppi_trace_stage_", dir=dest.parent))
+        try:
+            plans_path = stage / "mppi_plans.jsonl"
+            exec_path = stage / "mppi_execution_join.jsonl"
+            tensors_path = stage / "mppi_tensors.npz"
+            manifest_path = stage / "manifest.json"
+
+            with plans_path.open("w", encoding="utf-8") as fh:
+                for rec in self._plan_records:
+                    fh.write(json.dumps(rec, sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+
+            with exec_path.open("w", encoding="utf-8") as fh:
+                for rec in self._exec_records:
+                    fh.write(json.dumps(rec, sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+
+            arrays: dict[str, np.ndarray] = {
+                "optimized_controls": np.stack(self._opt_controls, axis=0),
+                "selected_control_sequence": np.stack(self._sel_controls, axis=0),
+                "predicted_states": np.stack(self._pred_states, axis=0),
+                "candidate_indices": np.stack(self._cand_indices, axis=0),
+                "action_feasibility_mask": np.stack(self._cand_feas_mask, axis=0),
+                "local_reference_path": np.stack(self._local_ref_paths, axis=0),
+                "local_goal": np.stack(self._local_goals, axis=0),
+            }
+            if self._sampled_controls:
+                arrays["sampled_controls"] = np.stack(self._sampled_controls, axis=0)
+            if self._sampled_trajs:
+                arrays["sampled_trajectories"] = np.stack(self._sampled_trajs, axis=0)
+            if self._cand_costs:
+                arrays["candidate_costs"] = np.stack(self._cand_costs, axis=0)
+            if self._cost_comps:
+                arrays["cost_components"] = np.stack(self._cost_comps, axis=0)
+            if self._cand_weights:
+                arrays["candidate_weights"] = np.stack(self._cand_weights, axis=0)
+            if self._local_costmaps:
+                arrays["local_costmap"] = np.stack(self._local_costmaps, axis=0)
+                arrays["local_costmap_lethal_mask"] = np.stack(
+                    self._local_costmap_lethals, axis=0
+                )
+            if self._iter_opt_controls:
+                arrays["iteration_optimized_controls"] = np.stack(
+                    self._iter_opt_controls, axis=0
+                )
+                arrays["iteration_candidate_costs"] = np.stack(
+                    self._iter_cand_costs, axis=0
+                )
+
+            if self._profile.compress_npz:
+                np.savez_compressed(tensors_path, **arrays)
+            else:
+                np.savez(tensors_path, **arrays)
+            _fsync_file(tensors_path)
+
+            uncompressed_tensor_bytes = int(
+                sum(arr.nbytes for arr in arrays.values())
+            )
+            file_stats = {}
+            for fpath in (plans_path, exec_path, tensors_path):
+                file_stats[fpath.name] = {
+                    "sha256": _sha256_file(fpath),
+                    "bytes": int(fpath.stat().st_size),
+                }
+
+            manifest: dict[str, Any] = {
+                "schema_version": TRACE_SCHEMA_VERSION,
+                "format_id": TRACE_FORMAT_ID,
+                "episode_id": self._episode_id,
+                "mppi_profile_id": self._cfg.profile_id,
+                "mppi_config_sha256": self._cfg.config_sha256,
+                "trace_config_sha256": self._trace_config_sha256,
+                "mppi_seed": self._mppi_seed,
+                "horizon_interface": self._cfg.horizon_interface_dict(),
+                "storage_profile": self._profile.to_dict(),
+                "p23_all_21_fields": list(P23_ALL_21_FIELDS),
+                "unavailable_fields": list(self._profile.unavailable_p23_fields()),
+                "num_plans": len(self._plan_records),
+                "num_executions_joined": len(self._exec_records),
+                "tensor_shapes": {k: list(v.shape) for k, v in arrays.items()},
+                "tensor_dtypes": {k: str(v.dtype) for k, v in arrays.items()},
+                "uncompressed_tensor_bytes": uncompressed_tensor_bytes,
+                "payload_disk_bytes": int(
+                    sum(info["bytes"] for info in file_stats.values())
+                ),
+                "total_disk_bytes": int(
+                    sum(info["bytes"] for info in file_stats.values())
+                ),
+                "candidate_human_labels_generated": False,
+                "files": file_stats,
+            }
+            with manifest_path.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+
+            # Atomic publish by renaming completed staging directory into destination.
+            os.replace(stage, dest)
+        except Exception:
+            if stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
+            raise
+        return dest
+
+
+class MPPITraceReader:
+    """Verified reader for published P2.3 MPPI trace bundles."""
+
+    def __init__(self, trace_dir: Path) -> None:
+        self._dir = trace_dir.resolve()
+        manifest_path = self._dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"missing MPPI trace manifest at {manifest_path}")
+        self._manifest: dict[str, Any] = json.loads(
+            manifest_path.read_text(encoding="utf-8")
+        )
+        if self._manifest.get("format_id") != TRACE_FORMAT_ID:
+            raise ContractError(
+                f"unexpected MPPI trace format_id {self._manifest.get('format_id')!r}"
+            )
+        self._plans: tuple[dict[str, Any], ...] | None = None
+        self._executions: tuple[dict[str, Any], ...] | None = None
+        self._tensors: dict[str, np.ndarray] | None = None
+
+    def _ensure_loaded(self) -> None:
+        if self._plans is None:
+            self._plans = tuple(
+                json.loads(line)
+                for line in (self._dir / "mppi_plans.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            )
+        if self._executions is None:
+            self._executions = tuple(
+                json.loads(line)
+                for line in (self._dir / "mppi_execution_join.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            )
+        if self._tensors is None:
+            with np.load(self._dir / "mppi_tensors.npz") as npz:
+                self._tensors = {k: npz[k].copy() for k in npz.files}
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        return self._manifest
+
+    @property
+    def plans(self) -> tuple[dict[str, Any], ...]:
+        self._ensure_loaded()
+        assert self._plans is not None
+        return self._plans
+
+    @property
+    def executions(self) -> tuple[dict[str, Any], ...]:
+        self._ensure_loaded()
+        assert self._executions is not None
+        return self._executions
+
+    @property
+    def tensors(self) -> dict[str, np.ndarray]:
+        self._ensure_loaded()
+        assert self._tensors is not None
+        return self._tensors
+
+    def get_plan_bundle(self, row_index: int) -> dict[str, Any]:
+        """Return a dict keyed by all 21 canonical P2.3 field names for ``row_index``."""
+        self._ensure_loaded()
+        assert self._plans is not None and self._tensors is not None
+        rec = self._plans[row_index]
+        t = self._tensors
+        return {
+            "mppi.plan_id": rec["plan_id"],
+            "mppi.planning_timestamp_ns": rec["planning_timestamp_ns"],
+            "mppi.action_apply_timestamp_ns": rec["action_apply_timestamp_ns"],
+            "mppi.control_dt": rec["control_dt"],
+            "mppi.model_dt": rec["model_dt"],
+            "mppi.optimized_controls": t["optimized_controls"][row_index],
+            "mppi.predicted_states": t["predicted_states"][row_index],
+            "mppi.sampled_controls": (
+                t["sampled_controls"][row_index] if "sampled_controls" in t else None
+            ),
+            "mppi.sampled_trajectories": (
+                t["sampled_trajectories"][row_index]
+                if "sampled_trajectories" in t
+                else None
+            ),
+            "mppi.candidate_costs": (
+                t["candidate_costs"][row_index] if "candidate_costs" in t else None
+            ),
+            "mppi.cost_components": (
+                t["cost_components"][row_index] if "cost_components" in t else None
+            ),
+            "mppi.candidate_weights": (
+                t["candidate_weights"][row_index] if "candidate_weights" in t else None
+            ),
+            "mppi.optimized_cost": rec["optimized_cost"],
+            "mppi.safety_override": rec["safety_override"],
+            "mppi.safety_override_reason": rec["safety_override_reason"],
+            "mppi.local_reference_path": t["local_reference_path"][row_index],
+            "mppi.local_costmap": (
+                {
+                    "grid": t["local_costmap"][row_index],
+                    "lethal_mask": t["local_costmap_lethal_mask"][row_index],
+                    "metadata": rec["local_costmap_metadata"],
+                }
+                if "local_costmap" in t
+                else None
+            ),
+            "mppi.local_goal": t["local_goal"][row_index],
+            "mppi.planning_time_ms": rec["planning_time_ms"],
+            "mppi.action_valid_mask": rec["action_valid_mask"],
+            "mppi.planning_status": rec["planning_status"],
+        }
+
+    def verify_integrity(self) -> dict[str, Any]:
+        """Verify SHA-256 checksums, 21 P2.3 contracts, shapes, causality, and joins."""
+        files_meta = self._manifest["files"]
+        for fname, info in files_meta.items():
+            fpath = self._dir / fname
+            if not fpath.is_file():
+                raise ContractError(f"missing trace artifact file {fname!r}")
+            actual_sha = _sha256_file(fpath)
+            if actual_sha != info["sha256"]:
+                raise ContractError(
+                    f"SHA-256 mismatch for {fname!r}: expected {info['sha256']}, got {actual_sha}"
+                )
+
+        # Parse files only AFTER file-level SHA-256 integrity succeeds.
+        self._ensure_loaded()
+        assert (
+            self._plans is not None
+            and self._executions is not None
+            and self._tensors is not None
+        )
+
+        n_plans = len(self._plans)
+        if n_plans != int(self._manifest["num_plans"]):
+            raise ContractError("plan count does not match manifest")
+        if len(self._executions) != int(self._manifest["num_executions_joined"]):
+            raise ContractError("execution join count does not match manifest")
+
+        # Verify tensor shapes and row_index alignment.
+        for key, expected_shape in self._manifest["tensor_shapes"].items():
+            if key not in self._tensors:
+                raise ContractError(f"missing tensor {key!r} declared in manifest")
+            if list(self._tensors[key].shape) != expected_shape:
+                raise ContractError(
+                    f"shape mismatch for {key!r}: {list(self._tensors[key].shape)} != {expected_shape}"
+                )
+            if self._tensors[key].shape[0] != n_plans:
+                raise ContractError(f"tensor {key!r} axis-0 does not match num_plans")
+
+        seen_ids: set[str] = set()
+        plan_map: dict[str, dict[str, Any]] = {}
+        max_weight_recomp_err = 0.0
+        max_cost_sum_err = 0.0
+        optimizer_executed_count = 0
+
+        for idx, rec in enumerate(self._plans):
+            if rec["row_index"] != idx:
+                raise ContractError(f"misaligned row_index at {idx}: {rec['row_index']}")
+            pid = rec["plan_id"]
+            if pid in seen_ids:
+                raise ContractError(f"duplicate plan_id {pid!r}")
+            seen_ids.add(pid)
+            plan_map[pid] = rec
+
+            # Causality & anti-GT checks on decision-time plan record.
+            assert_policy_view_clean(rec, query_time_ns=rec["planning_timestamp_ns"])
+            if rec["candidate_human_labels_generated"] is not False:
+                raise ContractError("unexecuted candidates must never become human labels")
+            max_avail = rec["input_max_sensor_available_time_ns"]
+            if max_avail is not None and max_avail > rec["planning_timestamp_ns"]:
+                raise ContractError(f"future sensor leakage in plan {pid!r}")
+            if rec["planning_timestamp_ns"] > rec["action_apply_timestamp_ns"]:
+                raise ContractError(f"planning timestamp after apply timestamp in {pid!r}")
+
+            if rec["optimizer_executed"]:
+                optimizer_executed_count += 1
+                if (
+                    "candidate_costs" in self._tensors
+                    and "cost_components" in self._tensors
+                ):
+                    c_tot = self._tensors["candidate_costs"][idx].astype(np.float64)
+                    c_comp = self._tensors["cost_components"][idx].astype(np.float64)
+                    if not (np.all(np.isfinite(c_tot)) and np.all(np.isfinite(c_comp))):
+                        raise ContractError(f"non-finite costs in plan {pid!r}")
+                    abs_diff = np.abs(np.sum(c_comp, axis=1) - c_tot)
+                    sum_err = float(np.max(abs_diff))
+                    tol = np.maximum(1e-3, 1e-5 * np.abs(c_tot))
+                    max_cost_sum_err = max(max_cost_sum_err, sum_err)
+                    if bool(np.any(abs_diff > tol)):
+                        raise ContractError(
+                            f"cost_components sum mismatch ({sum_err:.4e}) in plan {pid!r}"
+                        )
+                if (
+                    "candidate_weights" in self._tensors
+                    and "candidate_costs" in self._tensors
+                    and self._manifest["storage_profile"]["candidate_retention_mode"]
+                    == "all"
+                ):
+                    w = self._tensors["candidate_weights"][idx].astype(np.float64)
+                    c_tot = self._tensors["candidate_costs"][idx].astype(np.float64)
+                    if not np.all(np.isfinite(w)) or abs(float(np.sum(w)) - 1.0) > 1e-4:
+                        raise ContractError(f"invalid candidate_weights in plan {pid!r}")
+                    lam = float(rec["temperature"])
+                    scaled = np.clip(-(c_tot - float(np.min(c_tot))) / lam, -60.0, 0.0)
+                    exp_w = np.exp(scaled)
+                    w_ref = exp_w / float(np.sum(exp_w))
+                    w_err = float(np.max(np.abs(w - w_ref)))
+                    max_weight_recomp_err = max(max_weight_recomp_err, w_err)
+                    if w_err > 1e-4:
+                        raise ContractError(
+                            f"softmax weight mismatch ({w_err:.4e}) in plan {pid!r}"
+                        )
+            else:
+                if (
+                    rec["weights_available"]
+                    or rec["costs_available"]
+                    or rec["candidates_available"]
+                ):
+                    raise ContractError(
+                        f"pre-optimizer fallback plan {pid!r} must not advertise available weights/costs"
+                    )
+                if "candidate_weights" in self._tensors:
+                    w = self._tensors["candidate_weights"][idx]
+                    if float(np.sum(np.abs(w))) > 1e-12:
+                        raise ContractError(
+                            f"fabricated candidate_weights found on fallback plan {pid!r}"
+                        )
+                if "candidate_costs" in self._tensors:
+                    c_tot = self._tensors["candidate_costs"][idx]
+                    if np.any(np.isfinite(c_tot)):
+                        raise ContractError(
+                            f"fabricated candidate_costs found on fallback plan {pid!r}"
+                        )
+
+        # Verify post-execution join consistency.
+        for ex in self._executions:
+            pid = ex["plan_id"]
+            if pid not in plan_map:
+                raise ContractError(f"execution join references unknown plan_id {pid!r}")
+            p = plan_map[pid]
+            if ex["action_apply_timestamp_ns"] != p["action_apply_timestamp_ns"]:
+                raise ContractError(f"apply timestamp mismatch on plan_id {pid!r}")
+            if ex["tick"] != p["tick"]:
+                raise ContractError(f"tick mismatch on plan_id {pid!r}")
+
+        directory_disk_bytes = int(
+            sum(p.stat().st_size for p in self._dir.iterdir() if p.is_file())
+        )
+        return {
+            "verified": True,
+            "episode_id": self._manifest["episode_id"],
+            "storage_profile": self._manifest["storage_profile"]["profile_name"],
+            "unavailable_fields": self._manifest["unavailable_fields"],
+            "num_plans": n_plans,
+            "num_executions_joined": len(self._executions),
+            "optimizer_executed_count": optimizer_executed_count,
+            "max_cost_sum_err": max_cost_sum_err,
+            "max_weight_recomp_err": max_weight_recomp_err,
+            "total_disk_bytes": self._manifest["total_disk_bytes"],
+            "directory_disk_bytes": directory_disk_bytes,
+            "uncompressed_tensor_bytes": self._manifest["uncompressed_tensor_bytes"],
+        }

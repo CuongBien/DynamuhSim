@@ -1,0 +1,65 @@
+schema_version: 1
+profile_id: p5_protocol_v1
+# Versioned TASK 09.10 P5 termination, interaction events & evaluation protocol.
+# Several parameters below resolve internal ambiguities in PBL6 P5 (D03, D14, D15)
+# as PROVISIONAL_LOCAL engineering defaults pending researcher sign-off at 09.13.
+provisional_pending_researcher_approval: true
+
+termination:
+  # D03 (RESOLVED_BY_SPEC): PBL6 P5 main condition dist(robot, goal) < 0.30 m.
+  goal_tolerance_m: 0.30
+  goal_comparison: strict_lt  # strict_lt (<) per PBL6 P5; legacy smoke uses <= 0.10 m
+  # Collision (WC or HC at any 2 ms substep) ALWAYS takes precedence over goal in same tick.
+  terminate_on_contact: true
+  contact_precedence_over_goal: true
+  # D14 (PROVISIONAL_CONFIG): T_max = ceil_to_tick(shortest_feasible_path_m / v_ref * factor)
+  timeout_factor: 2.0
+  timeout_reference_speed_mps: 0.35
+  allowed_timeout_factors: [1.5, 2.0]
+  # D15 (RESEARCHER_DECISION_REQUIRED): literal P5 speed threshold & window preserved intact.
+  terminate_on_deadlock: true
+  p5_deadlock_speed_mps: 0.05
+  p5_deadlock_duration_s: 5.0
+  progress_eps_m: 0.01
+
+wait_vs_deadlock:
+  # Distinguish valid yielding wait (e.g., doorway ND / small group MG) from true deadlock.
+  # Never modifies literal P5 (v < 0.05 m/s > 5.0 s); reports both fp_p5_literal & fp_effective_deadlock.
+  observed_stall_speed_mps: 0.05
+  legacy_stall_speed_mps: 0.02
+  # Provisional cap motivated by TASK 09.01 ND w=0.90 m witness (8.50 s doorway yield).
+  max_intentional_wait_s: 12.0
+  # Offline GT physical justification (NEVER fed to robot policy): nearby active moving human
+  # (4.0 m covers waiting outside a narrow doorway jamb while pedestrian approaches from other side).
+  wait_justification_radius_m: 4.0
+  wait_human_active_speed_mps: 0.10
+  # Mutual standoff: robot AND nearby blocking human both < 0.05 m/s for > 5.0 s.
+  mutual_standoff_distance_m: 1.5
+  mutual_standoff_human_speed_mps: 0.05
+
+contacts_and_events:
+  # AC appears in P5 formula C = (WC + AC + HC) = 0, but is undefined in DOCX and absent in runtime.
+  ac_definition_status: undefined_in_pbl6_spec_and_no_ac_collider_in_runtime
+  near_miss_edge_clearance_m: 0.15
+  near_miss_ttc_s: 1.5
+  passage_open_clearance_increase_m: 0.15
+
+quality_metrics:
+  # D15: Report BOTH compliance (d > thresh, ideal 1.0) and violation (d <= thresh, ideal 0.0)
+  # across both 0.45 m (P5 default) and 0.50 m (P5 narrow / legacy 08F) & center vs edge conventions.
+  psc_primary_threshold_m: 0.45
+  psc_narrow_threshold_m: 0.50
+  psc_primary_distance_convention: edge_clearance_m  # Also exports center_distance_m explicitly
+  dh_min_threshold_general_m: 0.45
+  dh_min_threshold_narrow_m: 0.50
+  spl_quality_grade_threshold: 0.75
+  plr_formula: path_length_over_shortest_feasible_path  # PL / L_ref on S=1, null on S=0
+  stl_status: undefined_in_pbl6_spec_separate_from_st
+
+data_validity:
+  # Valid task failures (real collision, deadlock, timeout) are KEPT for dataset supervision.
+  keep_valid_policy_failures: true
+  quarantine_on_infra_crash: true
+  quarantine_on_physics_anomaly: true
+  quarantine_on_sensor_invalid: true
+  quarantine_on_schema_or_provenance_error: true

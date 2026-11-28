@@ -104,6 +104,15 @@ class _Loaded:
     goal_tolerance_m: float
     human_limits: HumanMotionLimits
     human_obstacles: tuple[Obstacle, ...]
+    goal_strict_inequality: bool = False
+    terminate_on_deadlock: bool = False
+    p5_deadlock_speed_mps: float = 0.05
+    p5_deadlock_duration_ns: int = 5_000_000_000
+    max_intentional_wait_ns: int = 12_000_000_000
+    wait_justification_radius_m: float = 2.5
+    wait_human_active_speed_mps: float = 0.10
+    mutual_standoff_distance_m: float = 1.5
+    mutual_standoff_human_speed_mps: float = 0.05
 
 
 def _git_provenance(repo: Path) -> tuple[str, bool]:
@@ -154,6 +163,11 @@ class SimulationLifecycle:
         self._human_commands: tuple[
             tuple[HumanMotion, ...], tuple[HumanMotion, ...]
         ] = ((), ())
+        # Internal simulator-only deadlock/wait counters (NEVER exposed to Observation).
+        self._low_speed_streak_ns: int = 0
+        self._unjustified_stall_ns: int = 0
+        self._wait_streak_ns: int = 0
+        self._mutual_standoff_ns: int = 0
 
     def _require_loaded(self) -> _Loaded:
         if self._closed:
@@ -202,6 +216,52 @@ class SimulationLifecycle:
             OmegaConf.select(resolved, "experiments.goal_tolerance_m", default=0.1),
             "goal_tolerance_m",
         )
+        goal_strict = bool(
+            OmegaConf.select(
+                resolved, "experiments.goal_strict_inequality", default=False
+            )
+        )
+        terminate_deadlock = bool(
+            OmegaConf.select(
+                resolved, "experiments.terminate_on_deadlock", default=False
+            )
+        )
+        deadlock_speed = positive(
+            OmegaConf.select(
+                resolved, "experiments.p5_deadlock_speed_mps", default=0.05
+            ),
+            "p5_deadlock_speed_mps",
+        )
+        deadlock_dur_ns = round(
+            positive(
+                OmegaConf.select(
+                    resolved, "experiments.p5_deadlock_duration_s", default=5.0
+                ),
+                "p5_deadlock_duration_s",
+            )
+            * NS_PER_SECOND
+        )
+        max_wait_ns = round(
+            positive(
+                OmegaConf.select(
+                    resolved, "experiments.max_intentional_wait_s", default=12.0
+                ),
+                "max_intentional_wait_s",
+            )
+            * NS_PER_SECOND
+        )
+        wait_radius_m = positive(
+            OmegaConf.select(
+                resolved, "experiments.wait_justification_radius_m", default=2.5
+            ),
+            "wait_justification_radius_m",
+        )
+        wait_h_speed = positive(
+            OmegaConf.select(
+                resolved, "experiments.wait_human_active_speed_mps", default=0.10
+            ),
+            "wait_human_active_speed_mps",
+        )
         collision = self._adapter.load(built, drive)
         obstacles = collision.obstacles() if self._human_backend is not None else ()
         OmegaConf.set_readonly(resolved, True)
@@ -216,6 +276,13 @@ class SimulationLifecycle:
             goal_tolerance,
             human_limits,
             obstacles,
+            goal_strict_inequality=goal_strict,
+            terminate_on_deadlock=terminate_deadlock,
+            p5_deadlock_speed_mps=deadlock_speed,
+            p5_deadlock_duration_ns=deadlock_dur_ns,
+            max_intentional_wait_ns=max_wait_ns,
+            wait_justification_radius_m=wait_radius_m,
+            wait_human_active_speed_mps=wait_h_speed,
         )
         self._metadata = self._truth = self._observation = None
         self._clean_depth = ()
@@ -227,6 +294,10 @@ class SimulationLifecycle:
         self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
+        self._low_speed_streak_ns = 0
+        self._unjustified_stall_ns = 0
+        self._wait_streak_ns = 0
+        self._mutual_standoff_ns = 0
 
     def reset(
         self, seed: int | None = None, scenario: str | None = None
@@ -378,6 +449,10 @@ class SimulationLifecycle:
         self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
+        self._low_speed_streak_ns = 0
+        self._unjustified_stall_ns = 0
+        self._wait_streak_ns = 0
+        self._mutual_standoff_ns = 0
         try:
             seeds_list = []
             if depth_stream is not None:
@@ -726,7 +801,62 @@ class SimulationLifecycle:
     @staticmethod
     def _goal_reached(loaded: _Loaded, truth: GroundTruthState) -> bool:
         pose, goal = truth.robot.pose, loaded.world.scene.robot.goal
-        return hypot(pose.x - goal.x, pose.y - goal.y) <= loaded.goal_tolerance_m
+        distance = hypot(pose.x - goal.x, pose.y - goal.y)
+        if loaded.goal_strict_inequality:
+            return distance < loaded.goal_tolerance_m
+        return distance <= loaded.goal_tolerance_m
+
+    def _update_deadlock_monitor(
+        self, loaded: _Loaded, truth: GroundTruthState
+    ) -> bool:
+        """Simulator-internal P5 wait/deadlock monitor (never exposed to policy Observation)."""
+        dt_ns = loaded.timing.robot_control_dt_ns
+        r_vel = truth.robot.velocity
+        robot_speed = hypot(r_vel.linear_x, r_vel.linear_y)
+        if robot_speed >= loaded.p5_deadlock_speed_mps:
+            self._low_speed_streak_ns = 0
+            self._unjustified_stall_ns = 0
+            self._wait_streak_ns = 0
+            self._mutual_standoff_ns = 0
+            return False
+
+        self._low_speed_streak_ns += dt_ns
+        rx, ry = truth.robot.pose.x, truth.robot.pose.y
+        active_nearby_human = False
+        mutual_standoff_human = False
+        for human in truth.humans:
+            d_c = hypot(human.pose.x - rx, human.pose.y - ry)
+            h_spd = hypot(human.velocity.linear_x, human.velocity.linear_y)
+            if (
+                d_c <= loaded.wait_justification_radius_m
+                and h_spd >= loaded.wait_human_active_speed_mps
+            ):
+                active_nearby_human = True
+            if (
+                d_c <= loaded.mutual_standoff_distance_m
+                and h_spd < loaded.mutual_standoff_human_speed_mps
+            ):
+                mutual_standoff_human = True
+
+        if mutual_standoff_human and not active_nearby_human:
+            self._mutual_standoff_ns += dt_ns
+        else:
+            self._mutual_standoff_ns = 0
+
+        if (
+            active_nearby_human
+            and (self._wait_streak_ns + dt_ns) <= loaded.max_intentional_wait_ns
+        ):
+            self._wait_streak_ns += dt_ns
+            self._unjustified_stall_ns = 0
+            return False
+
+        self._unjustified_stall_ns += dt_ns
+        return bool(
+            (active_nearby_human and (self._wait_streak_ns + dt_ns) > loaded.max_intentional_wait_ns)
+            or self._mutual_standoff_ns > loaded.p5_deadlock_duration_ns
+            or self._unjustified_stall_ns > loaded.p5_deadlock_duration_ns
+        )
 
     def _fail(self, reason: str, tick: int, error: Exception) -> None:
         self._metadata = replace(
@@ -843,6 +973,11 @@ class SimulationLifecycle:
             observation, published_samples = self._make_observation(
                 loaded, advance.snapshot, start.stamp.timestamp.time_ns
             )
+            deadlock_triggered = (
+                self._update_deadlock_monitor(loaded, truth)
+                if loaded.terminate_on_deadlock
+                else False
+            )
             reason = None
             if loaded.config.experiments.terminate_on_contact and any(
                 event.kind in ("robot_wall", "robot_human")
@@ -851,6 +986,8 @@ class SimulationLifecycle:
                 reason = "robot_contact"
             elif self._goal_reached(loaded, truth):
                 reason = "goal_reached"
+            elif deadlock_triggered:
+                reason = "deadlock_freezing"
             elif tick == metadata.episode.config.max_ticks:
                 reason = "time_budget"
             result = SimulationStepResult(
@@ -861,7 +998,7 @@ class SimulationLifecycle:
                 truth,
                 sensor_samples=published_samples,
                 contacts=advance.contacts,
-                terminated=reason in ("robot_contact", "goal_reached"),
+                terminated=reason in ("robot_contact", "goal_reached", "deadlock_freezing"),
                 truncated=reason == "time_budget",
                 end_reason=reason,
                 clearance=clearance,

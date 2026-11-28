@@ -1,0 +1,50 @@
+schema_version: 1
+profile_id: mppi_trace_v1
+# Versioned P2.3 MPPI planning trace storage & retention specification (TASK 09.08).
+# Production storage profile selection is deferred until after pilot storage measurements.
+
+default_profile: pilot_full_p23
+
+profiles:
+  pilot_full_p23:
+    description: Full lossless P2.3 trace retaining all 21 fields for pilot audit and QA.
+    researcher_approved_for_production: false
+    tensor_dtype: float32
+    compress_npz: true
+    retain_sampled_controls: true
+    retain_sampled_trajectories: true
+    retain_candidate_costs: true
+    retain_cost_components: true
+    retain_candidate_weights: true
+    retain_local_costmap: true
+    retain_iteration_traces: true
+    candidate_retention_mode: all
+    candidate_retention_k: null
+    sampling_policy_version: full_all_candidates_v1
+
+  compact_training_candidate_provisional:
+    description: >-
+      Provisional reduced-retention training profile retaining top-K lowest-cost
+      candidates and explicitly declaring subsampled/unavailable P2.3 batch fields
+      in manifest.json. Requires explicit researcher approval before production use.
+    researcher_approved_for_production: false
+    tensor_dtype: float32
+    compress_npz: true
+    retain_sampled_controls: true
+    retain_sampled_trajectories: false
+    retain_candidate_costs: true
+    retain_cost_components: true
+    retain_candidate_weights: true
+    retain_local_costmap: true
+    retain_iteration_traces: false
+    candidate_retention_mode: top_k_by_cost
+    candidate_retention_k: 16
+    sampling_policy_version: top_k_lowest_cost_v1
+
+invariants:
+  require_plan_before_execution: true
+  forbid_fabricated_weights_on_fallback: true
+  forbid_candidate_human_labels: true
+  require_atomic_publish: true
+  require_sha256_manifest: true
+  refuse_overwrite_existing: true
