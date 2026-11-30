@@ -1,20 +1,31 @@
 """Resolved camera geometry and model parameters, without renderer dependencies."""
 
 from dataclasses import dataclass
+from math import cos, radians, sin
 
 import numpy as np
 from omegaconf import DictConfig, OmegaConf
 
 from narrow_nav.core.errors import ConfigurationError
+from narrow_nav.core.types import NS_PER_SECOND
 from narrow_nav.core.validation import finite, integer, positive, require_type
 
 DEPTH_SENSOR_ID = "depth"
 DEPTH_FRAME_ID = "depth_optical"
+RGB_FRAME_ID = "rgb_optical"
 DEPTH_MODEL_VERSION = "d435i_disparity_v1"
+DEPTH_OPTICAL_OFFSET_XY_M = (-0.027, 0.0)
+
+
+def depth_optical_rotation(upward_pitch_deg: float) -> tuple[tuple[float, ...], ...]:
+    """Rotate optical right, down, forward into robot forward, left, up."""
+    angle = radians(upward_pitch_deg)
+    c, s = cos(angle), sin(angle)
+    return ((0.0, s, c), (-1.0, 0.0, 0.0), (0.0, -c, s))
 
 
 @dataclass(frozen=True, slots=True)
-class DepthCalibration:
+class PinholeCalibration:
     source: str
     width: int
     height: int
@@ -22,20 +33,57 @@ class DepthCalibration:
     fy_px: float
     cx_px: float
     cy_px: float
-    baseline_m: float
 
     def __post_init__(self) -> None:
         if not require_type(self.source, str, "calibration.source").strip():
             raise ConfigurationError("calibration.source must identify the calibration")
         for name in ("width", "height"):
             integer(getattr(self, name), name, minimum=2)
-        for name in ("fx_px", "fy_px", "baseline_m"):
+        for name in ("fx_px", "fy_px"):
             positive(getattr(self, name), name)
         if not (
             0 <= finite(self.cx_px, "cx_px") < self.width
             and 0 <= finite(self.cy_px, "cy_px") < self.height
         ):
             raise ConfigurationError("principal point must lie inside the depth image")
+
+
+@dataclass(frozen=True, slots=True)
+class DepthCalibration(PinholeCalibration):
+    baseline_m: float
+
+    def __post_init__(self) -> None:
+        PinholeCalibration.__post_init__(self)
+        positive(self.baseline_m, "baseline_m")
+
+
+@dataclass(frozen=True, slots=True)
+class RgbCalibration(PinholeCalibration):
+    """Rectified D435i colour camera pose in the depth optical frame."""
+
+    translation_to_depth_m: tuple[float, float, float]
+    rotation_to_depth: tuple[tuple[float, float, float], ...]
+
+    def __post_init__(self) -> None:
+        PinholeCalibration.__post_init__(self)
+        if len(self.translation_to_depth_m) != 3:
+            raise ConfigurationError("RGB translation to Depth must contain 3 values")
+        for value in self.translation_to_depth_m:
+            finite(value, "RGB translation to Depth")
+        if len(self.rotation_to_depth) != 3 or any(
+            len(row) != 3 for row in self.rotation_to_depth
+        ):
+            raise ConfigurationError("RGB rotation to Depth must be 3x3")
+        rotation = np.array(
+            [
+                [finite(v, "RGB rotation to Depth") for v in row]
+                for row in self.rotation_to_depth
+            ]
+        )
+        if not np.allclose(rotation.T @ rotation, np.eye(3), atol=5e-6, rtol=0) or (
+            np.linalg.det(rotation) <= 0
+        ):
+            raise ConfigurationError("RGB rotation to Depth must be a proper rotation")
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,23 +221,60 @@ class DepthCameraConfig:
     id: str
     calibration: DepthCalibration
     noise: D435iNoiseConfig
-    period_ns: int
+    period_ns: int | None
     latency_ns: int = 0
     stale_after_ns: int | None = None
     output: DepthOutputConfig | None = None
+    capture_fps: int | None = None
+    upward_pitch_deg: float = 0.0
+    rgb: RgbCalibration | None = None
 
     def __post_init__(self) -> None:
-        if integer(self.schema_version, "sensors.schema_version") != 1 or self.id not in (
+        if integer(
+            self.schema_version, "sensors.schema_version"
+        ) != 1 or self.id not in (
             "d435i",
             "d435i_p22",
+            "d435i_vga",
         ):
             raise ConfigurationError("expected D435i sensor profile schema version 1")
-        integer(self.period_ns, "depth capture period", minimum=1)
+        if (self.period_ns is None) == (self.capture_fps is None):
+            raise ConfigurationError(
+                "set exactly one of depth period_ns and capture_fps"
+            )
+        if self.period_ns is not None:
+            integer(self.period_ns, "depth capture period", minimum=1)
+        else:
+            integer(self.capture_fps, "depth capture_fps", minimum=1)
+        if not -90.0 < finite(self.upward_pitch_deg, "depth upward_pitch_deg") < 90.0:
+            raise ConfigurationError(
+                "depth upward_pitch_deg must be between -90 and 90"
+            )
         integer(self.latency_ns, "depth latency_ns", minimum=0)
         if self.stale_after_ns is not None:
             integer(self.stale_after_ns, "depth stale_after_ns", minimum=1)
         if self.output is not None:
             self.output.transform_calibration(self.calibration)
+        if self.rgb is not None and (self.rgb.width, self.rgb.height) != (
+            self.calibration.width,
+            self.calibration.height,
+        ):
+            raise ConfigurationError("D435i RGB and native Depth must share resolution")
+
+    def captures_through(self, time_ns: int) -> int:
+        """Count frames due up to a physics boundary, including the reset frame."""
+        if time_ns < 0:
+            return 0
+        if self.capture_fps is not None:
+            return time_ns * self.capture_fps // NS_PER_SECOND + 1
+        return time_ns // self.period_ns + 1
+
+    def capture_time_ns(self, index: int, physics_dt_ns: int) -> int:
+        """Return the first physics boundary at or after the ideal exposure time."""
+        if self.capture_fps is None:
+            return index * self.period_ns
+        fps_step = self.capture_fps * physics_dt_ns
+        return (index * NS_PER_SECOND + fps_step - 1) // fps_step * physics_dt_ns
 
     @property
     def effective_calibration(self) -> DepthCalibration:
@@ -225,26 +310,52 @@ def depth_from_config(config: DictConfig) -> DepthCameraConfig | None:
         return None
     try:
         output_node = fields.pop("output", None)
-        period_ns = fields.pop(
-            "period_ns",
-            config.simulation.get("observation_dt_ns", config.simulation.control_dt_ns),
-        )
+        rgb_node = fields.pop("rgb", None)
+        if "period_ns" not in fields:
+            fields["period_ns"] = (
+                config.simulation.get(
+                    "observation_dt_ns", config.simulation.control_dt_ns
+                )
+                if fields.get("capture_fps") is None
+                else None
+            )
         camera = DepthCameraConfig(
             **{
                 **fields,
                 "calibration": DepthCalibration(**fields["calibration"]),
                 "noise": D435iNoiseConfig(**fields["noise"]),
-                "period_ns": period_ns,
+                "rgb": (
+                    RgbCalibration(
+                        **{
+                            **rgb_node,
+                            "translation_to_depth_m": tuple(
+                                rgb_node["translation_to_depth_m"]
+                            ),
+                            "rotation_to_depth": tuple(
+                                map(tuple, rgb_node["rotation_to_depth"])
+                            ),
+                        }
+                    )
+                    if rgb_node is not None
+                    else None
+                ),
                 "output": (
-                    DepthOutputConfig(**output_node) if output_node is not None else None
+                    DepthOutputConfig(**output_node)
+                    if output_node is not None
+                    else None
                 ),
             }
         )
     except (KeyError, TypeError) as exc:
         raise ConfigurationError(f"invalid D435i profile: {exc}") from exc
     physics_dt_ns = int(config.simulation.physics_dt_ns)
-    if camera.period_ns % physics_dt_ns != 0:
+    if camera.period_ns is not None and camera.period_ns % physics_dt_ns != 0:
         raise ConfigurationError("depth period_ns must be divisible by physics_dt_ns")
+    if (
+        camera.capture_fps is not None
+        and camera.capture_fps * physics_dt_ns > NS_PER_SECOND
+    ):
+        raise ConfigurationError("depth capture_fps must not exceed the physics rate")
     if config.robots.get("id") != "mecanum_robot":
         raise ConfigurationError("sensors=d435i requires robots=mecanum_robot")
     if DEPTH_SENSOR_ID not in config.simulation.get("observation_sensors", ()):

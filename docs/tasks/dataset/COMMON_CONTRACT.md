@@ -12,6 +12,10 @@ Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regr
 
 Đầu ra mỗi task: code/config/test tối thiểu cần thiết, cập nhật tài liệu hiện có khi cần, báo cáo `docs/reports/dataset/TASK_<ID với dấu chấm thay bằng dấu gạch dưới>_REPORT.md` (hoặc vị trí tương đương đang dùng) gồm scope, entry checks, thay đổi file/symbol, provenance, test results, artifact paths, limitations, quyết định cần xác nhận, exit status `PASS`, `READY_WITH_LIMITATIONS` hoặc `BLOCKED`. PASS chỉ khi mọi gate bắt buộc đạt; limitation không được che blocker. Kết thúc bằng tóm tắt tiếng Việt. Không tự chạy task kế tiếp.
 
+## Quyết định áp dụng cho đợt thu
+
+Đọc [DOCX trong checkout](../../research/PBL6_DATASET_SPECIFICATION.docx) cùng [sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md) trước khi dùng prompt TASK. Quyết định researcher đã duyệt được dùng cho phần triển khai tương ứng, gồm D10 cho M2, D14/D15a cho P5 và [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera) cho camera. Với D04-MOUNT, dùng pose đã resolve đồng nhất từ renderer đến metadata episode và phép chiếu downstream. [Ảnh hưởng theo TASK](README.md#kiểm-tra-profile-camera-theo-task)
+
 ## Researcher Decision Reporting Protocol
 
 Khi phát hiện một vấn đề cần researcher phê duyệt, Codex phải cung cấp đầy đủ:

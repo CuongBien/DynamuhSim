@@ -139,3 +139,47 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl \
   - `T05` ([t05_intentional_wait_vs_deadlock.json](../../../runs/task_09_10_local/evidence/t05_intentional_wait_vs_deadlock.json)): trên cửa hẹp `nd_doorway_w090` với người bắt đầu cách `4,5621 m`, robot nhường đường `16,2 s` (`> 12 s`) rồi về đích an toàn (`fp_effective_deadlock = 0`, `SUCCESS`); `mg_small_group_w210` chờ `5,8 s` (`fp = 0`); `temporary_blockage` `3,0 s` được giải tỏa về đích (`fp = 0`, `SUCCESS`).
   - `T06` ([t06_true_deadlock.json](../../../runs/task_09_10_local/evidence/t06_true_deadlock.json)): bắt đúng `stagnation_deadlock` (`tick 100`, `stagnation_s = 4,95 s`), `mutual_standoff_deadlock` (`tick 100`), `oscillation_deadlock` (`tick 161`, `oscillation_s = 5,0 s`), và xác nhận đứng yên `16,0 s` khi người đang di chuyển xuyên hành lang từ `5,5 m` có `fp_effective_deadlock = 0`.
 - **Trạng thái kết thúc sau cập nhật:** **`READY_WITH_LIMITATIONS`** (các phần `D14` đã hoàn tất & đóng; `D15a` đã triển khai cơ chế được duyệt và chờ hiệu chuẩn ngưỡng trên dữ liệu Pilot 09.13; còn `D15b`/`D15c` chờ phê duyệt riêng của researcher).
+
+---
+
+## Cập nhật theo quyết định Researcher (`D15b` — Chuẩn hóa `PSC` và `DH_min` cho robot Mecanum)
+
+### 1. Phương pháp xác định footprint đa giác vật lý của robot Mecanum
+Kiểm chứng trực tiếp trên mô hình MJCF đã compile [sim/mujoco/models/robots/mecanum_robot/robot.xml](../../../sim/mujoco/models/robots/mecanum_robot/robot.xml) bằng quét toàn bộ 55 collider dưới cây thân `robot` qua mọi pha quay trục bánh xe (`0°..30°`, chu kỳ 12 con lăn):
+- **`chassis_collision`:** hộp `0,240 × 0,200 m` → `x ∈ [-0,12000, +0,12000] m`, `y ∈ [-0,10000, +0,10000] m`.
+- **4 bánh Mecanum + 48 con lăn (`*_roller_contact`):** tâm bánh tại `(±0,080; ±0,100) m`, bán kính vòng tâm con lăn `0,034 m`, bán kính capsule `0,006 m`, nửa chiều dài nghiêng 45° là `0,0075 m`:
+  - Nhô ngang ra ngoài chassis **`+13,50 mm` mỗi bên**: `|y|_max = 0,100 + 0,0075 + 0,006 = 0,113500 m` (tổng bề rộng `0,22700 m`).
+  - Nhô dọc vượt chassis **`+0,817 mm` mỗi đầu** ở pha quay con lăn bất lợi nhất (`φ ≈ 12,44°`): `|x|_max = 0,080 + sqrt(0,034² + 0,0075²) + 0,006 = 0,1208174 m`.
+- **LiDAR (`lidar_collision`, `lidar_optical_band`) & trụ/vỏ camera D435i (`camera_mast_*`, `camera_housing`):** nằm hoàn toàn bên trong bao hình chiếu XY của chassis + bánh (`x ∈ [-0,0930, +0,0995] m`, `y ∈ [-0,0450, +0,0450] m`).
+- **Footprint đa giác chính thức (`robot_base`, gốc `base_footprint`, CCW, theo chuẩn [Nav2 Tuning Guide – Robot Footprint](https://docs.nav2.org/tuning/index.html)):**
+  - `[[+0.12082, +0.11350], [-0.12082, +0.11350], [-0.12082, -0.11350], [+0.12082, -0.11350]]` (`half_x = 0,12082 m`, `half_y = 0,11350 m`, bán kính góc `0,16577 m < 0,18 m`).
+  - Không dùng kích thước chassis thuần (`0,120 × 0,100 m`, cắt lẹm vào bánh) và không mặc định dùng hình tròn guard `r = 0,18 m`. Khóa phiên bản trong [p5_protocol_v1.yaml](../../../configs/evaluation/p5_protocol_v1.yaml) (`schema_version = 3` trong [p5_protocol.py](../../../src/narrow_nav/evaluation/p5_protocol.py)).
+
+### 2. Công thức thống nhất duy nhất cho `PSC` và `DH_min`
+- **`PSC` (Personal Space Compliance — hiệu chỉnh từ SocNavGym IEEE RO-MAN 2023 cho robot có footprint không tròn; không tuyên bố là công thức nguyên bản của tác giả):**
+  - Với mỗi bước hậu-reset $t \in \{1, \dots, T\}$ tại tần số đánh giá **`20 Hz`** (`dt = 50 ms`, mẫu số `denominator_ticks = T = len(rows) - 1`), đưa tâm từng người $p_{h,j}(t)$ về hệ `robot_base` qua phép quay nghịch đảo $R(-\theta_r(t))(p_{h,j}(t) - p_r(t))$ và tính khoảng cách Euclidean ngắn nhất $d_{\text{poly}}(p_{h,j}(t), P_{\text{robot}}(t))$ tới đa giác lồi $P_{\text{robot}}$ (`0,0 m` nếu nằm trong/trên biên):
+    $$d_{\text{psc}}(t) = \min_{j \in \{1,\dots,N_h\}} d_{\text{poly}}\big(p_{h,j}(t), P_{\text{robot}}(x_r(t), y_r(t), \theta_r(t))\big), \qquad \text{PSC} = \frac{1}{T}\sum_{t=1}^{T}\mathbb{I}\!\left[d_{\text{psc}}(t) \ge 0{,}45\text{ m}\right] \in [0, 1]$$
+  - Ngưỡng cố định `0,45 m` (càng cao càng tốt; **không** tự điều chỉnh theo bề rộng hành lang; **không** đặt `0,98` làm PASS/FAIL; **không** dùng làm điều kiện dừng, đánh dấu fail hay quarantine; **không** đưa làm ràng buộc cứng trong MPPI). Hỗ trợ `scenario_context` để phân tầng kết quả PSC theo độ rộng hành lang/cửa/mật độ người dùng cùng một protocol cho MPPI baseline và World Model + MPPI.
+- **`DH_min` (Minimum Distance to Human — SocNavGym + Francis et al. ACM THRI 2025, Table I):**
+  - Định nghĩa chính thức duy nhất: khoảng cách Euclidean **tâm–tâm** nhỏ nhất trên toàn episode ($T \times N_h$ cặp):
+    $$DH_{\min} = \min_{t \in \{1,\dots,T\}} \min_{j \in \{1,\dots,N_h\}} \|p_{h,j}(t) - p_r(t)\|_2$$
+  - Giữ tách biệt trường `min_human_edge_clearance_m` cho khoảng cách vật lý giữa collider robot và người (**không** áp chung ngưỡng `0,45 m` của PSC cho khoảng cách mép–mép) và lưu đầy đủ dữ liệu khoảng cách thô theo từng tick (`raw_distances`) phục vụ kiểm chứng.
+- **Xử lý episode không có người (`N_h = 0`):** `personal_space_compliance_psc = None`, `dh_min_m = None`, `min_human_edge_clearance_m = None`, trạng thái tường minh `"no_humans_in_scene"` (không bịa `0,0` hay `1,0`).
+
+### 3. Tài liệu tham chiếu khoa học
+1. SocNavGym (IEEE RO-MAN 2023): https://arxiv.org/abs/2304.14102
+2. Mã nguồn SocNavGym (`socnavenv_v2.py` L2870–L2951): https://github.com/gnns4hri/SocNavGym/blob/287a9550cf2d37f60c404681b8861d4dc37d6efc/socnavgym/envs/socnavenv_v2.py#L2870-L2951
+3. Francis et al., *Principles and Guidelines for Evaluating Social Robot Navigation Algorithms* (ACM THRI 2025), Section III Principle P8, Section VI-E Guideline M3, Table I, Section VII: https://arxiv.org/html/2306.16740#S6
+4. Nav2 Tuning Guide – Robot Footprint: https://docs.nav2.org/tuning/index.html
+
+### 4. Kết quả kiểm thử D15b
+- **Bộ kiểm thử D15b chuyên biệt ([test_d15b_psc_dh_min_09_10.py](../../../tests/simulation/test_d15b_psc_dh_min_09_10.py)):** **`4 passed, 0 failed`** (`1,33 s`):
+  - `D15b-01` ([d15b_01_mecanum_physical_footprint.json](../../../runs/task_09_10_local/evidence/d15b_01_mecanum_physical_footprint.json)): xác minh footprint đa giác bao kín 100% 55 collider Mecanum trên mọi pha quay bánh (`swept_max = [0,120816; 0,113500] m`, nhô ngang `+13,5 mm` và nhô dọc `+0,816 mm` vượt chassis, góc `0,16577 m < 0,18 m`).
+  - `D15b-02` ([d15b_02_polygon_geometry_and_boundaries.json](../../../runs/task_09_10_local/evidence/d15b_02_polygon_geometry_and_boundaries.json)): kiểm cạnh trước/sau/trái/phải, góc 45°, điểm trong, bất biến SE(2) trên 7 góc `yaw`, nhạy hướng xoay (`0,44918 m < 0,45 < 0,45650 m` giữa `0°` và `90°`), đa người và biên `<0,45 / ==0,45 / >0,45` (`PSC = 0,60`, `DH_min = 0,5645 m`, `min_edge_clearance_m = 0,1345 m`).
+  - `D15b-03` ([d15b_03_socnavgym_circular_equivalence.json](../../../runs/task_09_10_local/evidence/d15b_03_socnavgym_circular_equivalence.json)): đối chứng tương đương với SocNavGym tròn trên `360` điểm (`3` bán kính × `24` góc × `5` khoảng hở), sai số lớn nhất `1,31e-6 m`, trùng khớp 100% nhãn tuân thủ và tỷ lệ PSC toàn episode (`0,5 == 0,5`).
+  - `D15b-04` ([d15b_04_narrow_corridor_and_zero_human.json](../../../runs/task_09_10_local/evidence/d15b_04_narrow_corridor_and_zero_human.json)): MuJoCo native hành lang hẹp `0,90 m` — `PSC = 0,3333 < 0,98` (ngưỡng cố định `0,45 m`), `0` va chạm, vẫn đạt `TASK_SUCCESS` (`result = PASS`) và `VALID_KEEP_FOR_DATASET`; cảnh 0 người trả `None` + `no_humans_in_scene`.
+- **Hồi quy trên `.venv` hiện hành:**
+  - `test_p5_termination_evaluation_09_10.py` (`T01, T02, T03, T04, T06, T09, T10`): **`7 passed, 0 failed`** (`9,38 s`). *Ghi chú trung thực:* `T05, T07, T08, T11` cần `pyrvo2`/`shapely` (môi trường `/tmp/narrow_nav_0900/native` bị xóa sau restart máy chủ) nên chưa chạy lại trong lượt `.venv` này; đã rà soát tĩnh xác nhận không tham chiếu trường cũ bị gỡ.
+  - `tests/unit/`: **`44 passed, 8 skipped, 0 failed`** (`1,44 s`).
+  - `.venv/bin/ruff check .`: **PASS** (`0` lỗi); `git diff --check`: **PASS**; 08F `verify_release.py`: **PASS** (`900` slot, `9.474` checksum, `9` replay).
+- **Đồng bộ DOCX & trạng thái kết thúc:** Tệp nhị phân [PBL6_DATASET_SPECIFICATION.docx](../../research/PBL6_DATASET_SPECIFICATION.docx) được giữ nguyên theo quy tắc bảo vệ đặc tả đóng băng (researcher cập nhật mục P5 của DOCX master khớp định nghĩa D15b trên khi phát hành bản đặc tả mới). Trạng thái TASK 09.10 giữ **`READY_WITH_LIMITATIONS`** vì còn **`D15c`** (`STL`, `PLR`, `jerk`) chưa chốt và **`D15a`** chờ hiệu chuẩn ngưỡng trong Pilot Data Collection (09.13); riêng **`D15b`** đã hoàn tất & đóng (`APPROVED_AND_IMPLEMENTED`).

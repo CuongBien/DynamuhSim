@@ -1,5 +1,7 @@
 # Báo cáo Nghiệm thu TASK 09.09 — Closed-Loop Interaction & Counterfactual Action Branches
 
+> **Profile thu hiện hành (2026-11-29).** Intel RealSense D435i VGA thu Depth và RGB ở `640×480`, chung lịch mặc định `30 fps` và trễ công bố `40 ms`. Tâm quang học Depth cao `0,50 m` và trục nhìn hướng lên `5°`. Hai camera dùng nội chuẩn riêng và ngoại chuẩn theo D435i tham chiếu. Các kết quả bên dưới giữ cấu hình của lượt kiểm thử đã ghi. [Quyết định D04](../../research/RESEARCHER_DECISION_REGISTER.md#d04-vga--độ-phân-giải-và-nhịp-thu-depthrgb) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
+
 - **Trạng thái cổng Local:** `PASS`
 - **Trạng thái cổng Colab:** `NOT_EXECUTED_ON_COLAB` (không chặn cổng Local; áp dụng trước khi phân công thu trên Colab theo `09.00E` / `09.11C`)
 - **Nhiệm vụ:** [TASK_09_09.md](../../tasks/dataset/TASK_09_09.md) · [COMMON_CONTRACT.md](../../tasks/dataset/COMMON_CONTRACT.md)

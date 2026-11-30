@@ -3,7 +3,7 @@
 Strictly engine-independent (never imports MuJoCo). Uses GT traces strictly for
 post-execution offline evaluation and QA — NEVER as controller or WM inference inputs.
 
-Researcher-approved updates (D14 & D15a):
+Researcher-approved updates:
 1. D14 — ``AC`` replaced by ``SC`` (Static Obstacle Collision): ``C = WC + SC + HC``.
 2. D14 — Fixed nominal reference speed ``v_ref`` with Soft Timeout (``alpha = 2.0``)
    and Hard Timeout (``alpha = 3.0``), distinguishing ``SUCCESS``, ``DELAYED_SUCCESS``,
@@ -15,8 +15,17 @@ Researcher-approved updates (D14 & D15a):
    ``deadlock`` (with ``fp_effective_deadlock`` as primary metric; standing still alone
    is NEVER sufficient for deadlock; yielding allowed up to Hard Timeout; thresholds
    validated and calibrated during Pilot Data Collection).
-4. D15b & D15c metrics (PSC 8 variants, DH_min, STL, PLR, vector vs speed jerk) are
-   preserved intact pending researcher review.
+4. D15b — Unified ``PSC`` and ``DH_min`` for non-circular Mecanum robot:
+   - ``PSC``: Adapted from SocNavGym (IEEE RO-MAN 2023) for non-circular polygon footprint
+     (fraction of timesteps with Euclidean distance from every human center to the rotated
+     physical Mecanum polygon footprint ``>= 0.45 m``, in ``[0, 1]``, higher is better).
+     Fixed ``0.45 m`` threshold, NOT a PASS/FAIL gate, NOT a termination/quarantine rule,
+     and NOT an MPPI hard constraint (Francis et al., ACM THRI 2025, P8 & Guideline M3).
+   - ``DH_min``: Minimum center-to-center Euclidean distance between robot and all humans
+     across the episode (SocNavGym + Francis et al. ACM THRI 2025, Table I). Physical
+     collider clearance is kept separately in ``min_human_edge_clearance_m`` without
+     sharing the ``0.45 m`` PSC threshold.
+5. D15c metrics (STL, PLR, vector vs speed jerk) are preserved intact pending researcher review.
 """
 
 from __future__ import annotations
@@ -25,7 +34,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import pairwise
-from math import atan2, ceil, cos, dist, hypot, radians, sin
+from math import atan2, ceil, cos, dist, hypot, isfinite, pi, radians, sin
 from pathlib import Path
 from statistics import fmean
 from typing import Any, Literal
@@ -39,7 +48,21 @@ from narrow_nav.simulation.world_geometry import WorldCollision, is_static_obsta
 
 from .metrics import contacts_by_kind, distribution, ttc
 
-P5_SCHEMA_VERSION = 2
+P5_SCHEMA_VERSION = 3
+
+# Verified conservative physical XY envelope of sim/mujoco/models/robots/mecanum_robot/robot.xml
+# across all 48 mecanum wheel-roller rotation phases (robot_base frame, CCW, metres):
+#   chassis_collision: x in [-0.12000, +0.12000], y in [-0.10000, +0.10000]
+#   4x mecanum wheels + 48 rollers (swept): x in [-0.12082, +0.12082], y in [-0.11350, +0.11350]
+#   lidar & D435i camera mast/housing: fully enclosed inside wheel/chassis XY envelope.
+DEFAULT_MECANUM_FOOTPRINT_XY_M: tuple[tuple[float, float], ...] = (
+    (0.12082, 0.11350),
+    (-0.12082, 0.11350),
+    (-0.12082, -0.11350),
+    (0.12082, -0.11350),
+)
+_PSC_BOUNDARY_EPS_M = 1e-12
+_PASSAGE_TIGHT_EDGE_CLEARANCE_M = 0.45
 
 SceneFeasibilityStatus = Literal[
     "SPATIALLY_FEASIBLE",
@@ -142,14 +165,135 @@ class P5ProtocolConfig:
     near_miss_edge_clearance_m: float
     near_miss_ttc_s: float
     passage_open_clearance_increase_m: float
-    psc_primary_threshold_m: float
-    psc_narrow_threshold_m: float
-    psc_primary_distance_convention: Literal["edge_clearance_m", "center_distance_m"]
-    dh_min_threshold_general_m: float
-    dh_min_threshold_narrow_m: float
+    psc_threshold_m: float
+    psc_compliance_comparison: Literal["ge"]
+    psc_distance_definition: str
+    psc_is_pass_fail_gate: bool
+    psc_adaptation_note: str
+    dh_min_definition: str
+    robot_footprint_source: str
+    robot_footprint_frame: str
+    robot_footprint_polygon_xy_m: tuple[tuple[float, float], ...]
     spl_quality_grade_threshold: float
     plr_formula: str
     stl_status: str
+
+
+def validate_convex_footprint_polygon(
+    vertices_xy_m: Sequence[Sequence[float]],
+) -> tuple[tuple[float, float], ...]:
+    """Validate and normalize a 2D convex robot footprint polygon in CCW order enclosing (0, 0)."""
+    pts: list[tuple[float, float]] = []
+    for raw in vertices_xy_m:
+        if len(raw) != 2:
+            raise ConfigurationError("footprint vertices must be 2D [x, y] pairs")
+        x, y = float(raw[0]), float(raw[1])
+        if not (isfinite(x) and isfinite(y)):
+            raise ConfigurationError("footprint vertices must be finite numbers")
+        pts.append((x, y))
+    if len(pts) >= 2 and hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-12:
+        pts.pop()
+    if len(pts) < 3:
+        raise ConfigurationError("robot footprint polygon requires at least 3 distinct vertices")
+
+    n = len(pts)
+    signed_area2 = sum(
+        pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]
+        for i in range(n)
+    )
+    if abs(signed_area2) <= 1e-12:
+        raise ConfigurationError("robot footprint polygon must have non-zero area")
+    if signed_area2 < 0.0:
+        pts.reverse()
+
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        x2, y2 = pts[(i + 2) % n]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if cross < -1e-9:
+            raise ConfigurationError("robot footprint polygon must be convex")
+
+    # Verify robot local origin (0, 0) lies inside or on the boundary of the polygon.
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        origin_cross = (x1 - x0) * (0.0 - y0) - (y1 - y0) * (0.0 - x0)
+        if origin_cross < -1e-9:
+            raise ConfigurationError("robot footprint polygon must enclose local origin (0, 0)")
+
+    return tuple(pts)
+
+
+def point_to_convex_polygon_distance_m(
+    point_xy: tuple[float, float],
+    polygon_local_xy: Sequence[tuple[float, float]],
+    *,
+    robot_xy: tuple[float, float],
+    robot_yaw_rad: float,
+) -> float:
+    """Exact shortest Euclidean distance from a world point to a posed 2D convex polygon.
+
+    Returns ``0.0`` when the point lies inside or on the boundary of the polygon.
+    """
+    dx = float(point_xy[0]) - float(robot_xy[0])
+    dy = float(point_xy[1]) - float(robot_xy[1])
+    c = cos(float(robot_yaw_rad))
+    s = sin(float(robot_yaw_rad))
+    # Inverse rotation R(-yaw) into robot_base local frame.
+    qx = c * dx + s * dy
+    qy = -s * dx + c * dy
+
+    n = len(polygon_local_xy)
+    inside = True
+    best_sq = float("inf")
+    for i in range(n):
+        x0, y0 = polygon_local_xy[i]
+        x1, y1 = polygon_local_xy[(i + 1) % n]
+        ex = x1 - x0
+        ey = y1 - y0
+        if ex * (qy - y0) - ey * (qx - x0) < -1e-12:
+            inside = False
+        l2 = ex * ex + ey * ey
+        if l2 <= 1e-18:
+            dsq = (qx - x0) ** 2 + (qy - y0) ** 2
+        else:
+            t = ((qx - x0) * ex + (qy - y0) * ey) / l2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+            px = x0 + t * ex
+            py = y0 + t * ey
+            dsq = (qx - px) ** 2 + (qy - py) ** 2
+        best_sq = min(best_sq, dsq)
+
+    return 0.0 if inside else float(best_sq**0.5)
+
+
+def regular_polygon_circle_approximation(
+    radius_m: float, *, num_sides: int = 256
+) -> tuple[tuple[float, float], ...]:
+    """Build a CCW regular polygon approximating a circular footprint of ``radius_m``."""
+    r = positive(float(radius_m), "radius_m")
+    if num_sides < 8:
+        raise ConfigurationError("num_sides must be >= 8 for circle approximation")
+    return tuple(
+        (r * cos(2.0 * pi * k / num_sides), r * sin(2.0 * pi * k / num_sides))
+        for k in range(num_sides)
+    )
+
+
+def socnavgym_circular_psc_compliant(
+    human_xy: tuple[float, float],
+    robot_xy: tuple[float, float],
+    *,
+    robot_radius_m: float,
+    threshold_m: float = 0.45,
+) -> bool:
+    """Reference SocNavGym circular PSC compliance test: ``dist_center - r_robot >= threshold``."""
+    d_center = hypot(float(human_xy[0]) - float(robot_xy[0]), float(human_xy[1]) - float(robot_xy[1]))
+    return (d_center - float(robot_radius_m)) >= (float(threshold_m) - _PSC_BOUNDARY_EPS_M)
 
 
 def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
@@ -170,11 +314,16 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
     goal_cmp = str(term["goal_comparison"])
     if goal_cmp not in ("strict_lt", "le"):
         raise ConfigurationError(f"unsupported goal_comparison {goal_cmp!r}")
-    psc_conv = str(qm["psc_primary_distance_convention"])
-    if psc_conv not in ("edge_clearance_m", "center_distance_m"):
+    psc_cmp = str(qm["psc_compliance_comparison"])
+    if psc_cmp != "ge":
         raise ConfigurationError(
-            f"unsupported psc_primary_distance_convention {psc_conv!r}"
+            f"D15b requires psc_compliance_comparison='ge' (>= 0.45 m), got {psc_cmp!r}"
         )
+    if bool(qm["psc_is_pass_fail_gate"]):
+        raise ConfigurationError(
+            "D15b forbids using PSC as a PASS/FAIL gate (psc_is_pass_fail_gate must be false)"
+        )
+    footprint_poly = validate_convex_footprint_polygon(qm["robot_footprint_polygon_xy_m"])
     soft_f = positive(float(term["soft_timeout_factor"]), "soft_timeout_factor")
     hard_f = positive(float(term["hard_timeout_factor"]), "hard_timeout_factor")
     if hard_f < soft_f:
@@ -262,19 +411,15 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
             float(ce["passage_open_clearance_increase_m"]),
             "passage_open_clearance_increase_m",
         ),
-        psc_primary_threshold_m=positive(
-            float(qm["psc_primary_threshold_m"]), "psc_primary_threshold_m"
-        ),
-        psc_narrow_threshold_m=positive(
-            float(qm["psc_narrow_threshold_m"]), "psc_narrow_threshold_m"
-        ),
-        psc_primary_distance_convention=psc_conv,  # type: ignore[arg-type]
-        dh_min_threshold_general_m=positive(
-            float(qm["dh_min_threshold_general_m"]), "dh_min_threshold_general_m"
-        ),
-        dh_min_threshold_narrow_m=positive(
-            float(qm["dh_min_threshold_narrow_m"]), "dh_min_threshold_narrow_m"
-        ),
+        psc_threshold_m=positive(float(qm["psc_threshold_m"]), "psc_threshold_m"),
+        psc_compliance_comparison="ge",
+        psc_distance_definition=str(qm["psc_distance_definition"]),
+        psc_is_pass_fail_gate=bool(qm["psc_is_pass_fail_gate"]),
+        psc_adaptation_note=str(qm["psc_adaptation_note"]),
+        dh_min_definition=str(qm["dh_min_definition"]),
+        robot_footprint_source=str(qm["robot_footprint_source"]),
+        robot_footprint_frame=str(qm["robot_footprint_frame"]),
+        robot_footprint_polygon_xy_m=footprint_poly,
         spl_quality_grade_threshold=positive(
             float(qm["spl_quality_grade_threshold"]), "spl_quality_grade_threshold"
         ),
@@ -889,8 +1034,23 @@ def _social_and_interaction_events(
     dt_s: float,
     config: P5ProtocolConfig,
     robot_contact_ticks_ns: set[int],
+    robot_footprint_xy_m: Sequence[Sequence[float]] | None = None,
 ) -> dict[str, Any]:
-    """Compute PSC (both compliance & violation, both center & edge, 0.45/0.50 m), DH_min, TTC & near-miss."""
+    """Compute unified D15b PSC (polygon footprint >= 0.45 m), DH_min (center-to-center),
+    separate physical edge clearance, TTC, raw distance series & near-miss/passage events.
+    """
+    footprint_poly = (
+        validate_convex_footprint_polygon(robot_footprint_xy_m)
+        if robot_footprint_xy_m is not None
+        else config.robot_footprint_polygon_xy_m
+    )
+    footprint_source = (
+        "caller_override_polygon"
+        if robot_footprint_xy_m is not None
+        else config.robot_footprint_source
+    )
+    eval_hz = round(1.0 / dt_s, 6) if dt_s > 0.0 else None
+
     n_post = max(0, len(rows) - 1)
     has_humans = bool(rows) and bool(rows[0]["humans"])
     if not has_humans or n_post == 0:
@@ -898,26 +1058,55 @@ def _social_and_interaction_events(
         return {
             "has_humans": has_humans,
             "denominator_ticks": n_post,
+            "evaluation_frequency_hz": eval_hz,
             "evaluated_pairs": 0,
             "dh_min": {
+                "value_m": None,
                 "min_center_distance_m": None,
                 "min_edge_clearance_m": None,
+                "min_footprint_distance_m": None,
+                "definition_id": "center_to_center_euclidean_min_socnavgym_thri2025_v1",
+                "definition": config.dh_min_definition,
                 "unit": "m",
                 "status": status,
+                "denominator_pairs": 0,
+                "edge_clearance_note": (
+                    "Physical collider edge clearance is tracked separately from DH_min "
+                    "and does NOT share the 0.45 m PSC threshold."
+                ),
             },
             "psc": {
+                "value": None,
                 "status": status,
+                "compliant_ticks": 0,
+                "violating_ticks": 0,
                 "denominator_ticks": n_post,
-                "primary_threshold_m": config.psc_primary_threshold_m,
-                "primary_distance_convention": config.psc_primary_distance_convention,
-                "compliance_rate_edge_045": None,
-                "violation_rate_edge_045": None,
-                "compliance_rate_edge_050": None,
-                "violation_rate_edge_050": None,
-                "compliance_rate_center_045": None,
-                "violation_rate_center_045": None,
-                "compliance_rate_center_050": None,
-                "violation_rate_center_050": None,
+                "evaluation_frequency_hz": eval_hz,
+                "measured_duration_s": round(n_post * dt_s, 6),
+                "threshold_m": config.psc_threshold_m,
+                "compliance_comparison": config.psc_compliance_comparison,
+                "compliance_condition": (
+                    f"min_human_center_to_robot_footprint_distance_m >= {config.psc_threshold_m:.2f}"
+                ),
+                "higher_is_better": True,
+                "value_range": [0.0, 1.0],
+                "is_pass_fail_gate": config.psc_is_pass_fail_gate,
+                "definition_id": "socnavgym_adapted_noncircular_polygon_psc_v1",
+                "distance_definition": config.psc_distance_definition,
+                "adaptation_note": config.psc_adaptation_note,
+                "robot_footprint_source": footprint_source,
+                "robot_footprint_frame": config.robot_footprint_frame,
+                "robot_footprint_polygon_xy_m": [[x, y] for x, y in footprint_poly],
+            },
+            "raw_distances": {
+                "unit": "m",
+                "per_tick_time_ns": [],
+                "per_tick_min_footprint_distance_m": [],
+                "per_tick_min_center_distance_m": [],
+                "per_tick_min_edge_clearance_m": [],
+                "footprint_distance_summary_m": None,
+                "center_distance_summary_m": None,
+                "edge_clearance_summary_m": None,
             },
             "ttc": {
                 "min_ttc_s": None,
@@ -933,13 +1122,16 @@ def _social_and_interaction_events(
     r_robot = float(radii["robot"])
     all_center_d: list[float] = []
     all_edge_d: list[float] = []
+    all_footprint_d: list[float] = []
+    per_tick_time_ns: list[int] = []
+    per_tick_min_footprint_d: list[float] = []
+    per_tick_min_center_d: list[float] = []
+    per_tick_min_edge_d: list[float] = []
     finite_ttcs: list[float] = []
     evaluated_pairs = 0
 
-    viol_edge_045 = 0
-    viol_edge_050 = 0
-    viol_center_045 = 0
-    viol_center_050 = 0
+    compliant_ticks = 0
+    violating_ticks = 0
 
     near_miss_events: list[dict[str, Any]] = []
     passage_opening_events: list[dict[str, Any]] = []
@@ -948,39 +1140,50 @@ def _social_and_interaction_events(
 
     for row in rows[1:]:
         t_ns = int(row["time_ns"])
-        rx, ry = row["robot"]["xy"]
-        rvx, rvy = row["robot"]["velocity"]
+        rx, ry = float(row["robot"]["xy"][0]), float(row["robot"]["xy"][1])
+        ryaw = float(row["robot"].get("yaw", 0.0))
+        rvx, rvy = float(row["robot"]["velocity"][0]), float(row["robot"]["velocity"][1])
 
         tick_min_center = float("inf")
         tick_min_edge = float("inf")
+        tick_min_footprint = float("inf")
         tick_min_ttc: float | None = None
 
         for pid, human in row["humans"].items():
-            hx, hy = human["xy"]
-            hvx, hvy = human["velocity"]
-            rel = (float(hx) - float(rx), float(hy) - float(ry))
-            vel = (float(hvx) - float(rvx), float(hvy) - float(rvy))
+            hx, hy = float(human["xy"][0]), float(human["xy"][1])
+            hvx, hvy = float(human["velocity"][0]), float(human["velocity"][1])
+            rel = (hx - rx, hy - ry)
+            vel = (hvx - rvx, hvy - rvy)
             r_sum = r_robot + float(radii[pid])
             d_c = hypot(*rel)
             d_e = d_c - r_sum
+            d_fp = point_to_convex_polygon_distance_m(
+                (hx, hy),
+                footprint_poly,
+                robot_xy=(rx, ry),
+                robot_yaw_rad=ryaw,
+            )
             evaluated_pairs += 1
             all_center_d.append(d_c)
             all_edge_d.append(d_e)
+            all_footprint_d.append(d_fp)
             tick_min_center = min(tick_min_center, d_c)
             tick_min_edge = min(tick_min_edge, d_e)
+            tick_min_footprint = min(tick_min_footprint, d_fp)
             h_ttc = ttc(rel, vel, r_sum)
             if h_ttc is not None:
                 finite_ttcs.append(h_ttc)
                 tick_min_ttc = h_ttc if tick_min_ttc is None else min(tick_min_ttc, h_ttc)
 
-        if tick_min_edge <= config.psc_primary_threshold_m:
-            viol_edge_045 += 1
-        if tick_min_edge <= config.psc_narrow_threshold_m:
-            viol_edge_050 += 1
-        if tick_min_center <= config.psc_primary_threshold_m:
-            viol_center_045 += 1
-        if tick_min_center <= config.psc_narrow_threshold_m:
-            viol_center_050 += 1
+        per_tick_time_ns.append(t_ns)
+        per_tick_min_footprint_d.append(tick_min_footprint)
+        per_tick_min_center_d.append(tick_min_center)
+        per_tick_min_edge_d.append(tick_min_edge)
+
+        if tick_min_footprint >= config.psc_threshold_m - _PSC_BOUNDARY_EPS_M:
+            compliant_ticks += 1
+        else:
+            violating_ticks += 1
 
         is_contact_tick = t_ns in robot_contact_ticks_ns
         if not is_contact_tick and tick_min_edge > 0.0 and (
@@ -995,7 +1198,7 @@ def _social_and_interaction_events(
                 }
             )
 
-        if tick_min_edge < config.psc_primary_threshold_m:
+        if tick_min_edge < _PASSAGE_TIGHT_EDGE_CLEARANCE_M:
             had_tight_pass = True
         elif (
             had_tight_pass
@@ -1012,40 +1215,63 @@ def _social_and_interaction_events(
             had_tight_pass = False
         prev_min_edge = tick_min_edge
 
-    def _pair(viol: int) -> tuple[float, float]:
-        vr = viol / n_post
-        return (1.0 - vr, vr)
-
-    c_e45, v_e45 = _pair(viol_edge_045)
-    c_e50, v_e50 = _pair(viol_edge_050)
-    c_c45, v_c45 = _pair(viol_center_045)
-    c_c50, v_c50 = _pair(viol_center_050)
+    psc_value = compliant_ticks / n_post
+    min_center_m = float(min(all_center_d))
+    min_edge_m = float(min(all_edge_d))
+    min_footprint_m = float(min(all_footprint_d))
 
     return {
         "has_humans": True,
         "denominator_ticks": n_post,
+        "evaluation_frequency_hz": eval_hz,
         "evaluated_pairs": evaluated_pairs,
         "dh_min": {
-            "min_center_distance_m": float(min(all_center_d)),
-            "min_edge_clearance_m": float(min(all_edge_d)),
+            "value_m": min_center_m,
+            "min_center_distance_m": min_center_m,
+            "min_edge_clearance_m": min_edge_m,
+            "min_footprint_distance_m": min_footprint_m,
+            "definition_id": "center_to_center_euclidean_min_socnavgym_thri2025_v1",
+            "definition": config.dh_min_definition,
             "unit": "m",
             "status": "finite",
             "denominator_pairs": evaluated_pairs,
+            "edge_clearance_note": (
+                "Physical collider edge clearance is tracked separately from DH_min "
+                "and does NOT share the 0.45 m PSC threshold."
+            ),
         },
         "psc": {
+            "value": psc_value,
             "status": "finite",
+            "compliant_ticks": compliant_ticks,
+            "violating_ticks": violating_ticks,
             "denominator_ticks": n_post,
+            "evaluation_frequency_hz": eval_hz,
             "measured_duration_s": round(n_post * dt_s, 6),
-            "primary_threshold_m": config.psc_primary_threshold_m,
-            "primary_distance_convention": config.psc_primary_distance_convention,
-            "compliance_rate_edge_045": c_e45,
-            "violation_rate_edge_045": v_e45,
-            "compliance_rate_edge_050": c_e50,
-            "violation_rate_edge_050": v_e50,
-            "compliance_rate_center_045": c_c45,
-            "violation_rate_center_045": v_c45,
-            "compliance_rate_center_050": c_c50,
-            "violation_rate_center_050": v_c50,
+            "threshold_m": config.psc_threshold_m,
+            "compliance_comparison": config.psc_compliance_comparison,
+            "compliance_condition": (
+                f"min_human_center_to_robot_footprint_distance_m >= {config.psc_threshold_m:.2f}"
+            ),
+            "higher_is_better": True,
+            "value_range": [0.0, 1.0],
+            "is_pass_fail_gate": config.psc_is_pass_fail_gate,
+            "definition_id": "socnavgym_adapted_noncircular_polygon_psc_v1",
+            "distance_definition": config.psc_distance_definition,
+            "adaptation_note": config.psc_adaptation_note,
+            "robot_footprint_source": footprint_source,
+            "robot_footprint_frame": config.robot_footprint_frame,
+            "robot_footprint_polygon_xy_m": [[x, y] for x, y in footprint_poly],
+        },
+        "raw_distances": {
+            "unit": "m",
+            "per_tick_time_ns": per_tick_time_ns,
+            "per_tick_min_footprint_distance_m": per_tick_min_footprint_d,
+            "per_tick_min_center_distance_m": per_tick_min_center_d,
+            "per_tick_min_edge_clearance_m": per_tick_min_edge_d,
+            "footprint_distance_summary_m": distribution(per_tick_min_footprint_d),
+            "center_distance_summary_m": distribution(per_tick_min_center_d),
+            "edge_clearance_summary_m": distribution(per_tick_min_edge_d),
         },
         "ttc": {
             "min_ttc_s": float(min(finite_ttcs)) if finite_ttcs else None,
@@ -1097,8 +1323,10 @@ def evaluate_p5_episode(
     collision: WorldCollision | None = None,
     soft_timeout_ns: int | None = None,
     hard_timeout_ns: int | None = None,
+    robot_footprint_xy_m: Sequence[Sequence[float]] | None = None,
+    scenario_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Full TASK 09.10 P5 episode evaluation (updated for D14 SC/Soft-Hard & D15a 5-state)."""
+    """Full TASK 09.10 P5 episode evaluation (D14 SC/Soft-Hard, D15a 5-state, D15b PSC/DH_min)."""
     dt_ns = int(timing["robot_control_dt_ns"])
     phys_dt_ns = int(timing["physics_dt_ns"])
     dt_s = dt_ns / NS_PER_SECOND
@@ -1250,6 +1478,7 @@ def evaluate_p5_episode(
         dt_s=dt_s,
         config=protocol,
         robot_contact_ticks_ns=robot_contact_ticks_ns,
+        robot_footprint_xy_m=robot_footprint_xy_m,
     )
 
     # 5. Outcome classification (SUCCESS vs DELAYED_SUCCESS vs TIMEOUT vs COLLISION vs DEADLOCK).
@@ -1411,12 +1640,7 @@ def evaluate_p5_episode(
         ),
     }
 
-    psc_primary_key = (
-        "compliance_rate_edge_045"
-        if protocol.psc_primary_distance_convention == "edge_clearance_m"
-        else "compliance_rate_center_045"
-    )
-    psc_primary_val = social["psc"][psc_primary_key]
+    psc_value = social["psc"]["value"]
 
     return {
         "schema_version": P5_SCHEMA_VERSION,
@@ -1427,14 +1651,15 @@ def evaluate_p5_episode(
         ),
         "channel": "offline_p5_evaluation_qa_only",
         "inference_input": False,
-        # 4 strictly orthogonal axes
+        "scenario_context": dict(scenario_context) if scenario_context is not None else {},
+        # 4 strictly orthogonal axes (PSC is NEVER a termination, PASS/FAIL, or quarantine gate)
         "scene_feasibility_status": scene_feasibility_status,
         "mission_outcome": mission_outcome,
         "p5_outcome_label": p5_outcome_label,
         "data_validity_status": data_validity,
         "quarantine_reasons": quarantine_reasons,
         "valid_window_eligibility": valid_window_eligibility,
-        # P5 canonical evaluation_summary block (D14 AC->SC & Soft/Hard Timeout, D15a fp_effective_deadlock)
+        # P5 canonical evaluation_summary block (D14, D15a, D15b)
         "evaluation_summary": {
             "success": hard_s,
             "standard_success": standard_s,
@@ -1458,9 +1683,11 @@ def evaluate_p5_episode(
             "path_length_m": pl_m,
             "spl": spl_block["value"],
             "plr": plr_block["value"],
-            "personal_space_compliance_psc": psc_primary_val,
-            "min_human_edge_clearance_m": social["dh_min"]["min_edge_clearance_m"],
+            "personal_space_compliance_psc": psc_value,
+            "dh_min_m": social["dh_min"]["value_m"],
             "min_human_center_distance_m": social["dh_min"]["min_center_distance_m"],
+            "min_human_edge_clearance_m": social["dh_min"]["min_edge_clearance_m"],
+            "min_human_footprint_distance_m": social["dh_min"]["min_footprint_distance_m"],
             "min_ttc_s": social["ttc"]["min_ttc_s"],
             "ttc_status": social["ttc"]["status"],
             "average_acceleration_mps2": motion["acceleration_mps2"]["mean"],

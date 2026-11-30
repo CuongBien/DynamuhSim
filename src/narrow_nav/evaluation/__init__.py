@@ -2,6 +2,7 @@
 
 from .p5_protocol import (
     ALL_INTERACTION_STATES,
+    DEFAULT_MECANUM_FOOTPRINT_XY_M,
     P5_SCHEMA_VERSION,
     DataValidityStatus,
     InteractionState,
@@ -15,10 +16,15 @@ from .p5_protocol import (
     evaluate_p5_episode,
     goal_distance_satisfied,
     load_p5_protocol_config,
+    point_to_convex_polygon_distance_m,
+    regular_polygon_circle_approximation,
+    socnavgym_circular_psc_compliant,
+    validate_convex_footprint_polygon,
 )
 
 __all__ = [
     "ALL_INTERACTION_STATES",
+    "DEFAULT_MECANUM_FOOTPRINT_XY_M",
     "P5_SCHEMA_VERSION",
     "DataValidityStatus",
     "InteractionState",
@@ -32,4 +38,8 @@ __all__ = [
     "evaluate_p5_episode",
     "goal_distance_satisfied",
     "load_p5_protocol_config",
+    "point_to_convex_polygon_distance_m",
+    "regular_polygon_circle_approximation",
+    "socnavgym_circular_psc_compliant",
+    "validate_convex_footprint_polygon",
 ]

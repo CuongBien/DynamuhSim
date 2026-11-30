@@ -1,0 +1,45 @@
+schema_version: 1
+id: d435i_vga
+capture_fps: 30
+period_ns: null
+latency_ns: 40000000
+stale_after_ns: 200000000
+upward_pitch_deg: 5.0
+calibration:
+  # Rectified Depth/Z16 640x480 from the reference D435i SDK export, not the project rig.
+  source: https://github.com/realsenseai/realsense-ros/issues/2788
+  width: 640
+  height: 480
+  fx_px: 384.207489013672
+  fy_px: 384.207489013672
+  cx_px: 319.480407714844
+  cy_px: 236.351501464844
+  baseline_m: 0.0501048229634762
+output: null
+rgb:
+  source: https://github.com/realsenseai/realsense-ros/issues/2788
+  width: 640
+  height: 480
+  fx_px: 607.349243164062
+  fy_px: 607.887390136719
+  cx_px: 322.093048095703
+  cy_px: 250.261322021484
+  translation_to_depth_m: [-0.0150148058310151, 0.00135910091921687, -0.000245461822487414]
+  rotation_to_depth:
+    - [0.999956, -0.00940214, -0.000682729]
+    - [0.00940154, 0.999955, -0.000867906]
+    - [0.000690858, 0.000861448, 0.999999]
+noise:
+  enabled: true
+  min_depth_m: 0.30
+  max_depth_m: 6.0
+  disparity_step_px: 0.03125
+  depth_unit_m: 0.001
+  disparity_sigma_px: 0.08
+  edge_threshold_px: 1.0
+  edge_dropout_probability: 0.30
+  edge_mismatch_probability: 0.15
+  hole_tile_px: 8
+  hole_probability: 0.01
+  temporal_sigma_px: 0.02
+  temporal_correlation: 0.75

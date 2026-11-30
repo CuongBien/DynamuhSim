@@ -1,4 +1,4 @@
-"""Record one MuJoCo episode with a scheduled D435i depth stream."""
+"""Record one MuJoCo episode with scheduled D435i Depth and optional paired RGB."""
 
 from argparse import ArgumentParser
 from dataclasses import asdict
@@ -13,12 +13,12 @@ import numpy as np
 from omegaconf import DictConfig
 
 from narrow_nav.core.actions import RobotAction
-from narrow_nav.core.observations import Observation, SensorObservation, SensorPayload
+from narrow_nav.core.observations import Observation, SensorPayload
 from narrow_nav.core.protocols import SimulationStepResult
 from narrow_nav.core.types import Twist2D
 
 from .configuration import compose_config
-from .depth_config import DEPTH_SENSOR_ID
+from .depth_config import DEPTH_SENSOR_ID, RGB_FRAME_ID, depth_from_config
 from .depth_report import write_depth_report
 from .mujoco_engine import MuJoCoEngine
 
@@ -43,21 +43,28 @@ def _write_boundary(
     actions: TextIO,
     engine: MuJoCoEngine,
     observation: Observation,
-    samples: tuple[SensorObservation, ...],
     step: SimulationStepResult | None = None,
-) -> None:
+) -> int:
     stamp = observation.stamp
     header = {
         "schema_version": stamp.schema_version,
         "episode_id": stamp.episode_id,
     }
-    sample_indices = []
-    for sample in samples:
+    captured_indices = []
+    for sample in engine.get_captured_depth():
         if sample.payload is None:
             raise ValueError(
                 "record_depth requires a payload for every scheduled depth sample"
             )
         name = f"depth_{sample.sample_index:08d}.npz"
+        rgb_fields = {}
+        if sample.rgb is not None:
+            rgb_fields = {
+                "rgb": np.frombuffer(sample.rgb.pixels, dtype=np.uint8).reshape(
+                    sample.rgb.height, sample.rgb.width, 3
+                ),
+                "rgb_frame_id": RGB_FRAME_ID,
+            }
         _write_depth(
             run / "observations" / name,
             sample.payload,
@@ -68,8 +75,14 @@ def _write_boundary(
             sample_index=sample.sample_index,
             capture_time_ns=sample.capture_time_ns,
             available_time_ns=sample.available_time_ns,
+            **rgb_fields,
         )
-        sample_indices.append(sample.sample_index)
+        captured_indices.append(sample.sample_index)
+    published = (
+        (slot.sample for slot in observation.sensors if slot.sample is not None)
+        if step is None
+        else iter(step.sensor_samples)
+    )
     clean_indices = []
     for clean in engine.get_clean_depth():
         _write_depth(
@@ -103,7 +116,12 @@ def _write_boundary(
                     }
                     for slot in observation.sensors
                 ],
-                "new_depth_indices": sample_indices,
+                "new_depth_indices": [
+                    sample.sample_index
+                    for sample in published
+                    if sample.sensor_id == DEPTH_SENSOR_ID
+                ],
+                "captured_depth_indices": captured_indices,
             }
         )
         + "\n"
@@ -141,6 +159,7 @@ def _write_boundary(
             end_reason=step.end_reason,
         )
     ground_truth.write(dumps(privileged) + "\n")
+    return len(captured_indices)
 
 
 def record_depth_episode(
@@ -151,8 +170,8 @@ def record_depth_episode(
     report: bool = False,
 ) -> Path:
     """Stream one episode to staging and publish all channels together."""
-    if config.get("sensors") is None:
-        raise ValueError("record_depth requires sensors=d435i")
+    if depth_from_config(config) is None:
+        raise ValueError("record_depth requires a D435i depth profile")
     output_root.mkdir(parents=True, exist_ok=True)
     engine = MuJoCoEngine()
     try:
@@ -177,23 +196,14 @@ def record_depth_episode(
                         raise
                     runtime_failure = exc
                 if runtime_failure is None:
-                    sample = next(
-                        slot.sample
-                        for slot in observation.sensors
-                        if slot.sensor_id == DEPTH_SENSOR_ID
-                    )
-                    if sample is None:
-                        raise ValueError("reset did not publish a depth sample")
-                    _write_boundary(
+                    count += _write_boundary(
                         run,
                         observations,
                         ground_truth,
                         actions,
                         engine,
                         observation,
-                        (sample,),
                     )
-                    count += 1
                     while engine.get_metadata().status == "running":
                         robot = engine.get_ground_truth().robot
                         try:
@@ -205,17 +215,15 @@ def record_depth_episode(
                                 raise
                             runtime_failure = exc
                             break
-                        _write_boundary(
+                        count += _write_boundary(
                             run,
                             observations,
                             ground_truth,
                             actions,
                             engine,
                             result.observation,
-                            result.sensor_samples,
                             result,
                         )
-                        count += len(result.sensor_samples)
 
             metadata = engine.get_metadata()
             episode = metadata.episode
@@ -237,6 +245,13 @@ def record_depth_episode(
                 numpy_version=np.__version__,
                 mujoco_gl=environ.get("MUJOCO_GL", "platform_default"),
             )
+            if metadata.depth_stream.profile.rgb is not None:
+                manifest["rgb_stream"] = {
+                    "frame_id": RGB_FRAME_ID,
+                    "encoding": "rgb8",
+                    "storage_key": "rgb",
+                    "pairing": "same_sample_index_capture_and_availability_as_depth",
+                }
             (run / "resolved.yaml").write_bytes(metadata.resolved_config.encode())
             (run / "manifest.json").write_text(dumps(manifest, indent=2) + "\n")
             if report and count:
@@ -268,7 +283,7 @@ def main() -> None:
     args = parser.parse_args()
     config = compose_config(args.config_dir, args.overrides)
     if config.get("sensors") is None:
-        parser.error("set sensors=d435i robots=mecanum_robot")
+        parser.error("set sensors=d435i_vga robots=mecanum_robot")
     command = Twist2D(args.vx, args.vy, args.wz)
     print(record_depth_episode(config, args.output_root, command, report=args.report))
 

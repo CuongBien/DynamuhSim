@@ -31,11 +31,12 @@ from omegaconf import OmegaConf
 from narrow_nav.core.actions import RobotAction
 from narrow_nav.core.errors import ContractError
 from narrow_nav.core.observations import Observation
+from narrow_nav.core.states import CleanDepthFrame
 from narrow_nav.core.types import NS_PER_SECOND, Twist2D
 
 from ..backend import SimulationError
 from ..configuration import compose_config
-from ..depth_config import DEPTH_SENSOR_ID
+from ..depth_config import DEPTH_SENSOR_ID, depth_from_config
 from ..depth_report import colorize_depth_error
 from ..lifecycle import SimulationLifecycle
 from ..world_builder import MJCF_ROOT
@@ -187,6 +188,7 @@ class TeleopDepthViewer:
         self.diagnostic_panel = 0
         self._sensor_views: tuple[np.ndarray, ...] = ()
         self._sensor_labels = ("", "")
+        self._pending_clean_frames: dict[int, CleanDepthFrame] = {}
 
         model = self.model
         # Close-up chase views need a near plane in centimetres on large worlds.
@@ -325,6 +327,8 @@ class TeleopDepthViewer:
 
     # Simulation ------------------------------------------------------------
     def _reset(self) -> None:
+        self._pending_clean_frames.clear()
+        self._sensor_views = ()
         self._update_sensor_preview(self.engine.reset())
         self.status, self.contacts = "running", 0
         self.command = Twist2D(0.0, 0.0, 0.0)
@@ -368,17 +372,26 @@ class TeleopDepthViewer:
         return f"{centre.min():.2f} m" if centre.size else "out of range"
 
     def _update_sensor_preview(self, observation: Observation) -> None:
-        # Pair frames at their publication boundary. A later step can reuse
-        # the observation without publishing any new clean frames.
-        frames = self.engine.get_clean_depth()
-        if not frames:
-            return
-        sample = next(
-            slot.sample
-            for slot in observation.sensors
-            if slot.sensor_id == DEPTH_SENSOR_ID
+        # Keep clean captures until their measured counterpart is observable.
+        self._pending_clean_frames.update(
+            (frame.sample_index, frame) for frame in self.engine.get_clean_depth()
         )
-        clean = frames[-1].payload
+        sample = next(
+            (
+                slot.sample
+                for slot in observation.sensors
+                if slot.sensor_id == DEPTH_SENSOR_ID
+            ),
+            None,
+        )
+        if sample is None or sample.sample_index not in self._pending_clean_frames:
+            return
+        clean = self._pending_clean_frames[sample.sample_index].payload
+        self._pending_clean_frames = {
+            index: frame
+            for index, frame in self._pending_clean_frames.items()
+            if index > sample.sample_index
+        }
         measured = sample.payload
         depth = np.asarray(measured.values, dtype=np.float32).reshape(measured.shape)
         valid = np.asarray(measured.valid_mask, dtype=np.bool_).reshape(measured.shape)
@@ -573,16 +586,15 @@ def main() -> None:
         parser.error("--speed must be between 0.1 and 1")
     overrides = merge_overrides(DEFAULT_OVERRIDES, args.overrides)
     config = compose_config(args.config_dir, overrides)
-    depth_min = (
-        args.depth_min
-        if args.depth_min is not None
-        else OmegaConf.select(config, "sensors.noise.min_depth_m", default=0.2)
-    )
-    depth_max = (
-        args.depth_max
-        if args.depth_max is not None
-        else OmegaConf.select(config, "sensors.noise.max_depth_m", default=5.0)
-    )
+    depth_profile = depth_from_config(config)
+    depth_min, depth_max = 0.2, 5.0
+    if depth_profile is not None:
+        depth_min = depth_profile.noise.min_depth_m
+        depth_max = depth_profile.noise.max_depth_m
+    if args.depth_min is not None:
+        depth_min = args.depth_min
+    if args.depth_max is not None:
+        depth_max = args.depth_max
     if not 0 < depth_min < depth_max:
         parser.error("require 0 < --depth-min < --depth-max")
     adapter = _ViewerAdapter()

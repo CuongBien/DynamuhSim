@@ -40,6 +40,22 @@ class SensorPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class RgbImage:
+    """Packed top-down RGB8 image in the colour camera optical frame."""
+
+    width: int
+    height: int
+    pixels: bytes
+
+    def __post_init__(self) -> None:
+        integer(self.width, "RGB width", minimum=1)
+        integer(self.height, "RGB height", minimum=1)
+        require_type(self.pixels, bytes, "RGB pixels")
+        if len(self.pixels) != self.width * self.height * 3:
+            raise ContractError("RGB8 byte count must match width and height")
+
+
+@dataclass(frozen=True, slots=True)
 class SensorObservation:
     sensor_id: str
     source: str
@@ -50,6 +66,7 @@ class SensorObservation:
     status: SensorStatus = "valid"
     payload: SensorPayload | None = None
     reason: str | None = None
+    rgb: RgbImage | None = None
 
     def __post_init__(self) -> None:
         identifier(self.sensor_id, "sensor_id")
@@ -60,6 +77,10 @@ class SensorObservation:
         integer(
             self.available_time_ns, "available_time_ns", minimum=self.capture_time_ns
         )
+        if self.rgb is not None:
+            require_type(self.rgb, RgbImage, "paired RGB image")
+            if self.sensor_id != "depth" or self.status != "valid":
+                raise ContractError("paired RGB requires a valid depth sample")
         if self.status == "valid":
             require_type(self.payload, SensorPayload, "payload")
             if self.reason is not None:

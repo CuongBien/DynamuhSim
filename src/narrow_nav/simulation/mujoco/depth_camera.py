@@ -3,7 +3,7 @@
 import mujoco
 import numpy as np
 
-from narrow_nav.core.observations import SensorObservation, SensorPayload
+from narrow_nav.core.observations import RgbImage, SensorObservation, SensorPayload
 from narrow_nav.core.states import CleanDepthFrame
 
 from ..backend import SimulationError
@@ -92,6 +92,36 @@ class DepthCamera:
         depth[self._raw <= 0] = 0  # The reversed-Z clear value denotes no hit.
         return self._rgb.copy() if rgb else None, depth
 
+    def capture_rgb(
+        self,
+        model: mujoco.MjModel,
+        data: mujoco.MjData,
+        option: mujoco.MjvOption,
+        context: mujoco.MjrContext,
+        camera_id: int,
+    ) -> RgbImage:
+        """Render RGB8 from the D435i colour optic on the shared VGA buffer."""
+        fixed_id = self.camera.fixedcamid
+        buffer = context.currentBuffer
+        try:
+            self.camera.fixedcamid = camera_id
+            mujoco.mjv_updateScene(
+                model,
+                data,
+                option,
+                None,
+                self.camera,
+                mujoco.mjtCatBit.mjCAT_ALL,
+                self.scene,
+            )
+            mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_OFFSCREEN, context)
+            mujoco.mjr_render(self._rect, self.scene, context)
+            mujoco.mjr_readPixels(self._rgb, None, self._rect, context)
+            return RgbImage(self.width, self.height, self._rgb[::-1].tobytes())
+        finally:
+            self.camera.fixedcamid = fixed_id
+            mujoco.mjr_setBuffer(buffer, context)
+
 
 def _payload(depth_m: np.ndarray, valid: np.ndarray) -> SensorPayload:
     return SensorPayload(
@@ -115,6 +145,11 @@ class D435iCapture:
         model.vis.map.znear = min(model.vis.map.znear, near_m / model.stat.extent)
         self.camera = DepthCamera(model, camera_name)
         self.profile = profile
+        self._rgb_camera_id = (
+            model.camera(f"{camera_name.rsplit('/', 1)[0]}/rgb_camera").id
+            if profile.rgb is not None
+            else None
+        )
         self.noise = D435iNoiseModel(profile.calibration, profile.noise)
         self.option = mujoco.MjvOption()
         self.option.geomgroup[3] = (
@@ -146,6 +181,13 @@ class D435iCapture:
         _, rendered = self.camera.capture(
             model, data, self.option, self._context, rgb=False
         )
+        rgb = (
+            self.camera.capture_rgb(
+                model, data, self.option, self._context, self._rgb_camera_id
+            )
+            if self._rgb_camera_id is not None
+            else None
+        )
         # The renderer reads bottom-up. SDK and dataset coordinates are top-down.
         rendered = rendered[::-1]
         clean_valid = np.isfinite(rendered) & (rendered > 0)
@@ -158,7 +200,7 @@ class D435iCapture:
             clean, clean_valid = preprocess_depth_output(
                 clean, clean_valid, self.profile.calibration, self.profile.output
             )
-        index = time_ns // self.profile.period_ns
+        index = self.profile.captures_through(time_ns) - 1
         available_ns = time_ns + self.profile.latency_ns
         sample = SensorObservation(
             sensor_id=DEPTH_SENSOR_ID,
@@ -168,6 +210,7 @@ class D435iCapture:
             capture_time_ns=time_ns,
             available_time_ns=available_ns,
             payload=_payload(measured, valid),
+            rgb=rgb,
         )
         return sample, CleanDepthFrame(
             index, time_ns, DEPTH_FRAME_ID, _payload(clean, clean_valid)

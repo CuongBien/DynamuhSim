@@ -1,5 +1,7 @@
 # TASK 09.00 · Đối chiếu đặc tả episode với mã nguồn
 
+> **Profile thu hiện hành (2026-11-29).** Intel RealSense D435i VGA thu Depth và RGB ở `640×480`, chung lịch mặc định `30 fps` và trễ công bố `40 ms`. Tâm quang học Depth cao `0,50 m` và trục nhìn hướng lên `5°`. Hai camera dùng nội chuẩn riêng và ngoại chuẩn theo D435i tham chiếu. Các kết quả bên dưới giữ cấu hình của lượt kiểm thử đã ghi. [Quyết định D04](../../research/RESEARCHER_DECISION_REGISTER.md#d04-vga--độ-phân-giải-và-nhịp-thu-depthrgb) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
+
 ## Kết luận
 
 Audit delta và closeout TASK 09.00 theo COMMON_CONTRACT và chỉ đạo researcher. Baseline 08F và bản đồ P1–P5 đã có được đối chiếu với checkout hiện tại. Phần bổ sung gồm ranh giới planned ID/attempt ID, plan/release bất biến, parity Local–Colab, split và data scaling. TASK 09.01 có thể bắt đầu với Scenario Card, Hydra, hình học MuJoCo và profile preflight Local đã kiểm. Cổng Colab được theo dõi riêng. Hướng nghiên cứu là Action-Conditioned World Model + MPPI, kiểm định MPPI không WM trước khi dùng M1, M2 và M3. [TASK 09.00](../../tasks/dataset/TASK_09_00.md) · [COMMON_CONTRACT](../../tasks/dataset/COMMON_CONTRACT.md)

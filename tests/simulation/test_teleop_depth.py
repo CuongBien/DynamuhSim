@@ -63,6 +63,7 @@ def test_resize_rgb_buffer_packs_pixels_for_mujoco():
 def test_d435i_preview_uses_observation_and_retains_its_clean_pair():
     viewer = TeleopDepthViewer.__new__(TeleopDepthViewer)
     viewer.depth_min_m, viewer.depth_max_m = 0.1, 6.0
+    viewer._pending_clean_frames = {}
     measured = SensorPayload((2, 2), (1.0, 0.0, 2.0, 3.0), (True, False, True, True))
     clean = SensorPayload((2, 2), (1.5, 1.0, 2.0, 2.5), (True,) * 4)
     sample = SensorObservation(
@@ -71,13 +72,19 @@ def test_d435i_preview_uses_observation_and_retains_its_clean_pair():
         "depth_optical",
         2,
         40_000_000,
-        40_000_000,
+        80_000_000,
         payload=measured,
     )
     frames = [CleanDepthFrame(2, 40_000_000, "depth_optical", clean)]
     viewer.engine = SimpleNamespace(get_clean_depth=lambda: tuple(frames))
     observation = SimpleNamespace(sensors=(SensorSlot("depth", "valid", sample),))
 
+    viewer._update_sensor_preview(
+        SimpleNamespace(
+            sensors=(SensorSlot("depth", "missing", reason="awaiting_initial_sample"),)
+        )
+    )
+    frames[:] = [CleanDepthFrame(3, 74_000_000, "depth_optical", measured)]
     viewer._update_sensor_preview(observation)
     preview = viewer._sensor_views
     expected = colorize_depth(np.asarray(measured.values).reshape(2, 2), 0.1, 6.0)
@@ -86,6 +93,7 @@ def test_d435i_preview_uses_observation_and_retains_its_clean_pair():
     assert preview[2][-1, 1].sum() == 0
     assert "#2 @ 0.040 s" in viewer._sensor_labels[1]
     assert "75.0%" in viewer._sensor_labels[1]
+    assert set(viewer._pending_clean_frames) == {3}
 
     frames.clear()
     viewer._update_sensor_preview(observation)

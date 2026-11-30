@@ -296,6 +296,9 @@ def _sensor_sample_fingerprint(sample: Any) -> dict[str, Any]:
         h.update(np.ascontiguousarray(sample.payload.values).tobytes())
         if sample.payload.valid_mask is not None:
             h.update(np.ascontiguousarray(sample.payload.valid_mask).tobytes())
+    if sample.rgb is not None:
+        h.update(f"rgb8:{sample.rgb.width}x{sample.rgb.height}:".encode("ascii"))
+        h.update(sample.rgb.pixels)
     return {
         "sensor_id": sample.sensor_id,
         "sample_index": sample.sample_index,

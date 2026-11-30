@@ -42,6 +42,8 @@ class DepthStreamMetadata:
     unit: str = "m"
     invalid_value: float = 0.0
     latency_ns: int = 0
+    translation_in_base_m: tuple[float, float, float] | None = None
+    rotation_optical_to_base: tuple[tuple[float, ...], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

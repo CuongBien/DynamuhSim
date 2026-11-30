@@ -19,9 +19,11 @@ from narrow_nav.core.types import ROBOT_BASE_FRAME, Pose2D
 from narrow_nav.core.validation import finite, identifier, integer, positive
 from narrow_nav.simulation.depth_config import (
     DEPTH_FRAME_ID,
+    DEPTH_OPTICAL_OFFSET_XY_M,
     DEPTH_SENSOR_ID,
     DepthCalibration,
     DepthCameraConfig,
+    depth_optical_rotation,
 )
 from narrow_nav.simulation.lidar_config import (
     LIDAR_FRAME_ID,
@@ -41,17 +43,16 @@ from narrow_nav.simulation.proprioception_config import (
 )
 
 # Default Mecanum robot mount coordinates relative to robot_base (base_footprint on floor z = 0).
-DEFAULT_DEPTH_OPTICAL_TRANSLATION_M: tuple[float, float, float] = (-0.027, 0.0, 0.50)
+DEFAULT_DEPTH_OPTICAL_TRANSLATION_M: tuple[float, float, float] = (
+    *DEPTH_OPTICAL_OFFSET_XY_M,
+    0.50,
+)
 DEFAULT_BASE_SCAN_TRANSLATION_M: tuple[float, float, float] = (0.065, 0.0, 0.20)
 DEFAULT_IMU_LINK_TRANSLATION_M: tuple[float, float, float] = (0.0, 0.0, 0.10)
 
 # Rotation mapping vectors from ROS/RealSense depth_optical (+X right, +Y down, +Z forward)
 # into robot_base (+X forward, +Y left, +Z up).
-DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION: tuple[tuple[float, float, float], ...] = (
-    (0.0, 0.0, 1.0),
-    (-1.0, 0.0, 0.0),
-    (0.0, -1.0, 0.0),
-)
+DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION = depth_optical_rotation(0.0)
 
 IDENTITY_ROTATION_3X3: tuple[tuple[float, float, float], ...] = (
     (1.0, 0.0, 0.0),
@@ -245,6 +246,10 @@ class SensorCalibrationBundle:
                     "hfov_rad": self.depth_hfov_rad,
                     "vfov_rad": self.depth_vfov_rad,
                     "translation_in_base_m": list(self.base_to_depth_optical.translation_m),
+                    "rotation_optical_to_base": [
+                        list(row)
+                        for row in self.base_to_depth_optical.rotation_matrix
+                    ],
                 }
                 if cal is not None
                 else None
@@ -317,8 +322,10 @@ def build_mecanum_calibration(
         base_to_depth_optical=ExtrinsicSE3(
             ROBOT_BASE_FRAME,
             DEPTH_FRAME_ID,
-            (-0.027, 0.0, float(depth_camera_height_m)),
-            DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION,
+            (*DEPTH_OPTICAL_OFFSET_XY_M, float(depth_camera_height_m)),
+            depth_optical_rotation(depth_config.upward_pitch_deg)
+            if depth_config is not None
+            else DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION,
         ),
         base_to_base_scan=ExtrinsicSE3(
             ROBOT_BASE_FRAME,

@@ -1,5 +1,7 @@
 # TASK 09.04 · Mô phỏng Depth D435i và LiDAR 2D (P2.2)
 
+> **Profile thu hiện hành (2026-11-29).** Intel RealSense D435i VGA thu Depth và RGB ở `640×480`, chung lịch mặc định `30 fps` và trễ công bố `40 ms`. Tâm quang học Depth cao `0,50 m` và trục nhìn hướng lên `5°`. Hai camera dùng nội chuẩn riêng và ngoại chuẩn theo D435i tham chiếu. Các kết quả bên dưới giữ cấu hình của lượt kiểm thử đã ghi. [Quyết định D04](../../research/RESEARCHER_DECISION_REGISTER.md#d04-vga--độ-phân-giải-và-nhịp-thu-depthrgb) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
+
 ## Kết luận
 
 **`PASS` cho cổng Local của TASK 09.04 (cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`; thông số mô phỏng mang trạng thái `PROVISIONAL_LOCAL` chờ chốt trước phát hành production).** Đã bảo toàn nguyên vẹn profile `d435i` cũ (`424×240`, `0,105–6,0 m`, trễ `0 ms`), bổ sung profile exteroception P2.2 (`configs/sensors/d435i_lidar_p22.yaml`) kết hợp:
@@ -83,5 +85,13 @@ git diff --check
 - **Giới hạn & phần chờ task sau:**
   - Chưa đo throughput và parity hình ảnh/depth trên Colab (`NOT_EXECUTED_ON_COLAB`, thuộc cổng 09.00E / 09.11C).
   - Kênh `imu`, `odometry`, `encoder` thuộc **TASK 09.05**; đồng bộ đa cảm biến lên lưới 10 Hz và tracker người từ Depth/LiDAR thuộc **TASK 09.06**.
-  - Không bổ sung RGB (chờ quyết định researcher nếu cần cho phiên bản sau).
+  - Kết quả kiểm định ở trên dùng profile P2.2 cũ. Profile D435i VGA hiện có cặp RGB–Depth, cấu hình và kết quả cập nhật ở đầu báo cáo.
 - **Trạng thái kết thúc:** **`PASS`** (cổng Local; thông số provisional D04/D05 không dùng trực tiếp cho phát hành production trước khi qua phê duyệt researcher tại [Hồ sơ quyết định D04 & D05](../../research/RESEARCHER_DECISION_REGISTER.md#d04--depth-camera-profile)).
+
+## Kiểm chứng profile Intel RealSense D435i VGA ngày 2026-11-29
+
+- Kiểm MuJoCo native xác nhận camera Depth ngẩng `5°`, tâm quang học cao `0,50 m` và camera RGB dùng nội chuẩn VGA riêng cùng ngoại chuẩn RGB → Depth từ bản xuất SDK tham chiếu.
+- Recorder kiểm đọc lại ảnh Depth `float32 [480,640]` (m), mask và RGB8 `[480,640,3]` trong cùng NPZ. Lịch mô phỏng `30 fps` cho các mốc đầu `0, 34, 68, 100 ms` ở bước vật lý `2 ms`, với trễ công bố `40 ms`. Mask và Depth sạch thuộc các kênh tương ứng trong schema.
+- Lệnh hồi quy `env -u DISPLAY -u WAYLAND_DISPLAY PYTHONPATH=/tmp/narrow-nav-mppi-audit.pEiVKj MUJOCO_GL=egl .venv/bin/python -m pytest -q -rs tests/simulation/test_d435i_depth.py tests/simulation/test_teleop_depth.py tests/simulation/test_exteroception_09_04.py` cho **33 pass**. `PYTHONPATH` nạp binding RVO2 có sẵn cho các ca native ORCA. Kiểm `test_t02_common_prefix_parity_physics_sensors_tracker_and_controller` của 09.09 cũng đạt với binding ORCA và Shapely cục bộ.
+- Lệnh `env -u DISPLAY -u WAYLAND_DISPLAY -u PYTHONPATH MUJOCO_GL=egl .venv/bin/python -m narrow_nav.simulation.mujoco.depth_camera_comparison --output /tmp/narrow-nav-d435i-5deg-comparison.html` tạo báo cáo có 16 cặp PNG `640×480` và mở ở góc `5°`.
+- Kết quả dùng thiết bị tham chiếu và mô hình nhiễu Depth `d435i_disparity_v1`. Hiệu chuẩn rig vật lý và hợp nhất vào writer P1–P5 là các bước nghiệm thu riêng. [Sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera)

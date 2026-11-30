@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
+import numpy as np
 from omegaconf import DictConfig
 
 from narrow_nav.core.errors import ConfigurationError, ContractError
@@ -26,7 +27,12 @@ from .configuration import (
     mecanum_sensor_heights,
     validate_scene_config,
 )
-from .depth_config import DepthCameraConfig, depth_from_config
+from .depth_config import (
+    DepthCameraConfig,
+    PinholeCalibration,
+    depth_from_config,
+    depth_optical_rotation,
+)
 from .lidar_config import LidarConfig, lidar_from_config
 from .proprioception_config import (
     ImuConfig,
@@ -65,6 +71,21 @@ def _read_mjcf(root: Path, path: str, sources: list[tuple[str, str]]) -> ET.Elem
 
 def _numbers(*values: float) -> str:
     return " ".join(format(value, ".17g") for value in values)
+
+
+def _set_camera_intrinsics(camera: ET.Element, calibration: PinholeCalibration) -> None:
+    width, height = calibration.width, calibration.height
+    camera.attrib.pop("fovy", None)
+    camera.set("resolution", f"{width} {height}")
+    camera.set("sensorsize", _numbers(width * 1e-5, height * 1e-5))
+    camera.set("focalpixel", _numbers(calibration.fx_px, calibration.fy_px))
+    # RealSense indexes pixel centres from the top-left.
+    camera.set(
+        "principalpixel",
+        _numbers(
+            width / 2 - calibration.cx_px - 0.5, height / 2 - calibration.cy_px - 0.5
+        ),
+    )
 
 
 def _add_box(
@@ -436,27 +457,30 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
         _add_robot(worldbody, root, scene.robot, config, mjcf_root, sources)
         if depth is not None:
             calibration = depth.calibration
-            camera = worldbody.find(
-                f".//camera[@name='{scene.robot.entity_id}/depth_camera']"
-            )
-            if camera is None:
+            camera_name = f"{scene.robot.entity_id}/depth_camera"
+            camera_body = worldbody.find(f".//camera[@name='{camera_name}']/..")
+            if camera_body is None:
                 raise ConfigurationError("D435i camera is missing from the robot MJCF")
-            width, height = calibration.width, calibration.height
-            camera.attrib.pop("fovy", None)
-            camera.set("resolution", f"{width} {height}")
-            # Square virtual pixels. Only focal/sensor-size ratios enter projection.
-            camera.set("sensorsize", _numbers(width * 1e-5, height * 1e-5))
-            camera.set("focalpixel", _numbers(calibration.fx_px, calibration.fy_px))
-            # MuJoCo shifts the frustum centre opposite the optical-axis image
-            # offset. RealSense indexes pixel centres from the top-left.
-            camera.set(
-                "principalpixel",
-                _numbers(
-                    width / 2 - calibration.cx_px - 0.5,
-                    height / 2 - calibration.cy_px - 0.5,
-                ),
-            )
+            camera = camera_body.find(f"camera[@name='{camera_name}']")
+            rotation = np.asarray(depth_optical_rotation(depth.upward_pitch_deg))
+            if depth.upward_pitch_deg:
+                camera.set("xyaxes", _numbers(*rotation[:, 0], *-rotation[:, 1]))
+            _set_camera_intrinsics(camera, calibration)
             camera.set("ipd", _numbers(calibration.baseline_m))
+            width, height = calibration.width, calibration.height
+            if depth.rgb is not None:
+                rgb = depth.rgb
+                rgb_rotation = rotation @ np.asarray(rgb.rotation_to_depth)
+                depth_position = np.fromstring(camera.attrib["pos"], sep=" ")
+                rgb_position = depth_position + rotation @ rgb.translation_to_depth_m
+                rgb_camera = ET.SubElement(
+                    camera_body,
+                    "camera",
+                    name=f"{scene.robot.entity_id}/rgb_camera",
+                    pos=_numbers(*rgb_position),
+                    xyaxes=_numbers(*rgb_rotation[:, 0], *-rgb_rotation[:, 1]),
+                )
+                _set_camera_intrinsics(rgb_camera, rgb)
             visual = root.find("visual")
             if visual is None:
                 visual = ET.SubElement(root, "visual")

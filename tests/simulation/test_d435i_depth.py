@@ -1,6 +1,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from json import loads
+from math import cos, radians, sin
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -13,6 +14,7 @@ from narrow_nav.core.errors import ConfigurationError
 from narrow_nav.core.seed import derive_seed
 from narrow_nav.core.types import Twist2D
 from narrow_nav.humans.registry import create_human_backend
+from narrow_nav.perception.calibration import build_mecanum_calibration
 from narrow_nav.simulation.configuration import compose_config
 from narrow_nav.simulation.d435i_noise import D435iNoiseModel
 from narrow_nav.simulation.depth_config import depth_from_config
@@ -43,8 +45,10 @@ def egl(monkeypatch):
     monkeypatch.setenv("MUJOCO_GL", "egl")
 
 
-def test_calibration_matches_the_rendered_optical_projection():
-    world = build_world(compose_config(overrides=_SCENE))
+@pytest.mark.parametrize("sensors", ["d435i", "d435i_vga"])
+def test_calibration_matches_the_rendered_optical_projection(sensors):
+    config = compose_config(overrides=(*_SCENE, f"sensors={sensors}"))
+    world = build_world(config)
     calibration = world.depth_camera.calibration
     model = mujoco.MjModel.from_xml_string(world.mjcf)
     data = mujoco.MjData(model)
@@ -63,6 +67,120 @@ def test_calibration_matches_the_rendered_optical_projection():
         abs=1e-4,
     )
     assert model.cam_ipd[camera.fixedcamid] == pytest.approx(calibration.baseline_m)
+    camera_rotation = data.cam_xmat[camera.fixedcamid].reshape(3, 3)
+    base = model.site("robot/base_footprint").id
+    base_rotation = data.site_xmat[base].reshape(3, 3)
+    optical_to_base = base_rotation.T @ camera_rotation @ np.diag((1, -1, -1))
+    bundle = build_mecanum_calibration(depth_config=world.depth_camera)
+    np.testing.assert_allclose(
+        optical_to_base, bundle.base_to_depth_optical.rotation_matrix, atol=1e-9
+    )
+    pitch = radians(5.0 if sensors == "d435i_vga" else 0.0)
+    np.testing.assert_allclose(
+        optical_to_base[:, 2], (cos(pitch), 0, sin(pitch)), atol=1e-9
+    )
+    np.testing.assert_allclose(
+        base_rotation.T @ (data.cam_xpos[camera.fixedcamid] - data.site_xpos[base]),
+        bundle.base_to_depth_optical.translation_m,
+        atol=1e-9,
+    )
+    if sensors == "d435i_vga":
+        rgb_id = model.camera("robot/rgb_camera").id
+        rgb_cal = world.depth_camera.rgb
+        np.testing.assert_array_equal(model.cam_resolution[rgb_id], [640, 480])
+        camera.fixedcamid = rgb_id
+        rgb_frustum = mujoco.mjv_camera2GLCamera(model, data, camera)
+        fx = rgb_frustum.frustum_near * 640 / (2 * rgb_frustum.frustum_width)
+        fy = (
+            rgb_frustum.frustum_near
+            * 480
+            / (rgb_frustum.frustum_top - rgb_frustum.frustum_bottom)
+        )
+        cx = 319.5 - rgb_frustum.frustum_center * fx / rgb_frustum.frustum_near
+        cy = rgb_frustum.frustum_top * fy / rgb_frustum.frustum_near - 0.5
+        assert (fx, fy, cx, cy) == pytest.approx(
+            (rgb_cal.fx_px, rgb_cal.fy_px, rgb_cal.cx_px, rgb_cal.cy_px), abs=1e-4
+        )
+        depth_to_world = camera_rotation @ np.diag((1, -1, -1))
+        rgb_to_world = data.cam_xmat[rgb_id].reshape(3, 3) @ np.diag((1, -1, -1))
+        np.testing.assert_allclose(
+            depth_to_world.T @ rgb_to_world, rgb_cal.rotation_to_depth, atol=2e-6
+        )
+        depth_id = model.camera("robot/depth_camera").id
+        np.testing.assert_allclose(
+            depth_to_world.T @ (data.cam_xpos[rgb_id] - data.cam_xpos[depth_id]),
+            rgb_cal.translation_to_depth_m,
+            atol=1e-9,
+        )
+
+
+@pytest.mark.parametrize("fps", [6, 15, 30, 60, 90])
+def test_vga_frame_schedule_has_no_drift(fps):
+    config = compose_config(
+        overrides=(*_SCENE, "sensors=d435i_vga", f"sensors.capture_fps={fps}")
+    )
+    profile = depth_from_config(config)
+    dt_ns = config.simulation.physics_dt_ns
+    assert profile.captures_through(1_000_000_000) == fps + 1
+    assert profile.capture_time_ns(fps, dt_ns) == 1_000_000_000
+    for index in range(1, fps + 1):
+        boundary_ns = profile.capture_time_ns(index, dt_ns)
+        assert profile.captures_through(boundary_ns - dt_ns) == index
+        assert profile.captures_through(boundary_ns) == index + 1
+
+
+@pytest.mark.parametrize("sensors", ["d435i_vga", "full_p22_vga"])
+def test_vga_recorder_keeps_delayed_samples_at_native_resolution(
+    egl, tmp_path, sensors
+):
+    config = compose_config(
+        overrides=(
+            *_SCENE,
+            f"sensors={sensors}",
+            "simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]",
+        )
+    )
+    run = record_depth_episode(config, tmp_path)
+    manifest = loads((run / "manifest.json").read_text())
+    stream = manifest["depth_stream"]
+    assert stream["profile"]["capture_fps"] == 30
+    assert stream["translation_in_base_m"] == [-0.027, 0.0, 0.50]
+    assert stream["rotation_optical_to_base"][2][2] == pytest.approx(sin(radians(5.0)))
+    assert manifest["rgb_stream"]["encoding"] == "rgb8"
+    assert (
+        manifest["rgb_stream"]["pairing"]
+        == "same_sample_index_capture_and_availability_as_depth"
+    )
+    assert manifest["depth_frame_count"] == 4
+    boundaries = [
+        loads(line) for line in (run / "observations.jsonl").read_text().splitlines()
+    ]
+    assert [entry["captured_depth_indices"] for entry in boundaries] == [
+        [0],
+        [1],
+        [2, 3],
+    ]
+    assert [entry["new_depth_indices"] for entry in boundaries] == [[], [0], [1]]
+    for index, capture_ns in enumerate((0, 34_000_000, 68_000_000, 100_000_000)):
+        name = f"depth_{index:08d}.npz"
+        with (
+            np.load(run / "observations" / name, allow_pickle=False) as measured,
+            np.load(run / "ground_truth" / name, allow_pickle=False) as clean,
+        ):
+            assert measured["depth_m"].shape == clean["depth_m"].shape == (480, 640)
+            assert measured["valid_mask"].shape == (480, 640)
+            assert measured["rgb"].shape == (480, 640, 3)
+            assert measured["rgb"].dtype == np.uint8
+            assert measured["rgb_frame_id"].item() == "rgb_optical"
+            assert np.ptp(measured["rgb"]) > 0
+            assert "rgb" not in clean.files
+            assert (
+                measured["capture_time_ns"].item()
+                == clean["capture_time_ns"].item()
+                == capture_ns
+            )
+            assert measured["available_time_ns"].item() == capture_ns + 40_000_000
+    assert len(list((run / "observations").glob("*.npz"))) == 4
 
 
 def test_sensor_profile_rejects_invalid_configuration():

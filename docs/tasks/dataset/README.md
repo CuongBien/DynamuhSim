@@ -29,6 +29,20 @@ Nguồn gồm PBL6 DOCX (2), P1–P5, snapshot audit `eea92801ef7e653fbae0e37c95
 | G5 | 09.12–09.13 | Valid windows, split/QA, native pilot |
 | G6 | 09.14–09.15 | Immutable releases + WM training handoff |
 
+## Kiểm tra profile camera theo TASK
+
+Yêu cầu lắp đặt nằm ở [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera). Profile [Intel RealSense D435i Depth–RGB VGA 640×480](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480) chạy mặc định `30 fps` và ngẩng `5°` với tâm Depth cao `0,50 m`. Hai ảnh có chung mốc chụp và nội chuẩn riêng. Ghi thông số đo riêng khi hiệu chuẩn rig thật. Kết quả kiểm định theo profile camera ngang tiếp tục là bằng chứng cho cấu hình cũ.
+
+| TASK | Kiểm tra khi áp dụng profile camera ngẩng |
+| --- | --- |
+| 09.00, 09.00E | Đối chiếu quyết định với code rồi chạy smoke headless bằng cấu hình đã resolve trên từng nền tảng được dùng để thu. |
+| 09.01, 09.02, 09.02V, 09.02R, 09.03 | Khóa cấu hình vào plan. Dùng thân/vai người trong ca Step–Slide–Rotate và vật cản thấp làm fixture cảm biến. Kiểm lại visibility GT theo góc mới, giữ nhãn tồn tại actor độc lập với visibility. |
+| 09.04, 09.05, 09.06 | 09.04 cập nhật mounting và kiểm camera native. 09.06 kiểm ngoại chuẩn, phép chiếu, visibility và tracker. 09.05 cung cấp cùng frame `robot_base` cho ghép ego-motion. |
+| 09.07, 09.08, 09.09, 09.10 | Chạy lại fixture costmap và an toàn với profile mới. Truy trace về hiệu chuẩn đã dùng, kiểm prefix chung và chạy lại các ca P5 có policy dùng cảm biến. |
+| 09.11, 09.11B, 09.11C | Recorder lưu ngoại chuẩn đầy đủ và kiểm round-trip. Resume/merge kiểm fingerprint profile. Local và Colab kiểm cùng pose và phép chiếu trước khi trộn shard. |
+| 09.12, 09.13 | Loader đọc đúng ngoại chuẩn theo episode. Pilot đo vật cản thấp, độ phủ thân/vai, occlusion, tracking và ảnh hưởng đến lệnh an toàn. |
+| 09.14, 09.15 | Khóa profile vào release và đối chiếu chiều cao tâm quang học, góc ngẩng của rig thật với pose đã resolve. |
+
 ## CLI Master Episode Plan đã có
 
 Từ repository root, dùng `python -m scripts.dataset.plan` với `qualify`, `dry-run`, `build`, `extend` hoặc `inspect`. Chạy `qualify` bằng native runtime Local và dùng cùng catalog đóng băng cho mọi tiến trình lập kế hoạch. Hướng dẫn, lệnh tái lập và kết quả 09.01 nằm trong báo cáo. Các nhánh và H1–H3 tại đây là kế hoạch kiểm định. [Báo cáo TASK 09.01](../../reports/dataset/TASK_09_01_REPORT.md)

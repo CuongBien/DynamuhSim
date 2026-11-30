@@ -1,15 +1,19 @@
 schema_version: 1
 profile_id: p5_protocol_v1
 # Versioned TASK 09.10 P5 termination, interaction-state & evaluation protocol.
-# Researcher-approved updates applied for D14 (AC->SC, fixed v_ref, Soft/Hard Timeout)
-# and D15a (removal of literal v<0.05>5s->FP=1, 12s cap & 4.0m radius; replaced by
-# 5-state capability/conflict/progress classifier calibrated in Pilot Data Collection).
-# D15b (PSC/DH_min) and D15c (STL/PLR/jerk) remain pending researcher sign-off.
+# Researcher-approved updates applied for:
+# - D14 (AC->SC, fixed v_ref, Soft/Hard Timeout)
+# - D15a (removal of literal v<0.05>5s->FP=1, 12s cap & 4.0m radius; replaced by
+#   5-state capability/conflict/progress classifier calibrated in Pilot Data Collection)
+# - D15b (SocNavGym-adapted non-circular polygon-footprint PSC >= 0.45 m in [0,1],
+#   higher is better, not a PASS/FAIL gate or hard constraint; center-to-center DH_min
+#   with separate physical min_human_edge_clearance_m)
+# D15c (STL/PLR/jerk) remains pending researcher sign-off.
 provisional_pending_researcher_approval: true
 approval_status:
   d14_sc_and_soft_hard_timeout: approved_by_researcher
   d15a_interaction_state_mechanism: approved_pending_pilot_calibration
-  d15b_psc_and_dh_min: pending_researcher_decision
+  d15b_psc_and_dh_min: approved_by_researcher
   d15c_stl_plr_jerk: pending_researcher_decision
 
 termination:
@@ -71,12 +75,38 @@ contacts_and_events:
   passage_open_clearance_increase_m: 0.15
 
 quality_metrics:
-  # D15b & D15c (PENDING_RESEARCHER_DECISION — preserved intact without premature changes).
-  psc_primary_threshold_m: 0.45
-  psc_narrow_threshold_m: 0.50
-  psc_primary_distance_convention: edge_clearance_m
-  dh_min_threshold_general_m: 0.45
-  dh_min_threshold_narrow_m: 0.50
+  # D15b (APPROVED): Unified PSC & DH_min for non-circular Mecanum robot.
+  # - PSC: Adapted from SocNavGym (IEEE RO-MAN 2023) for non-circular polygon footprint
+  #   (fraction of post-reset timesteps where Euclidean distance from every human center
+  #   to the rotated Mecanum physical footprint polygon is >= 0.45 m; higher is better).
+  #   Fixed 0.45 m threshold (NOT auto-adjusted by corridor width), NOT a PASS/FAIL gate,
+  #   NOT a termination or quarantine condition, and NOT an MPPI hard constraint
+  #   (Francis et al., ACM THRI 2025, Principle P8 & Guideline M3).
+  # - DH_min: Minimum center-to-center Euclidean distance between robot and all humans
+  #   across the episode (SocNavGym + Francis et al. ACM THRI 2025, Table I). Physical
+  #   collider clearance is kept separately in min_human_edge_clearance_m without sharing
+  #   the 0.45 m PSC threshold.
+  # - Footprint verified directly from compiled sim/mujoco/models/robots/mecanum_robot/robot.xml
+  #   across all wheel-roller rotation phases:
+  #     chassis_collision: x in [-0.12000, +0.12000] m, y in [-0.10000, +0.10000] m
+  #     4x mecanum wheels + 48 rollers (swept): x in [-0.12082, +0.12082] m, y in [-0.11350, +0.11350] m
+  #     lidar & D435i camera mast/housing: fully enclosed inside wheel/chassis XY envelope.
+  psc_threshold_m: 0.45
+  psc_compliance_comparison: ge
+  psc_distance_definition: human_center_to_robot_polygon_footprint_euclidean
+  psc_is_pass_fail_gate: false
+  psc_adaptation_note: >-
+    Adapted from SocNavGym (IEEE RO-MAN 2023) PSC for non-circular Mecanum robot
+    polygon footprint; not claimed as the original authors' circular formula.
+  dh_min_definition: human_center_to_robot_center_euclidean_min
+  robot_footprint_source: mujoco_mecanum_swept_physical_envelope_v1
+  robot_footprint_frame: robot_base
+  robot_footprint_polygon_xy_m:
+    - [0.12082, 0.11350]
+    - [-0.12082, 0.11350]
+    - [-0.12082, -0.11350]
+    - [0.12082, -0.11350]
+  # D15c (PENDING_RESEARCHER_DECISION — preserved intact without premature changes).
   spl_quality_grade_threshold: 0.75
   plr_formula: path_length_over_shortest_feasible_path
   stl_status: undefined_in_pbl6_spec_separate_from_st

@@ -1,5 +1,7 @@
 # TASK 09.06 · Đồng bộ cảm biến nhân quả, hiệu chuẩn, Visibility và Tracking (P2.1 / P2.2 / P3)
 
+> **Profile thu hiện hành (2026-11-29).** Intel RealSense D435i VGA thu Depth và RGB ở `640×480`, chung lịch mặc định `30 fps` và trễ công bố `40 ms`. Tâm quang học Depth cao `0,50 m` và trục nhìn hướng lên `5°`. Hai camera dùng nội chuẩn riêng và ngoại chuẩn theo D435i tham chiếu. Các kết quả bên dưới giữ cấu hình của lượt kiểm thử đã ghi. [Quyết định D04](../../research/RESEARCHER_DECISION_REGISTER.md#d04-vga--độ-phân-giải-và-nhịp-thu-depthrgb) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
+
 ## Kết luận
 
 **`PASS` cho cổng Local của TASK 09.06 (cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`; cấu hình đồng bộ/tracking tùy chọn `sync_tracking_v1.yaml` và quy ước gộp visibility giữ trạng thái `PROVISIONAL_LOCAL` chờ phê duyệt researcher).** Đã hoàn thiện toàn bộ 4 gói công việc của TASK 09.06 theo đúng ranh giới kiến trúc (`src/narrow_nav/perception/` độc lập MuJoCo và không đọc GT; `src/narrow_nav/dataset/` chỉ dành cho GT/QA ngoại tuyến):

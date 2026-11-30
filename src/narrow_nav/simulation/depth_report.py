@@ -8,8 +8,8 @@ from zlib import compress, crc32
 import numpy as np
 
 
-def _png_url(pixels: np.ndarray) -> str:
-    """Encode an 8-bit RGB image for an SVG without a plotting dependency."""
+def png_data_url(pixels: np.ndarray) -> str:
+    """Encode an 8-bit RGB image for an embedded preview."""
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return pack(">I", len(data)) + tag + data + pack(">I", crc32(tag + data))
@@ -118,7 +118,7 @@ def write_depth_report(run: Path, count: int, max_depth_m: float) -> None:
         x, y = 20 + i % 3 * 310, 82 + i // 3 * 182
         svg.append(f'<text x="{x}" y="{y}">{label}</text>')
         svg.append(
-            f'<image x="{x}" y="{y + 9}" width="300" height="155" href="{_png_url(pixels)}"/>'
+            f'<image x="{x}" y="{y + 9}" width="300" height="155" href="{png_data_url(pixels)}"/>'
         )
     svg.append(
         _plot(fill_rates, "Fill rate (%) · valid / all pixels", 465, 100, duration)

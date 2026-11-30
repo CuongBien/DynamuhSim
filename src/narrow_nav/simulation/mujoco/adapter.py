@@ -1003,7 +1003,11 @@ class MuJoCoAdapter:
                     time_ns,
                 )
             )
-            capture_due = depth is not None and time_ns % depth.profile.period_ns == 0
+            capture_due = (
+                depth is not None
+                and depth.profile.captures_through(time_ns)
+                > depth.profile.captures_through(time_ns - episode.physics_dt_ns)
+            )
             if not articulated and (capture_due or time_ns == end.timestamp.time_ns):
                 if self._human_motion_enabled:
                     dt_s = (time_ns - visual_time_ns) / NS_PER_SECOND

@@ -22,7 +22,6 @@ from omegaconf import OmegaConf
 from narrow_nav.core.actions import RobotAction
 from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.types import Twist2D
-from narrow_nav.dataset.geometry import centre_space, shortest_path
 from narrow_nav.dataset.ground_truth import extract_gt_tick, load_gt_primitives_config
 from narrow_nav.evaluation import (
     analyze_wait_and_deadlock,
@@ -32,9 +31,7 @@ from narrow_nav.evaluation import (
     goal_distance_satisfied,
     load_p5_protocol_config,
 )
-from narrow_nav.humans.jupedsim_bridge.geometry import build_walkable
 from narrow_nav.humans.registry import create_human_backend
-from narrow_nav.navigation import MPPIBaselineController, load_mppi_baseline_config
 from narrow_nav.perception import (
     ActionSubtick,
     CausalSensorSynchronizer,
@@ -278,6 +275,12 @@ def test_t01_p5_goal_success_strict_lt_030_and_full_summary() -> None:
     assert ev["quality_metrics"]["motion"]["acceleration_mps2"]["unit"] == "m/s^2"
     assert ev["quality_metrics"]["motion"]["jerk_vector_mps3"]["unit"] == "m/s^3"
     assert ev["quality_metrics"]["social"]["psc"]["denominator_ticks"] == len(run["rows"]) - 1
+    assert ev["quality_metrics"]["social"]["psc"]["threshold_m"] == pytest.approx(0.45)
+    assert ev["quality_metrics"]["social"]["psc"]["is_pass_fail_gate"] is False
+    assert s["dh_min_m"] == pytest.approx(s["min_human_center_distance_m"], abs=1e-12)
+    assert len(
+        ev["quality_metrics"]["social"]["raw_distances"]["per_tick_min_footprint_distance_m"]
+    ) == len(run["rows"]) - 1
 
     _write_evidence(
         "t01_p5_goal_success",
@@ -1251,6 +1254,10 @@ def test_t07_infeasible_scene_classification_independent_of_outcome() -> None:
 
 def test_t08_spl_and_plr_exact_on_known_shortest_path() -> None:
     """T08: Verify SPL=1.0 & PLR=1.0 on exact known path from 09.01 geometry, detour degradation & null handling."""
+    pytest.importorskip("shapely")
+    from narrow_nav.dataset.geometry import centre_space, shortest_path
+    from narrow_nav.humans.jupedsim_bridge.geometry import build_walkable
+
     protocol = load_p5_protocol_config(P5_CFG_PATH)
     cfg = _compose_p5_config(
         world="corridor",
@@ -1717,6 +1724,11 @@ def test_t10_crash_physics_anomaly_sensor_invalid_and_qa_status_separation() -> 
 
 def test_t11_mppi_closed_loop_p5_evaluation_integration() -> None:
     """Integration fixture (09.07 + 09.10): Closed-loop MPPI + ORCA evaluated under P5 with 0 GT leakage."""
+    pytest.importorskip("shapely")
+    from narrow_nav.dataset.geometry import centre_space, shortest_path
+    from narrow_nav.humans.jupedsim_bridge.geometry import build_walkable
+    from narrow_nav.navigation import MPPIBaselineController, load_mppi_baseline_config
+
     protocol = load_p5_protocol_config(P5_CFG_PATH)
     mppi_cfg = load_mppi_baseline_config(CONFIG_DIR / "navigation" / "mppi_baseline_v1.yaml")
     with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):

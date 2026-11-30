@@ -2,6 +2,31 @@
 
 `sensors=d435i` bật camera depth của `mecanum_robot`. Mặc định profile này công bố phép đo có nhiễu. Cấu hình không chọn profile vẫn chạy runtime vật lý không cần OpenGL. Chọn `sensors.noise.enabled=false` để đối chứng bằng phép đo lý tưởng đã giới hạn khoảng cách, có `source=d435i_ideal`. [Profile D435i](../configs/sensors/d435i.yaml)
 
+## Thu ảnh nguồn 640×480
+
+Profile `d435i_vga` mô phỏng Intel RealSense D435i. Camera Depth được đặt cao `0,50 m` tính từ sàn, hướng lên `5°` so với phương ngang. Depth và RGB cùng thu ảnh nguồn `640×480` (W×H) ở `30 fps` và được công bố sau `40 ms`. Mỗi file NPZ chứa độ sâu `float32` theo mét `[480,640]`, mask hợp lệ và ảnh `rgb` kiểu RGB8 `[480,640,3]`. Đổi nhịp chụp bằng `sensors.capture_fps` và góc ngẩng bằng `sensors.upward_pitch_deg`. Profile dùng mô hình nhiễu mô phỏng `d435i_disparity_v1` cho Depth. [Profile VGA](../configs/sensors/d435i_vga.yaml) · [Quyết định pose camera](research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera)
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl .venv/bin/python \
+  -m narrow_nav.simulation.record_depth --report \
+  robots=mecanum_robot sensors=d435i_vga worlds=corridor_090 scenarios=corridor_090 \
+  experiments.duration_ns=1000000000
+```
+
+Khi chạy runtime với cả LiDAR và proprioception, dùng `sensors=full_p22_vga` cùng `simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]` (đặt override danh sách trong dấu nháy ở shell). Đổi FPS/góc bằng `sensors.depth.capture_fps` và `sensors.depth.upward_pitch_deg` ở profile này. `record_depth` xuất cặp Depth–RGB và các kênh metadata/QA của recorder. [Profile đầy đủ](../configs/sensors/full_p22_vga.yaml)
+
+Simulator chụp ở substep đầu tiên tại hoặc sau mốc `sample_index / capture_fps`. Với bước vật lý `2 ms` và `30 fps`, các mốc đầu là `0`, `34`, `68`, `100 ms`, rồi tiếp tục theo lịch gốc. Manifest lưu FPS, intrinsics và cả tịnh tiến lẫn phép quay từ `depth_optical` sang `robot_base`. Nội chuẩn VGA của Depth/Z16 và RGB8, cùng phép biến đổi từ `rgb_optical` sang `depth_optical`, lấy từ bản xuất SDK của Intel RealSense D435i tham chiếu và được ghi trong `depth_stream.profile`. Hai ảnh có cùng sample index và timestamp mô phỏng, mỗi ảnh giữ lưới pixel của chính nó. Nếu cần ghép theo pixel, dùng phép chiếu qua hai bộ nội chuẩn và phép biến đổi đã lưu. Khi đối chiếu với rig thật, dùng hiệu chuẩn cùng mode của rig. [Bản xuất SDK](https://github.com/realsenseai/realsense-ros/issues/2788)
+
+## So sánh góc camera với người đứng trước robot
+
+Chạy lệnh sau từ thư mục gốc để tạo HTML độc lập, mặc định tại `runs/depth_camera_comparison.html`. Mở file bằng trình duyệt. Thêm `--open` để mở tự động trong phiên desktop.
+
+```bash
+MUJOCO_GL=egl .venv/bin/python -m narrow_nav.simulation.mujoco.depth_camera_comparison
+```
+
+Camera cao `50 cm`. Chọn góc ngẩng `0°`, `5°`, `10°`, `15°` và khoảng cách tâm robot đến tâm người `3`, `2`, `1`, `0,5 m`. Nút **So sánh 4 góc** hiển thị cùng một khoảng cách trên bốn góc. **Phát các mốc** lần lượt chuyển giữa bốn vị trí. Mỗi cặp có RGB render và Depth áp mô hình nhiễu D435i cùng góc nhìn, cả hai ở `640×480`. Đây là kiểm tra khung hình với người Quaternius đứng đối diện robot. RGB dùng pose và nội chuẩn màu VGA của D435i. Màn hình mở ở góc `5°`, với các góc khác để đối chiếu.
+
 ## Lái robot và xem phép đo trực tiếp
 
 Chạy trong phiên desktop từ thư mục gốc.
@@ -50,7 +75,7 @@ Mã parametric của SRU dùng lọc lân cận, pseudo-match, điền điểm v
 | Tệp trong `runs/<run_id>/` | Nội dung |
 | --- | --- |
 | `manifest.json`, `resolved.yaml` | ID, trạng thái kết thúc, commit, cờ dirty, fingerprint cấu hình/MJCF/asset, phiên bản Python, NumPy, MuJoCo, backend GL, profile hiệu chuẩn, model version và cấu hình nhiễu, convention pixel invalid, engine seed và seed camera. |
-| `observations.jsonl`, `observations/depth_*.npz` | Slot robot-visible và các frame nguồn. Mỗi NPZ chứa `depth_m` float32, `valid_mask` bool, ID frame và timestamp capture/available. Mỗi frame được ghi đúng một lần theo sample index. |
+| `observations.jsonl`, `observations/depth_*.npz` | Slot robot-visible và các frame nguồn. Mỗi NPZ chứa `depth_m` float32, `valid_mask` bool, ID frame và timestamp capture/available. `captured_depth_indices` liệt kê khung ghi ở biên đó. `new_depth_indices` liệt kê khung mới sẵn sàng cho robot. |
 | `actions.jsonl` | Lệnh requested và limited tại mỗi tick. |
 | `ground_truth.jsonl`, `ground_truth/depth_*.npz` | Pose, executed, contact, trạng thái kết thúc và clean depth cho kiểm định. Frame sạch ghép với frame đo theo episode ID, sample index và thời điểm capture. Mặt nạ sạch chỉ báo hit của renderer, kể cả hit ngoài dải đo camera. |
 | `ground_truth/diagnostics.svg` | Khi bật `--report`, mở SVG để xem cặp ảnh cuối, hai mask, bản đồ sai số spatial, biến thiên sai số giữa hai frame liên tiếp, fill rate và RMS biến thiên theo thời gian. Vùng sai số chỉ tính trên pixel hợp lệ ở các frame liên quan. |
