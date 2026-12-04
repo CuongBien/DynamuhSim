@@ -1,7 +1,8 @@
 """Resolved camera geometry and model parameters, without renderer dependencies."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import cos, radians, sin
+from typing import TypeVar
 
 import numpy as np
 from omegaconf import DictConfig, OmegaConf
@@ -13,7 +14,8 @@ from narrow_nav.core.validation import finite, integer, positive, require_type
 DEPTH_SENSOR_ID = "depth"
 DEPTH_FRAME_ID = "depth_optical"
 RGB_FRAME_ID = "rgb_optical"
-DEPTH_MODEL_VERSION = "d435i_disparity_v1"
+DEPTH_MODEL_VERSION = "d435i_native_rgbd_clean_v1"
+DEPTH_SOURCE = "d435i_ideal"
 DEPTH_OPTICAL_OFFSET_XY_M = (0.0, 0.0)
 DEFAULT_DEPTH_UPWARD_PITCH_DEG = 5.0
 
@@ -87,9 +89,12 @@ class RgbCalibration(PinholeCalibration):
             raise ConfigurationError("RGB rotation to Depth must be a proper rotation")
 
 
+Calibration = TypeVar("Calibration", bound=PinholeCalibration)
+
+
 @dataclass(frozen=True, slots=True)
 class DepthOutputConfig:
-    """Deterministic aspect-preserving crop + nearest sampling for model inputs."""
+    """Deterministic crop and nearest-neighbour resize for model inputs."""
 
     width: int
     height: int
@@ -98,17 +103,19 @@ class DepthOutputConfig:
     def __post_init__(self) -> None:
         integer(self.width, "output.width", minimum=2)
         integer(self.height, "output.height", minimum=2)
-        if self.mode != "center_crop_nearest":
+        if self.mode not in ("center_crop_nearest", "resize_nearest"):
             raise ConfigurationError(f"unsupported depth output mode {self.mode!r}")
 
     def crop_and_scale(
-        self, calibration: DepthCalibration
+        self, calibration: PinholeCalibration
     ) -> tuple[int, int, int, int, float, float]:
-        """Return (crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y) preserving square pixels."""
+        """Return the source rectangle and the horizontal and vertical scales."""
         src_w, src_h = calibration.width, calibration.height
         target_aspect = self.width / self.height
         src_aspect = src_w / src_h
-        if src_aspect >= target_aspect:
+        if self.mode == "resize_nearest":
+            crop_w, crop_h = src_w, src_h
+        elif src_aspect >= target_aspect:
             crop_h = src_h
             crop_w = round(src_h * target_aspect)
         else:
@@ -124,10 +131,11 @@ class DepthOutputConfig:
         scale_y = self.height / crop_h
         return crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y
 
-    def transform_calibration(self, calibration: DepthCalibration) -> DepthCalibration:
-        """Compute exact pinhole intrinsics after center crop and uniform scaling."""
+    def transform_calibration(self, calibration: Calibration) -> Calibration:
+        """Update pinhole intrinsics while retaining the camera's extrinsics."""
         crop_x0, crop_y0, _, _, scale_x, scale_y = self.crop_and_scale(calibration)
-        return DepthCalibration(
+        return replace(
+            calibration,
             source=f"{calibration.source}#output:{self.width}x{self.height}:{self.mode}",
             width=self.width,
             height=self.height,
@@ -135,35 +143,23 @@ class DepthOutputConfig:
             fy_px=calibration.fy_px * scale_y,
             cx_px=(calibration.cx_px - crop_x0 + 0.5) * scale_x - 0.5,
             cy_px=(calibration.cy_px - crop_y0 + 0.5) * scale_y - 0.5,
-            baseline_m=calibration.baseline_m,
         )
 
+    def sampling_indices(
+        self, calibration: PinholeCalibration
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Map output pixel centres to nearest source pixels."""
+        x0, y0, width, height, sx, sy = self.crop_and_scale(calibration)
+        rows = y0 + np.floor((np.arange(self.height) + 0.5) / sy).astype(np.intp)
+        cols = x0 + np.floor((np.arange(self.width) + 0.5) / sx).astype(np.intp)
+        return np.ix_(rows.clip(y0, y0 + height - 1), cols.clip(x0, x0 + width - 1))
 
-def preprocess_depth_output(
-    depth_m: np.ndarray,
-    valid_mask: np.ndarray,
-    calibration: DepthCalibration,
-    output: DepthOutputConfig,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Apply aspect-preserving center crop and nearest-pixel sampling without bleeding zeros."""
-    crop_x0, crop_y0, crop_w, crop_h, scale_x, scale_y = output.crop_and_scale(
-        calibration
-    )
-    rows = np.clip(
-        crop_y0 + np.floor((np.arange(output.height) + 0.5) / scale_y).astype(np.intp),
-        crop_y0,
-        crop_y0 + crop_h - 1,
-    )
-    cols = np.clip(
-        crop_x0 + np.floor((np.arange(output.width) + 0.5) / scale_x).astype(np.intp),
-        crop_x0,
-        crop_x0 + crop_w - 1,
-    )
-    sampled_valid = valid_mask[np.ix_(rows, cols)].copy()
-    sampled_depth = np.where(
-        sampled_valid, depth_m[np.ix_(rows, cols)], np.float32(0.0)
-    ).astype(np.float32)
-    return sampled_depth, sampled_valid
+
+def depth_range_mask(
+    depth_m: np.ndarray, min_depth_m: float, max_depth_m: float
+) -> np.ndarray:
+    """Select finite axial depths inside the configured camera range."""
+    return np.isfinite(depth_m) & (depth_m >= min_depth_m) & (depth_m <= max_depth_m)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +235,10 @@ class DepthCameraConfig:
             "d435i_vga",
         ):
             raise ConfigurationError("expected D435i sensor profile schema version 1")
+        if self.noise.enabled:
+            raise ConfigurationError(
+                "D435i capture requires noise.enabled=false. Apply noise during training."
+            )
         if (self.period_ns is None) == (self.capture_fps is None):
             raise ConfigurationError(
                 "set exactly one of depth period_ns and capture_fps"
@@ -255,8 +255,12 @@ class DepthCameraConfig:
         if self.stale_after_ns is not None:
             integer(self.stale_after_ns, "depth stale_after_ns", minimum=1)
         if self.output is not None:
-            self.output.transform_calibration(self.calibration)
-        if self.rgb is not None and (self.rgb.width, self.rgb.height) != (
+            raise ConfigurationError(
+                "D435i capture is native. Configure geometry in RGB-D preprocessing."
+            )
+        if self.rgb is None:
+            raise ConfigurationError("D435i capture requires paired RGB calibration")
+        if (self.rgb.width, self.rgb.height) != (
             self.calibration.width,
             self.calibration.height,
         ):
@@ -279,9 +283,7 @@ class DepthCameraConfig:
 
     @property
     def effective_calibration(self) -> DepthCalibration:
-        if self.output is None:
-            return self.calibration
-        return self.output.transform_calibration(self.calibration)
+        return self.calibration
 
     @property
     def output_shape(self) -> tuple[int, int]:

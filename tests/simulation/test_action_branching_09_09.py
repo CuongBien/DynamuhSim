@@ -40,6 +40,7 @@ from narrow_nav.navigation import (
     load_mppi_baseline_config,
     load_mppi_trace_profile,
 )
+from narrow_nav.simulation.configuration import compose_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "configs"
@@ -48,7 +49,6 @@ COOP_CFG_PATH = CONFIG_DIR / "dataset" / "cooperation_v1.yaml"
 MPPI_CFG_PATH = CONFIG_DIR / "navigation" / "mppi_baseline_v1.yaml"
 TRACE_CFG_PATH = CONFIG_DIR / "navigation" / "mppi_trace_v1.yaml"
 P5_CFG_PATH = CONFIG_DIR / "evaluation" / "p5_protocol_v1.yaml"
-FULL_P22_PATH = CONFIG_DIR / "sensors" / "full_p22.yaml"
 CATALOG_PATH = REPO_ROOT / "runs" / "task_09_01_local" / "catalog.json"
 EVIDENCE_DIR = REPO_ROOT / "runs" / "task_09_09_local" / "evidence"
 
@@ -107,7 +107,15 @@ def _build_branch_sim_cfg(
     )
     raw = OmegaConf.to_container(base_cfg, resolve=True)
     assert isinstance(raw, dict)
-    sensors_raw = OmegaConf.to_container(OmegaConf.load(FULL_P22_PATH), resolve=True)
+    sensor_config = compose_config(
+        CONFIG_DIR,
+        overrides=(
+            "robots=mecanum_robot",
+            "sensors=full_p22",
+            "simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]",
+        ),
+    )
+    sensors_raw = OmegaConf.to_container(sensor_config.sensors, resolve=True)
     assert isinstance(sensors_raw, dict)
     if include_depth:
         raw["sensors"] = sensors_raw

@@ -16,7 +16,7 @@ from narrow_nav.core.metadata import SnapshotMetadata
 from narrow_nav.core.observations import Observation, SensorObservation, SensorSlot
 from narrow_nav.core.validation import finite, identifier, integer, require_type
 
-DEFAULT_DATASET_GRID_DT_NS = 100_000_000  # 10 Hz (P3 locked dataset grid)
+DEFAULT_DATASET_GRID_DT_NS = 100_000_000  # 10 Hz reference grid for downstream windows.
 
 
 @dataclass(frozen=True, slots=True)

@@ -231,11 +231,12 @@ def _fit_line_pca(points: np.ndarray) -> tuple[np.ndarray, float, float, float]:
 
 
 def _split_corner_cluster(points: np.ndarray, *, corner_dot_max: float = 0.78) -> list[np.ndarray]:
-    """Split a long ordered LiDAR cluster at sharp 90-degree corridor wall corners."""
+    """Split ordered LiDAR returns at sharp corners, including short wall fragments."""
     n = len(points)
-    if n < 8:
+    if n < 5:
         return [points]
-    win = 3
+    # Short fragments can have only one return on one side of the corner.
+    win = 1 if n < 8 else 3
     split_indices: list[int] = []
     for i in range(win, n - win):
         v_prev = points[i] - points[i - win]
@@ -288,7 +289,7 @@ def _cluster_lidar_points(
         else:
             raw_clusters.append([idx_int])
 
-    # Circular merge between last and first cluster across ray index 359 -> 0.
+    # Circular merge across the last ray and ray zero.
     if len(raw_clusters) >= 2:
         first_idx = raw_clusters[0][0]
         last_idx = raw_clusters[-1][-1]

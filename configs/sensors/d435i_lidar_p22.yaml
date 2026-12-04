@@ -1,43 +1,14 @@
+defaults:
+  - d435i_vga@depth
+  - _self_
+
 schema_version: 1
 id: d435i_lidar_p22
-# Provisional P2.2 exteroception profile (Depth D435i 128x160 + SLAMTEC RPLIDAR C1M1 2D LiDAR, 8 m cap).
-# Preserves legacy configs/sensors/d435i.yaml (424x240) untouched for backward compatibility.
-# No RGB modality is included (pending researcher approval per TASK 09.04).
+# Keep the P2.2 capture clock while using paired native VGA RGB and Depth.
 depth:
-  schema_version: 1
   id: d435i_p22
+  capture_fps: null
   period_ns: 50000000
-  latency_ns: 40000000
-  stale_after_ns: 200000000
-  upward_pitch_deg: 5.0
-  calibration:
-    # Rectified native D435i calibration (rs-enumerate-devices -c); cropped/scaled deterministically to 128x160.
-    source: https://github.com/realsenseai/realsense-ros/issues/2788
-    width: 424
-    height: 240
-    fx_px: 212.114547729492
-    fy_px: 212.114547729492
-    cx_px: 211.713150024414
-    cy_px: 117.93009185791
-    baseline_m: 0.0501048229634762
-  output:
-    width: 160
-    height: 128
-    mode: center_crop_nearest
-  noise:
-    enabled: true
-    min_depth_m: 0.30
-    max_depth_m: 6.0
-    disparity_step_px: 0.03125
-    depth_unit_m: 0.001
-    disparity_sigma_px: 0.08
-    edge_threshold_px: 1.0
-    edge_dropout_probability: 0.30
-    edge_mismatch_probability: 0.15
-    hole_tile_px: 8
-    hole_probability: 0.01
-    temporal_sigma_px: 0.02
-    temporal_correlation: 0.75
 lidar:
   schema_version: 1
   id: rplidar_c1m1
@@ -46,7 +17,7 @@ lidar:
   # - Blind zone / min range: 0.05 m (50 mm)
   # - Hardware max range: 12.0 m (70% white) / 6.0 m (10% black); capped at 8.0 m to preserve map
   #   accuracy and prevent localization/map drift in indoor narrow spaces.
-  # - Ranging accuracy: +/-30 mm (modeled as range_sigma_m=0.015 m, i.e. 2*sigma = 30 mm);
+  # - Ranging accuracy: +/-30 mm (offline augmentation reference: 2*sigma = 30 mm);
   #   ranging resolution: 15 mm (0.015 m).
   hardware_reference: slamtec_rplidar_c1m1_dtof_8m
   num_rays: 500
@@ -71,6 +42,6 @@ lidar:
   exclude_robot_self_geoms: false
   mask_robot_self_hits: true
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     range_sigma_m: 0.015
     dropout_probability: 0.015

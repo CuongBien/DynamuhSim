@@ -14,7 +14,9 @@ Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regr
 
 ## Quyết định áp dụng cho đợt thu
 
-Đọc [DOCX trong checkout](../../research/PBL6_DATASET_SPECIFICATION.docx) cùng [sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md) trước khi dùng prompt TASK. Quyết định researcher đã duyệt được dùng cho phần triển khai tương ứng, gồm D10 cho M2, D14/D15a cho P5 và [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera) cho camera. Với D04-MOUNT, dùng pose đã resolve đồng nhất từ renderer đến metadata episode và phép chiếu downstream. [Ảnh hưởng theo TASK](README.md#kiểm-tra-profile-camera-theo-task)
+Đọc [DOCX trong checkout](../../research/PBL6_DATASET_SPECIFICATION.docx) cùng [sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md) trước khi dùng prompt TASK. Quyết định researcher đã duyệt được dùng cho phần triển khai tương ứng, gồm D10 cho M2, D14/D15a cho P5 và [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera) cho camera. Áp dụng [D04-CLEAN](../../research/RESEARCHER_DECISION_REGISTER.md#d04-clean--thu-ảnh-clean-và-thêm-nhiễu-khi-huấn-luyện) cho dữ liệu D435i. Mọi cảm biến mô phỏng thu clean theo quyết định hiện hành. Augmentation chỉ chạy trên bản sao trong pipeline train. Baseline dùng dead-reckoning từ encoder/IMU native, với GT dành cho QA. Với D04-MOUNT, dùng pose đã resolve đồng nhất từ renderer đến metadata episode và phép chiếu downstream. [Ảnh hưởng theo TASK](README.md#kiểm-tra-profile-camera-theo-task)
+
+Bản ghi RGB–Depth D435i giữ cả hai ảnh clean gốc, `uint8` RGB, `uint16` mm Depth, mask, hiệu chuẩn và timestamp đồng bộ, nén lossless. Archive giữ cả các stream số native, GT người/robot, đích, bản đồ tĩnh, lệnh và visibility exteroception theo cảm biến. Cấu hình ablation training quyết định `model_features`, tensor và đầu ra. Cấu hình 256×256 thuộc training. Augmentation chỉ áp ở tập train. [ADR RGB–Depth](../../decisions/ADR-0008-native-rgbd-archive.md)
 
 ## Researcher Decision Reporting Protocol
 

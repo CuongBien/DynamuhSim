@@ -723,7 +723,7 @@ def test_t05_calibrated_visibility_occlusion_independent_of_valid_mask() -> None
 
 def test_t06_sensor_only_tracker_accuracy_recall_occlusion_and_id_switches() -> None:
     """T06: Onboard sensor-only tracker position error, recall, ID switches, occlusion loss, and disabled profile."""
-    # Scenario 1: Head-on corridor with active ORCA human & noisy full_p22 sensors.
+    # Scenario 1: Head-on corridor with an active ORCA human and clean full_p22 sensors.
     cfg = _compose_full_p22(
         world="corridor",
         scenario="head_on",
@@ -842,6 +842,7 @@ def test_t06_sensor_only_tracker_accuracy_recall_occlusion_and_id_switches() -> 
     assert qa_occluded["occluded_gt_instances"] == len(bc_truths)
     assert qa_occluded["occluded_false_visible_tracks"] == 0
     assert qa_occluded["matched_pairs"] == 0
+    assert all(output.num_raw_detections == 0 for output in bc_tracks)
     assert qa_occluded["total_active_tracks"] == 0
 
     # Scenario 2b: Occlusion track coast -> track loss lifecycle (when detections disappear behind wall).

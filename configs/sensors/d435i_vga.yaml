@@ -30,7 +30,7 @@ rgb:
     - [0.00940154, 0.999955, -0.000867906]
     - [0.000690858, 0.000861448, 0.999999]
 noise:
-  enabled: true
+  enabled: false  # D435i capture is clean.
   min_depth_m: 0.30
   max_depth_m: 6.0
   disparity_step_px: 0.03125

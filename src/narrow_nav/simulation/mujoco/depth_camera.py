@@ -7,12 +7,12 @@ from narrow_nav.core.observations import RgbImage, SensorObservation, SensorPayl
 from narrow_nav.core.states import CleanDepthFrame
 
 from ..backend import SimulationError
-from ..d435i_noise import D435iNoiseModel
 from ..depth_config import (
     DEPTH_FRAME_ID,
     DEPTH_SENSOR_ID,
+    DEPTH_SOURCE,
     DepthCameraConfig,
-    preprocess_depth_output,
+    depth_range_mask,
 )
 
 
@@ -145,12 +145,9 @@ class D435iCapture:
         model.vis.map.znear = min(model.vis.map.znear, near_m / model.stat.extent)
         self.camera = DepthCamera(model, camera_name)
         self.profile = profile
-        self._rgb_camera_id = (
-            model.camera(f"{camera_name.rsplit('/', 1)[0]}/rgb_camera").id
-            if profile.rgb is not None
-            else None
-        )
-        self.noise = D435iNoiseModel(profile.calibration, profile.noise)
+        self._rgb_camera_id = model.camera(
+            f"{camera_name.rsplit('/', 1)[0]}/rgb_camera"
+        ).id
         self.option = mujoco.MjvOption()
         self.option.geomgroup[3] = (
             0  # Hide active human collision proxies for the skinned actors.
@@ -181,35 +178,26 @@ class D435iCapture:
         _, rendered = self.camera.capture(
             model, data, self.option, self._context, rgb=False
         )
-        rgb = (
-            self.camera.capture_rgb(
-                model, data, self.option, self._context, self._rgb_camera_id
-            )
-            if self._rgb_camera_id is not None
-            else None
+        rgb = self.camera.capture_rgb(
+            model, data, self.option, self._context, self._rgb_camera_id
         )
         # The renderer reads bottom-up. SDK and dataset coordinates are top-down.
         rendered = rendered[::-1]
         clean_valid = np.isfinite(rendered) & (rendered > 0)
         clean = np.where(clean_valid, rendered, 0)
-        measured, valid = self.noise.apply(clean)
-        if self.profile.output is not None:
-            measured, valid = preprocess_depth_output(
-                measured, valid, self.profile.calibration, self.profile.output
-            )
-            clean, clean_valid = preprocess_depth_output(
-                clean, clean_valid, self.profile.calibration, self.profile.output
-            )
+        limits = self.profile.noise
+        valid = depth_range_mask(clean, limits.min_depth_m, limits.max_depth_m)
+        observed = np.where(valid, clean, np.float32(0.0))
         index = self.profile.captures_through(time_ns) - 1
         available_ns = time_ns + self.profile.latency_ns
         sample = SensorObservation(
             sensor_id=DEPTH_SENSOR_ID,
-            source="d435i_noisy" if self.profile.noise.enabled else "d435i_ideal",
+            source=DEPTH_SOURCE,
             frame_id=DEPTH_FRAME_ID,
             sample_index=index,
             capture_time_ns=time_ns,
             available_time_ns=available_ns,
-            payload=_payload(measured, valid),
+            payload=_payload(observed, valid),
             rgb=rgb,
         )
         return sample, CleanDepthFrame(

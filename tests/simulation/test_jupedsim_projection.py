@@ -93,7 +93,7 @@ def test_projection_rejects_floor_height_and_tilt_it_cannot_represent(xml):
         ("blind_corner", "blind_corner"),
         ("arena_obstacle", "arena_obstacle"),
         ("hospital_medium", "hospital_medium"),
-        ("school_floor", "school_floor"),
+        ("corridor_120", "corridor_120"),
     ],
 )
 def test_world_projection_from_resolved_mjcf(world, scenario):

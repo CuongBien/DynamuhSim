@@ -4,6 +4,8 @@
 
 > **Ngoại chuẩn hiện hành.** Tâm Depth nằm tại `(0, 0, 0,50) m`, ngẩng `5°`. LiDAR C1M1 quét tại `(+0,070, 0, 0,200) m`, `500` tia, `10 Hz`, `0,05–8,0 m`. Các số đo và pose khác bên dưới thuộc fixture nghiệm thu ban đầu. [Hiệu chuẩn hiện hành](../../../configs/perception/sync_tracking_v1.yaml) · [Runtime](../../architecture/05_MUJOCO_RUNTIME.md)
 
+> **Cập nhật cảm biến clean ngày 2026-12-04.** Các fixture tracker ban đầu dùng profile của lượt nghiệm thu. Hồi quy với cảm biến clean sau bản sửa tách cụm LiDAR đạt 8/8 ca và 0 track ảo ở góc khuất. [Quyết định mô phỏng clean](../../research/RESEARCHER_DECISION_REGISTER.md#cảm-biến-clean-và-dead-reckoning)
+
 ## Kết luận
 
 **`PASS` cho cổng Local của TASK 09.06 (cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`; cấu hình đồng bộ/tracking tùy chọn `sync_tracking_v1.yaml` và quy ước gộp visibility giữ trạng thái `PROVISIONAL_LOCAL` chờ phê duyệt researcher).** Đã hoàn thiện toàn bộ 4 gói công việc của TASK 09.06 theo đúng ranh giới kiến trúc (`src/narrow_nav/perception/` độc lập MuJoCo và không đọc GT; `src/narrow_nav/dataset/` chỉ dành cho GT/QA ngoại tuyến):
@@ -96,3 +98,19 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl \
   - Bộ điều khiển MPPI baseline (tiêu thụ `PolicyObservationView`, không dùng WM, không đọc GT) và trace MPPI P2.3 thuộc **TASK 09.07 – 09.08**.
   - Đóng gói cửa sổ dữ liệu `[21, ...]`, `[20, 3]`, `[30, ...]` và lưu shard bền vững thuộc **TASK 09.11 – 09.12**.
 - **Trạng thái kết thúc:** **`PASS`** (cổng Local; sẵn sàng bàn giao `PolicyObservationView`, `CausalSensorSynchronizer`, `SensorCalibrationBundle` và `SensorHumanTracker` cho **TASK 09.07**).
+
+## Kiểm chứng tracker với cảm biến clean ngày 2026-12-04
+
+Ca góc khuất có năm tia liên tiếp ở hai mặt tường. Một tia nằm trên mặt thứ nhất và bốn tia nằm trên mặt còn lại. Bộ tách cũ bỏ qua cụm dưới tám điểm, nên hình dạng gộp qua góc bị phân loại thành người. Bộ tách hiện dùng các tia kề nhau để phát hiện góc gấp trong cụm từ năm đến bảy điểm. Bộ lọc đường thẳng loại các đoạn tường sau khi tách, sử dụng duy nhất số đo LiDAR. Kiểm thử T06 xác nhận 0 phát hiện thô và 0 track trong cả sáu mốc góc khuất. Trong ca đối đầu, precision là 100%, recall là 95,2% và không có ID switch.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/simulation/test_d435i_depth.py tests/simulation/test_teleop_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/simulation/test_proprioception_09_05.py \
+  tests/simulation/test_sync_tracking_09_06.py tests/simulation/test_engine_lifecycle.py \
+  tests/unit/test_module_dependencies.py
+```
+
+Kết quả: 58 ca đạt trên MuJoCo 4.0.0 với EGL.

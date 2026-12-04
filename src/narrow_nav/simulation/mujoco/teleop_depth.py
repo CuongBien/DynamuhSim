@@ -46,8 +46,8 @@ from .depth_camera import DepthCamera
 # A concrete environment when no override is given. User overrides of the same
 # key replace these. A long budget keeps the session from truncating at 20 s.
 DEFAULT_OVERRIDES = (
-    "worlds=corridor_090",
-    "scenarios=corridor_090",
+    "worlds=corridor_120",
+    "scenarios=corridor_120",
     "robots=mecanum_robot",
     "experiments.duration_ns=600000000000",
 )
@@ -407,11 +407,10 @@ class TeleopDepthViewer:
             np.repeat(valid[::-1, :, None], 3, axis=-1).astype(np.uint8) * 255,
             colorize_depth_error(depth - reference, valid & reference_valid, 0.1)[::-1],
         )
-        mode = "noisy" if sample.source == "d435i_noisy" else "ideal"
         capture_s = sample.capture_time_ns / NS_PER_SECOND
         summary = f"{valid.mean():.1%} / {self._nearest_at_centre(depth)}"
         self._sensor_labels = (
-            f"D435i {mode}\nFill / centre",
+            "D435i clean\nFill / centre",
             f"#{sample.sample_index} @ {capture_s:.3f} s\n{summary}",
         )
 

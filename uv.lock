@@ -683,6 +683,9 @@ human-models = [
 human-orca = [
     { name = "pyrvo2" },
 ]
+navigation = [
+    { name = "shapely" },
+]
 sim = [
     { name = "mujoco" },
 ]
@@ -699,8 +702,9 @@ requires-dist = [
     { name = "pyrvo2", marker = "extra == 'human-orca'", git = "https://github.com/sybrenstuvel/Python-RVO2.git?rev=c2c46ba8d59556aa10faf03479293236efea154d" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4,<10" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.11,<1" },
+    { name = "shapely", marker = "extra == 'navigation'", specifier = "==2.2.0" },
 ]
-provides-extras = ["dev", "sim", "human-models", "human-orca", "human-jupedsim", "human-all"]
+provides-extras = ["dev", "sim", "navigation", "human-models", "human-orca", "human-jupedsim", "human-all"]
 
 [[package]]
 name = "numpy"

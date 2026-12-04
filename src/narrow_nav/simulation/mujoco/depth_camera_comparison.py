@@ -9,10 +9,7 @@ from webbrowser import open as open_browser
 import mujoco
 import numpy as np
 
-from narrow_nav.core.seed import derive_seed
-
 from ..configuration import compose_config
-from ..d435i_noise import D435iNoiseModel
 from ..depth_report import png_data_url
 from ..world_builder import build_world
 from .depth_camera import DepthCamera
@@ -62,10 +59,6 @@ def render_cases(config_dir: Path) -> dict:
             mocap_id = actor.mocapid.item()
             camera = DepthCamera(model, f"{world.scene.robot.entity_id}/depth_camera")
             rgb_camera_id = model.camera(f"{world.scene.robot.entity_id}/rgb_camera").id
-            noise = D435iNoiseModel(profile.calibration, profile.noise)
-            depth_seed = derive_seed(
-                world.episode.episode_seed, "sensor", "sensor.depth"
-            )
             context = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_100)
             try:
                 for distance in DISTANCES_M:
@@ -79,10 +72,10 @@ def render_cases(config_dir: Path) -> dict:
                     rgb_pixels = np.frombuffer(rgb.pixels, dtype=np.uint8).reshape(
                         rgb.height, rgb.width, 3
                     )
-                    noise.reset(depth_seed)
-                    measured, _ = noise.apply(clean[::-1])
                     depth = colorize_depth(
-                        measured, profile.noise.min_depth_m, profile.noise.max_depth_m
+                        clean[::-1],
+                        profile.noise.min_depth_m,
+                        profile.noise.max_depth_m,
                     )
                     cases.append(
                         {
@@ -238,7 +231,7 @@ function render() {
     name.textContent = description;
     const frames = document.createElement('div');
     frames.className = 'frames';
-    frames.append(panel('RGB', item.rgb, description), panel('Depth có mô hình nhiễu', item.depth, description));
+    frames.append(panel('RGB', item.rgb, description), panel('Depth clean', item.depth, description));
     card.append(name, frames);
     return card;
   }));

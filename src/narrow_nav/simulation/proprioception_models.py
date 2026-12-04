@@ -1,6 +1,6 @@
 """Noise models and dead-reckoning EKF odometry estimator (engine-independent).
 
-OdometryEstimator consumes strictly noisy onboard measurements (wheel encoder
+OdometryEstimator consumes only onboard measurements (wheel encoder
 angular velocities and optional IMU gyro Z) and never receives privileged ground
 truth poses.
 """
@@ -18,7 +18,7 @@ from .robot_controller import DriveProfile
 
 
 class ImuNoiseModel:
-    """6-axis IMU bias random walk + additive Gaussian white noise."""
+    """Optional offline IMU bias random walk and Gaussian white noise."""
 
     def __init__(self, config: ImuConfig) -> None:
         self.config = config
@@ -48,7 +48,7 @@ class ImuNoiseModel:
             return clean_imu.astype(np.float64, copy=True)
         rng = self._rng
         if rng is None:
-            raise RuntimeError("reset IMU noise before capture")
+            raise RuntimeError("reset IMU noise before applying augmentation")
         if dt_s > 0:
             root_dt = sqrt(dt_s)
             if cfg.accel_bias_walk_sigma > 0:
@@ -76,7 +76,7 @@ class ImuNoiseModel:
 
 
 class WheelEncoderNoiseModel:
-    """Wheel angular-velocity encoder noise with systematic Mecanum slip (2-5%)."""
+    """Optional offline wheel encoder perturbation with scale bias and jitter."""
 
     def __init__(self, config: WheelEncoderConfig, num_wheels: int) -> None:
         self.config = config
@@ -110,7 +110,7 @@ class WheelEncoderNoiseModel:
             return clean_wheels_radps.astype(np.float64, copy=True)
         rng = self._rng
         if rng is None:
-            raise RuntimeError("reset wheel encoder noise before capture")
+            raise RuntimeError("reset wheel encoder noise before applying augmentation")
         jitter = (
             rng.normal(0.0, cfg.slip_jitter_sigma, size=self._num_wheels)
             if cfg.slip_jitter_sigma > 0

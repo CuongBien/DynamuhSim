@@ -8,52 +8,35 @@ Chạy từ thư mục gốc dự án trong phiên desktop có màn hình. Mỗi
 cd ~/nav_ws
 ```
 
-Danh sách gồm ba hành lang cố định, ba mức bệnh viện và 21 tổ hợp bề rộng cho `blind_corner`, `passing_bay` và các scenario trường học. Các world `arena_obstacle`, `arena_dataset` và `arena_rvo2` nằm ngoài danh sách. Bề rộng hành lang đo giữa hai mặt tường ở đoạn trống. Chỉ các mục có `corridor_width` mới dùng preset. [Chi tiết về hình học và các bố cục dùng chung](architecture/04_MUJOCO_MODELING.md#ngữ-cảnh-bề-rộng-hành-lang)
+Danh sách gồm hành lang cố định `corridor_120`, ba mức bệnh viện, `blind_corner`, `passing_bay` (gốc và `corridor_width=w120`) và ba môi trường tham số chuẩn (`corridor_i`, `corridor_l`, `intersection`). Mọi môi trường hành lang đang hoạt động đều thỏa ngưỡng đi song song tối thiểu $W_{\min} = 2(0{,}18) + 2(0{,}25) + 0{,}30 = 1{,}16\text{ m}$. Các môi trường hẹp hơn (`corridor_070`, `corridor_090`, nhóm `school_*` 1,08 m và preset `w070`, `w090`) được lưu trữ trong [`restore/`](../restore/README.md). Các world `arena_obstacle`, `arena_dataset` và `arena_rvo2` nằm trong danh sách teleop. Bề rộng hành lang đo giữa hai mặt tường ở đoạn trống. Chỉ các mục có `corridor_width` mới dùng preset. [Chi tiết về hình học và các bố cục dùng chung](architecture/04_MUJOCO_MODELING.md#ngữ-cảnh-bề-rộng-hành-lang)
 
 ## Góc khuất và hốc tránh
 
 ### `blind_corner`
 
-Hành lang chữ L với hai nhánh cùng bề rộng. Hốc nhường đường có miệng rộng 1,20 m và sâu 1,10 m, mở về phía +Y trước góc rẽ. Tâm miệng hốc ở X = 1,20 m.
+Hành lang chữ L với hai nhánh cùng bề rộng (gốc 1,60 m). Hốc nhường đường có miệng rộng 1,20 m và sâu 1,10 m, mở về phía +Y trước góc rẽ. Tâm miệng hốc ở X = 1,20 m.
 
 ```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=blind_corner scenarios=blind_corner robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=blind_corner scenarios=blind_corner robots=mecanum_robot corridor_width=w090
+# Gốc 1,60 m
+.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=blind_corner scenarios=blind_corner robots=mecanum_robot
 # 1,20 m
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=blind_corner scenarios=blind_corner robots=mecanum_robot corridor_width=w120
 ```
 
 ### `passing_bay`
 
-Hành lang có hốc tránh rộng thêm 1,00 m.
+Hành lang có hốc tránh rộng thêm 1,00 m (gốc 1,40 m).
 
 ```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=passing_bay scenarios=passing_bay robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=passing_bay scenarios=passing_bay robots=mecanum_robot corridor_width=w090
+# Gốc 1,40 m
+.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=passing_bay scenarios=passing_bay robots=mecanum_robot
 # 1,20 m
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=passing_bay scenarios=passing_bay robots=mecanum_robot corridor_width=w120
 ```
 
 ## Hành lang thẳng 30 m
 
-Hai tường dọc và hai tường đầu tạo một hành lang có bề rộng cố định theo ID.
-
-### `corridor_070` · 0,70 m
-
-```bash
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=corridor_070 scenarios=corridor_070 robots=mecanum_robot
-```
-
-### `corridor_090` · 0,90 mnày là theo hướng computer vision hướng này ở vn khá là kén tìm mấy kcn chắc là có bên ngoài đa số là LLM thôi
-
-
-```bash
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=corridor_090 scenarios=corridor_090 robots=mecanum_robot
-```
+Hai tường dọc và hai tường đầu tạo một hành lang có bề rộng cố định theo ID. (`corridor_070` và `corridor_090` đã chuyển vào [`restore/`](../restore/README.md).)
 
 ### `corridor_120` · 1,20 m
 
@@ -95,102 +78,21 @@ Mở cận một người ngồi chờ trên ghế phía hành lang.
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-human hospital_waiting_n_01_1 worlds=hospital_hard scenarios=hospital_hard robots=mecanum_robot
 ```
 
-## Trường học
-
-### `school_arena`
-
-Bố cục trường lớn, 8 người trong scenario.
-
-```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena scenarios=school_arena robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena scenarios=school_arena robots=mecanum_robot corridor_width=w090
-# 1,20 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena scenarios=school_arena robots=mecanum_robot corridor_width=w120
-```
-
-### `school_arena_1`
-
-Hành lang thẳng với 8 hốc nhường đường. Scenario chỉ có robot.
-
-```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_1 scenarios=school_arena_1 robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_1 scenarios=school_arena_1 robots=mecanum_robot corridor_width=w090
-# 1,20 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_1 scenarios=school_arena_1 robots=mecanum_robot corridor_width=w120
-```
-
-### `school_arena_hunav`
-
-Dùng cùng hình học với `school_arena`, giữ scenario riêng.
-
-```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_hunav scenarios=school_arena_hunav robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_hunav scenarios=school_arena_hunav robots=mecanum_robot corridor_width=w090
-# 1,20 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_arena_hunav scenarios=school_arena_hunav robots=mecanum_robot corridor_width=w120
-```
-
-### `school_floor`
-
-Bố cục trường lớn có cầu thang và 10 người trong scenario.
-
-```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor robots=mecanum_robot corridor_width=w090
-# 1,20 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor robots=mecanum_robot corridor_width=w120
-```
-
-### `school_floor_baseline`
-
-Cùng bố cục `school_floor`, chỉ có robot.
-
-```bash
-# 0,70 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot corridor_width=w070
-# 0,90 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot corridor_width=w090
-# 1,20 m
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot corridor_width=w120
-```
-
-## Kiểm tra thêm ở `school_floor`
-
-Mở cận hốc nhường đường A01 ở bề rộng 0,70 m.
-
-```bash
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-bay a_01 worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot corridor_width=w070
-```
-
-Chạy 1.000 bước vật lý với lệnh tiến cố định trong cùng cấu hình. Lệnh này chạy headless và in kết quả ra terminal.
-
-```bash
-env -u DISPLAY -u WAYLAND_DISPLAY .venv/bin/python -m narrow_nav.simulation.smoke --ticks 40 --vx 0.35 worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot corridor_width=w070
-```
-
 ## Ba môi trường tham số chuẩn (Ngã 4, Chữ L, Chữ I)
 
-Ba cặp `worlds`/`scenarios` chuẩn dùng tham số `worlds.width_m` (`0.9`, `1.5`, `2.1` m) và `worlds.length_m` (`5`, `10`, `15`, `20` m), tổng cộng 36 tổ hợp:
+Ba cặp `worlds`/`scenarios` chuẩn dùng tham số `worlds.width_m` (`1.2`, `1.5`, `2.1` m — thỏa ngưỡng đi song song $\ge 1{,}16\text{ m}$) và `worlds.length_m` (`5`, `10`, `15`, `20` m), tổng cộng 36 tổ hợp:
 
-- `corridor_i`: hành lang thẳng chữ I, dài `worlds.length_m`, rộng `worlds.width_m`.
-- `corridor_l`: hành lang chữ L (hai nhánh Tây và Bắc vuông góc tại `(0, 0)`), mỗi nhánh dài `worlds.length_m`, rộng `worlds.width_m`.
-- `intersection`: giao lộ ngã 4 đối xứng tại `(0, 0)`, mỗi nhánh dài `worlds.length_m`, rộng `worlds.width_m`.
+- `corridor_i`: hành lang thẳng chữ I, dài `worlds.length_m`, rộng `worlds.width_m` (mặc định `1,5 m`).
+- `corridor_l`: hành lang chữ L (hai nhánh Tây và Bắc vuông góc tại `(0, 0)`), mỗi nhánh dài `worlds.length_m`, rộng `worlds.width_m` (mặc định `1,5 m`).
+- `intersection`: giao lộ ngã 4 đối xứng tại `(0, 0)`, mỗi nhánh dài `worlds.length_m`, rộng `worlds.width_m` (mặc định `1,5 m`).
 
 Ví dụ mở một cấu hình cụ thể trong viewer, lái bằng teleop D435i, hoặc kiểm tra headless với `smoke`:
 
 ```bash
-# Giao lộ ngã 4 · rộng 0,9 m · mỗi nhánh dài 5 m
+# Giao lộ ngã 4 · rộng 1,2 m · mỗi nhánh dài 5 m
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world \
   worlds=intersection scenarios=intersection robots=mecanum_robot \
-  worlds.width_m=0.9 worlds.length_m=5.0
+  worlds.width_m=1.2 worlds.length_m=5.0
 
 # Hành lang chữ L · teleop + D435i · rộng 1,5 m · mỗi nhánh dài 15 m
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i \
@@ -206,7 +108,7 @@ Chạy lần lượt toàn bộ 36 tổ hợp (mở viewer từng môi trường
 
 ```bash
 for env_name in intersection corridor_l corridor_i; do
-  for w in 0.9 1.5 2.1; do
+  for w in 1.2 1.5 2.1; do
     for l in 5 10 15 20; do
       echo "=== $env_name | width=${w}m | length=${l}m ==="
       .venv/bin/python -m narrow_nav.simulation.mujoco.view_world \
@@ -221,7 +123,7 @@ Chạy kiểm tra headless toàn bộ 36 tổ hợp qua `smoke`:
 
 ```bash
 for env_name in intersection corridor_l corridor_i; do
-  for w in 0.9 1.5 2.1; do
+  for w in 1.2 1.5 2.1; do
     for l in 5 10 15 20; do
       echo "=== $env_name | width=${w}m | length=${l}m ==="
       env -u DISPLAY -u WAYLAND_DISPLAY .venv/bin/python -m narrow_nav.simulation.smoke \

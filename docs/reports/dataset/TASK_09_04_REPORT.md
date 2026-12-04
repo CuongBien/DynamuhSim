@@ -1,8 +1,12 @@
 # TASK 09.04 · Mô phỏng Depth D435i và LiDAR 2D (P2.2)
 
-> **Profile thu hiện hành (2026-11-29).** Intel RealSense D435i VGA thu Depth và RGB ở `640×480`, chung lịch mặc định `30 fps` và trễ công bố `40 ms`. Tâm quang học Depth cao `0,50 m` và trục nhìn hướng lên `5°`. Hai camera dùng nội chuẩn riêng và ngoại chuẩn theo D435i tham chiếu. Các kết quả bên dưới giữ cấu hình của lượt kiểm thử đã ghi. [Quyết định D04](../../research/RESEARCHER_DECISION_REGISTER.md#d04-vga--độ-phân-giải-và-nhịp-thu-depthrgb) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
+> **Bản ghi D435i hiện hành (2026-12-04).** Mọi profile thu đồng thời RGB–Depth clean `640×480`. Recorder lưu RGB uint8, Depth uint16 mm, mask, hiệu chuẩn và timestamp trong định dạng NPZ nén lossless. Tiền xử lý mô hình được quản lý bằng YAML dùng chung với robot. Các kết quả bên dưới giữ cấu hình và model version của từng lượt kiểm thử đã ghi. [ADR-0008](../../decisions/ADR-0008-native-rgbd-archive.md) · [Profile và lệnh thu](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480)
 
-> **LiDAR hiện hành theo D05.** C1M1 dùng `500` tia, `0,72°/tia`, `10 Hz`, `0,05–8,0 m` và `σ = 0,015 m`. Bốn trụ camera che `12/500` tia. Phần từ Kết luận đến bàn giao ghi kết quả nghiệm thu profile thử nghiệm trước D05. Xem cập nhật C1M1 ở cuối báo cáo hoặc [thiết kế runtime](../../architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1).
+> **LiDAR ở lượt kiểm định D05.** C1M1 dùng `500` tia, `0,72°/tia`, `10 Hz`, `0,05–8,0 m` và `σ = 0,015 m`. Bốn trụ camera che `12/500` tia. Phần từ Kết luận đến bàn giao ghi kết quả nghiệm thu profile thử nghiệm trước D05. Xem cập nhật C1M1 ở cuối báo cáo hoặc [thiết kế runtime](../../architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1).
+
+> **D04-CLEAN (2026-12-04).** Các profile D435i hiện thu toàn bộ Depth và RGB8 clean. Mô hình disparity dưới đây thuộc lượt đo cũ và hiện chỉ dùng ngoại tuyến khi training. [Quyết định áp dụng](../../research/RESEARCHER_DECISION_REGISTER.md#d04-clean--thu-ảnh-clean-và-thêm-nhiễu-khi-huấn-luyện)
+
+> **Cập nhật cảm biến clean ngày 2026-12-04.** LiDAR hiện công bố quét clean. Gaussian và dropout trong báo cáo là dữ liệu lịch sử hoặc mô hình offline. Giữ nguyên vùng mù do trụ, dải đo và lịch quét. [Quyết định mô phỏng clean](../../research/RESEARCHER_DECISION_REGISTER.md#cảm-biến-clean-và-dead-reckoning)
 
 ## Kết luận
 
@@ -110,7 +114,7 @@ git diff --check
   - Độ chính xác đo khoảng cách **`±30 mm`** (`range_sigma_m = 0,015 m` tại `2σ`), độ phân giải `15 mm`, dropout `1,5%`.
   - Vỏ vật lý MJCF cập nhật đúng kích thước **`55,6 × 55,6 × 41,3 mm`**, khối lượng **`110 g`** (`0,110 kg`), mặt phẳng quét `base_scan_origin` giữ nguyên cao `0,20 m` và nằm kín bên trong footprint vật lý Mecanum.
 
-### Hồi quy khi đồng bộ tài liệu ngày 2026-12-04
+### Hồi quy khi đồng bộ hình học và profile ngày 2026-12-04
 
 Trên MuJoCo 4.0.0 với EGL, **35 test đạt**, gồm recorder Depth–RGB VGA, lịch thu và trễ, teleop Depth, góc quét và vùng mù C1M1, tích hợp năm cảm biến và hiệu chuẩn. Lệnh chạy từ gốc repository với binding ORCA đã build trong workspace.
 
@@ -122,4 +126,77 @@ env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
   tests/simulation/test_exteroception_09_04.py \
   tests/simulation/test_proprioception_09_05.py::test_t09_passive_control_regression_and_full_p22_stack \
   tests/simulation/test_sync_tracking_09_06.py::test_t04_calibration_transforms_projection_and_pointgoal_roundtrip
+```
+
+### Kiểm chứng D04-CLEAN ngày 2026-12-04
+
+Recorder `full_p22_vga` xuất bốn cặp RGB8–Depth VGA trong một episode fixture `100 ms`. Mọi pixel Depth hợp lệ khớp từng giá trị với tham chiếu renderer. Mẫu giữ mask dải đo và trễ `40 ms`. Metadata ghi `d435i_clean_v1` với seed/RNG camera là `null`. LiDAR tiếp tục dùng cấu hình nhiễu riêng.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/simulation/test_d435i_depth.py tests/simulation/test_teleop_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/simulation/test_proprioception_09_05.py \
+  tests/simulation/test_sync_tracking_09_06.py
+```
+
+Kết quả `49 passed, 1 failed` trên MuJoCo 4.0.0 với EGL. T06 của 09.06 có precision `26,3%` với ngưỡng `85%`. Ca đối chứng dùng mã và cấu hình tại `1f502637` cho cùng precision. Các suite MPPI 09.07–09.09 dừng lúc import vì môi trường thiếu Shapely.
+
+## Kiểm định lưu RGB–Depth gốc ngày 2026-12-04
+
+**61 test pass** và smoke recorder MuJoCo/EGL pass. Smoke ghi bốn cặp RGB–Depth native, đọc đúng RGB8 và Depth uint16 mm, xác nhận mốc capture 100 ms và công bố 140 ms của mẫu cuối, dựng tensor 160×128 từ archive và tạo báo cáo SVG. Suite kiểm RGB round-trip, giới hạn lượng tử Depth, đọc Depth v1, mask, hình học camera, đồng bộ, tracking, MPPI và tái lập common prefix. Test tiền xử lý đối chiếu đầu vào archive với Z16 theo đường suy luận. Việc chạy trên D435i vật lý và tích hợp trainer World Model thuộc các lần triển khai tương ứng. [Hợp đồng và API](../../MUJOCO_D435I_DEPTH.md)
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl .venv/bin/python \
+  -m narrow_nav.simulation.record_depth --report --output-root "$(mktemp -d)" \
+  robots=mecanum_robot sensors=d435i_vga worlds=corridor_090 scenarios=corridor_090 \
+  simulation.human_visuals=proxy experiments.duration_ns=100000000
+
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/dataset/test_rgbd_preprocessing.py tests/simulation/test_d435i_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/simulation/test_proprioception_09_05.py \
+  tests/simulation/test_teleop_depth.py tests/simulation/test_sync_tracking_09_06.py \
+  tests/unit/test_module_dependencies.py \
+  tests/simulation/test_mppi_baseline_09_07.py::test_t01_empty_route_navigation \
+  tests/simulation/test_action_branching_09_09.py::test_t02_common_prefix_parity_physics_sensors_tracker_and_controller
+
+.venv/bin/ruff check .
+git diff --check
+```
+
+### Đầu vào training 256×256
+
+Researcher chốt đầu vào ảnh mô hình `256×256` và tự chọn phép biến đổi khi training. YAML ghi kích thước đích với `geometry: null`. Lượt kiểm định ở trên dùng tensor 160×128 của cấu hình thử tại thời điểm đó. Sau khi cập nhật, 28 test liên quan đạt. Lệnh recorder MuJoCo/EGL vẫn ghi đủ 4 cặp nguồn RGB uint8 và Depth uint16 mm ở lưới `640×480`. [Hợp đồng training](../../tasks/dataset/TASK_09_12.md)
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/dataset/test_rgbd_preprocessing.py tests/simulation/test_d435i_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/unit/test_module_dependencies.py
+```
+
+## Kiểm chứng archive native đa cảm biến
+
+**50 test đạt trên MuJoCo/EGL**. Kiểm hồi quy common prefix 09.09 cũng đạt trong lượt chạy tích hợp có 51 test. Fixture archive mở lại từng stream, kiểm RGB/Depth/LiDAR cho kết quả visibility độc lập tại mốc chụp, kiểm mẫu IMU công bố sau terminal vẫn được lưu, và dựng D6/D16 downstream sau khi căn nhân quả. Policy view từ chối visibility GT.
+
+Smoke native 1 giây dùng người hoạt động và twist cố định. Archive ghi 31 cặp RGB–Depth, 11 mẫu LiDAR, 101 mẫu cho mỗi stream IMU, encoder và odometry, 20 khoảng lệnh và 21 snapshot GT control. Đây là kiểm định recorder native. Giao thức thu production bằng runner MPPI và ablation mô hình thuộc các phần triển khai tương ứng. [Schema archive](../../schemas/EPISODE_SCHEMA.md#archive-raw-đa-cảm-biến) · [Điểm nối training](../../tasks/dataset/TASK_09_12.md#điểm-nối-từ-archive-đến-training)
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl .venv/bin/python \
+  -m narrow_nav.simulation.record_depth --active-humans --vx 0.20 \
+  --output-root "$(mktemp -d)" \
+  robots=mecanum_robot sensors=full_p22_vga worlds=corridor_090 scenarios=corridor_090 \
+  'simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]' \
+  experiments.duration_ns=1000000000
+
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/dataset/test_rgbd_preprocessing.py tests/simulation/test_d435i_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/simulation/test_proprioception_09_05.py \
+  tests/simulation/test_sync_tracking_09_06.py tests/unit/test_module_dependencies.py
 ```

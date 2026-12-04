@@ -24,6 +24,7 @@ from narrow_nav.simulation.depth_config import (
     DEPTH_SENSOR_ID,
     DepthCalibration,
     DepthCameraConfig,
+    PinholeCalibration,
     depth_optical_rotation,
 )
 from narrow_nav.simulation.lidar_config import (
@@ -367,7 +368,7 @@ def depth_pixel_to_optical(
 
 def optical_to_depth_pixel(
     points_optical: np.ndarray,
-    calibration: DepthCalibration,
+    calibration: PinholeCalibration,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Project ``depth_optical`` XYZ point(s) into ``(u, v, z_opt)`` pixel coordinates."""
     pts = np.asarray(points_optical, dtype=np.float64)

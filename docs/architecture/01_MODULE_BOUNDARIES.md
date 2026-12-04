@@ -16,7 +16,7 @@ Runtime có bộ điều phối episode, điều khiển drivetrain, adapter MuJ
 
 Entry point dự kiến tại `scripts/simulation/` resolve cấu hình, tạo adapter, robot policy và human backend, rồi truyền chúng qua các cổng của `core` vào bộ điều phối. `experiments/` lưu định nghĩa thực nghiệm và kế hoạch chạy. `runs/<run_id>/` chứa output của từng lần chạy. [Quy tắc phụ thuộc](03_DEPENDENCY_RULES.md)
 
-Entry point `simulation.record_depth` ghi episode D435i từ API runtime. Adapter áp nhiễu ngay sau render. Runtime công bố mẫu đo trong `Observation` và frame sạch qua cổng kiểm định riêng. Recorder lưu hai kênh riêng dưới run. [Thu depth D435i](../MUJOCO_D435I_DEPTH.md)
+Entry point `simulation.record_depth` ghi stream gốc, lệnh, đích và bản đồ từ API runtime. Nó ghi GT và visibility tại mốc capture qua cổng archive đặc quyền. Adapter áp mask dải đo cho Depth và công bố tham chiếu renderer qua cổng QA riêng. Recorder lưu RGB8 và Depth uint16 mm lossless, kèm timestamp và hiệu chuẩn. `dataset.rgbd_preprocessing` là helper downstream tùy chọn. Training chọn phép biến đổi và cấu hình feature qua ablation. Robot dùng lại tiền xử lý của cấu hình đã chọn. [Thu RGB–Depth D435i](../MUJOCO_D435I_DEPTH.md)
 
 ## Ranh giới tương lai
 

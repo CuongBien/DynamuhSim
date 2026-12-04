@@ -21,9 +21,11 @@ from narrow_nav.core.states import (
 from narrow_nav.core.types import ROBOT_BASE_FRAME
 from narrow_nav.perception.calibration import (
     SensorCalibrationBundle,
+    optical_to_depth_pixel,
     robot_base_to_depth_pixel,
 )
 from narrow_nav.perception.tracker import HumanTracksOutput
+from narrow_nav.simulation.depth_config import RgbCalibration
 from narrow_nav.simulation.world_geometry import WorldCollision
 
 from .ground_truth import _segment_clear_of_walls
@@ -99,6 +101,53 @@ def _lateral_probe_points(
         (cx + px * lat, cy + py * lat),
         (cx - px * lat, cy - py * lat),
     )
+
+
+def compute_rgb_gt_visibility(
+    collision: WorldCollision,
+    truth: GroundTruthState,
+    calibration: SensorCalibrationBundle,
+    rgb: RgbCalibration,
+    *,
+    human_radius_m: float,
+    sample_heights_m: tuple[float, ...] = (0.45, 0.85, 1.25),
+) -> tuple[str, ...]:
+    """Approximate geometric RGB visibility using its own optical frame."""
+    depth_rotation, depth_position = calibration.base_to_depth_optical.as_arrays()
+    rgb_rotation = depth_rotation @ rgb.rotation_to_depth
+    rgb_position = depth_position + depth_rotation @ rgb.translation_to_depth_m
+    pose = truth.robot.pose
+    origin = _robot_base_xy_to_world(
+        pose.x, pose.y, pose.yaw, *rgb_position[:2]
+    )
+    reasons = []
+    for human in truth.humans:
+        others = [
+            (other.pose.x, other.pose.y, human_radius_m)
+            for other in truth.humans
+            if other.entity_id != human.entity_id
+        ]
+        reason = "outside_fov"
+        for probe in _lateral_probe_points(
+            origin, (human.pose.x, human.pose.y), human_radius_m, 0.6
+        ):
+            bx, by = _world_xy_to_robot_base(pose.x, pose.y, pose.yaw, *probe)
+            points = (np.array([(bx, by, z) for z in sample_heights_m]) - rgb_position) @ rgb_rotation
+            u, v, z = optical_to_depth_pixel(points, rgb)
+            in_view = (z > 0) & (u >= 0) & (u < rgb.width) & (v >= 0) & (v < rgb.height)
+            if not np.any(in_view):
+                continue
+            if not _segment_clear_of_walls(collision, origin, probe, samples=80):
+                if reason == "outside_fov":
+                    reason = "occluded_by_wall"
+                continue
+            if not _segment_clear_of_other_humans(origin, probe, others):
+                reason = "occluded_by_human"
+                continue
+            reason = "visible"
+            break
+        reasons.append(reason)
+    return tuple(reasons)
 
 
 def compute_calibrated_gt_visibility(

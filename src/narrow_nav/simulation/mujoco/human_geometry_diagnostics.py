@@ -453,13 +453,13 @@ def _draw_circle(
 def render_lidar_panel_rgb(
     clean_ranges: np.ndarray | None,
     clean_valid: np.ndarray | None,
-    noisy_ranges: np.ndarray | None,
-    noisy_valid: np.ndarray | None,
+    observed_ranges: np.ndarray | None,
+    observed_valid: np.ndarray | None,
     *,
     max_display_m: float = 5.0,
     size: int = 256,
 ) -> np.ndarray:
-    """Render top-down polar 2D LiDAR comparison (+X up, +Y left; cyan=clean, orange=noisy)."""
+    """Render top-down polar 2D LiDAR comparison (+X up, +Y left; cyan=reference, orange=observed)."""
     img = np.full((size, size, 3), (18, 22, 28), dtype=np.uint8)
     cx = cy = size // 2
     scale = (size * 0.45) / max_display_m
@@ -489,13 +489,13 @@ def render_lidar_panel_rgb(
                 if 1 <= px < size - 1 and 1 <= py < size - 1:
                     img[py - 1 : py + 2, px - 1 : px + 2] = (40, 225, 240)
 
-    # Draw noisy measured hits (bright orange)
-    if noisy_ranges is not None and noisy_valid is not None:
-        n = len(noisy_ranges)
+    # Draw observed hits (bright orange)
+    if observed_ranges is not None and observed_valid is not None:
+        n = len(observed_ranges)
         angles = np.arange(n, dtype=np.float64) * (2.0 * pi / n)
         for idx in range(n):
-            if noisy_valid[idx]:
-                r = min(float(noisy_ranges[idx]), max_display_m)
+            if observed_valid[idx]:
+                r = min(float(observed_ranges[idx]), max_display_m)
                 px = round(cx - r * sin(angles[idx]) * scale)
                 py = round(cy - r * cos(angles[idx]) * scale)
                 if 0 <= px < size and 0 <= py < size:
@@ -550,7 +550,7 @@ def compose_view5_panel(
     *,
     robot_rgb: np.ndarray | None,
     clean_depth_rgb: np.ndarray | None,
-    noisy_depth_rgb: np.ndarray | None,
+    observed_depth_rgb: np.ndarray | None,
     valid_mask_rgb: np.ndarray | None,
     lidar_rgb: np.ndarray | None,
     bev_rgb: np.ndarray | None,
@@ -566,7 +566,7 @@ def compose_view5_panel(
     tiles = [
         robot_rgb,
         clean_depth_rgb,
-        noisy_depth_rgb,
+        observed_depth_rgb,
         valid_mask_rgb,
         lidar_rgb,
         bev_rgb,
@@ -1630,7 +1630,7 @@ class HumanGeometrySession:
         context: mujoco.MjrContext,
         robot_depth_camera: DepthCamera,
     ) -> dict[str, Any]:
-        """Extract strictly same-timestamp RGB, clean/noisy Depth, mask, LiDAR, and GT BEV."""
+        """Extract strictly same-timestamp RGB, reference and observed Depth, mask, LiDAR, and GT BEV."""
         truth = self.engine.get_ground_truth()
         collision = self.engine._loaded.collision
         obs = self.last_observation
@@ -1645,9 +1645,9 @@ class HumanGeometrySession:
         )
         robot_rgb = rgb_bottom_up[::-1].copy()
 
-        # 2. Clean & Noisy Depth from the official sensor pipeline (or fallback from direct render)
+        # 2. Reference and in-range Depth from the official sensor pipeline (or fallback from direct render)
         clean_depth_arr = None
-        noisy_depth_arr = None
+        observed_depth_arr = None
         valid_mask_arr = None
         clean_frames = self.engine.get_clean_depth() if self.enable_sensors else ()
         if clean_frames:
@@ -1661,26 +1661,26 @@ class HumanGeometrySession:
             )
             if depth_slot is not None and depth_slot.sample is not None:
                 mp = depth_slot.sample.payload
-                noisy_depth_arr = np.asarray(mp.values, dtype=np.float32).reshape(mp.shape)
+                observed_depth_arr = np.asarray(mp.values, dtype=np.float32).reshape(mp.shape)
                 valid_mask_arr = np.asarray(mp.valid_mask, dtype=bool).reshape(mp.shape)
-                noisy_depth_arr = np.where(valid_mask_arr, noisy_depth_arr, 0.0)
+                observed_depth_arr = np.where(valid_mask_arr, observed_depth_arr, 0.0)
 
         if clean_depth_arr is None:
             clean_depth_arr = raw_depth_bu[::-1].copy()
-        if noisy_depth_arr is None:
-            noisy_depth_arr = clean_depth_arr
+        if observed_depth_arr is None:
+            observed_depth_arr = clean_depth_arr
         if valid_mask_arr is None:
-            valid_mask_arr = (noisy_depth_arr >= 0.30) & (noisy_depth_arr <= 6.0)
+            valid_mask_arr = (observed_depth_arr >= 0.30) & (observed_depth_arr <= 6.0)
 
         clean_depth_rgb = colorize_depth(clean_depth_arr, 0.30, 6.0)
-        noisy_depth_rgb = colorize_depth(noisy_depth_arr, 0.30, 6.0)
+        observed_depth_rgb = colorize_depth(observed_depth_arr, 0.30, 6.0)
         valid_mask_rgb = (
             np.repeat(valid_mask_arr[:, :, None], 3, axis=-1).astype(np.uint8) * 255
         )
 
-        # 3. Clean & Noisy LiDAR 360 from official pipeline
+        # 3. Reference and observed LiDAR 360 from official pipeline
         clean_lidar_arr = clean_lidar_valid = None
-        noisy_lidar_arr = noisy_lidar_valid = None
+        observed_lidar_arr = observed_lidar_valid = None
         clean_scans = self.engine.get_clean_lidar() if self.enable_sensors else ()
         if clean_scans:
             cp = clean_scans[-1].payload
@@ -1692,10 +1692,10 @@ class HumanGeometrySession:
             )
             if lidar_slot is not None and lidar_slot.sample is not None:
                 lp = lidar_slot.sample.payload
-                noisy_lidar_arr = np.asarray(lp.values, dtype=np.float32)
-                noisy_lidar_valid = np.asarray(lp.valid_mask, dtype=bool)
+                observed_lidar_arr = np.asarray(lp.values, dtype=np.float32)
+                observed_lidar_valid = np.asarray(lp.valid_mask, dtype=bool)
         lidar_rgb = render_lidar_panel_rgb(
-            clean_lidar_arr, clean_lidar_valid, noisy_lidar_arr, noisy_lidar_valid
+            clean_lidar_arr, clean_lidar_valid, observed_lidar_arr, observed_lidar_valid
         )
 
         # 4. GT BEV 80x80 at the exact same tick (pose-dependent in articulated mode!)
@@ -1725,15 +1725,15 @@ class HumanGeometrySession:
             "timestamp_ns": truth.stamp.timestamp.time_ns,
             "robot_rgb": robot_rgb,
             "clean_depth_m": clean_depth_arr,
-            "noisy_depth_m": noisy_depth_arr,
+            "observed_depth_m": observed_depth_arr,
             "valid_mask": valid_mask_arr,
             "clean_depth_rgb": clean_depth_rgb,
-            "noisy_depth_rgb": noisy_depth_rgb,
+            "observed_depth_rgb": observed_depth_rgb,
             "valid_mask_rgb": valid_mask_rgb,
             "clean_lidar_m": clean_lidar_arr,
             "clean_lidar_valid": clean_lidar_valid,
-            "noisy_lidar_m": noisy_lidar_arr,
-            "noisy_lidar_valid": noisy_lidar_valid,
+            "observed_lidar_m": observed_lidar_arr,
+            "observed_lidar_valid": observed_lidar_valid,
             "lidar_rgb": lidar_rgb,
             "lidar_origin_world": lidar_origin,
             "gt_bev": bev_grid,
@@ -1868,8 +1868,8 @@ def render_offscreen_frame(
             show_lidar_rays=show_lidar_rays,
             lidar_origin_world=bundle["lidar_origin_world"],
             lidar_yaw_rad=truth.robot.pose.yaw,
-            lidar_ranges=bundle["noisy_lidar_m"],
-            lidar_valid=bundle["noisy_lidar_valid"],
+            lidar_ranges=bundle["observed_lidar_m"],
+            lidar_valid=bundle["observed_lidar_valid"],
             has_contact=any(m.robot_human_contact for m in measurements),
         )
 
@@ -1885,7 +1885,7 @@ def render_offscreen_frame(
                 main_rgb,
                 robot_rgb=bundle["robot_rgb"],
                 clean_depth_rgb=bundle["clean_depth_rgb"],
-                noisy_depth_rgb=bundle["noisy_depth_rgb"],
+                observed_depth_rgb=bundle["observed_depth_rgb"],
                 valid_mask_rgb=bundle["valid_mask_rgb"],
                 lidar_rgb=bundle["lidar_rgb"],
                 bev_rgb=bundle["bev_rgb"],

@@ -31,7 +31,7 @@ Nguồn gồm PBL6 DOCX (2), P1–P5, snapshot audit `eea92801ef7e653fbae0e37c95
 
 ## Kiểm tra profile camera theo TASK
 
-Yêu cầu lắp đặt nằm ở [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera). Profile [Intel RealSense D435i Depth–RGB VGA 640×480](../../MUJOCO_D435I_DEPTH.md#thu-ảnh-nguồn-640480) chạy mặc định `30 fps` và ngẩng `5°` với tâm Depth cao `0,50 m`. Hai ảnh có chung mốc chụp và nội chuẩn riêng. Ghi thông số đo riêng khi hiệu chuẩn rig thật. Kết quả kiểm định theo profile camera ngang tiếp tục là bằng chứng cho cấu hình cũ.
+Theo [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera), tâm Depth cao `0,50 m` và ngẩng `5°`. Mọi [profile D435i](../../MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến) thu cặp RGB–Depth clean gốc `640×480` và lưu RGB8, Depth uint16 mm nén lossless, kèm hiệu chuẩn và timestamp. Profile hậu tố VGA chạy mặc định `30 fps`. Ảnh `256×256` là cấu hình tham chiếu phía training. Phép biến đổi và feature do researcher chọn theo ablation rồi dùng lại khi triển khai robot. Augmentation chỉ chạy trên bản sao dùng cho train. Kết quả theo profile camera ngang tiếp tục là bằng chứng cho cấu hình cũ.
 
 | TASK | Kiểm tra khi áp dụng profile camera ngẩng |
 | --- | --- |

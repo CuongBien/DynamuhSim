@@ -20,7 +20,7 @@ from narrow_nav.simulation.mujoco.teleop_depth import (
 
 def test_user_overrides_replace_defaults_by_key():
     merged = merge_overrides(
-        ("worlds=corridor_090", "robots=mecanum_robot"), ("worlds=hospital_easy",)
+        ("worlds=corridor_120", "robots=mecanum_robot"), ("worlds=hospital_easy",)
     )
     assert merged == ["robots=mecanum_robot", "worlds=hospital_easy"]
 
@@ -62,13 +62,13 @@ def test_resize_rgb_buffer_packs_pixels_for_mujoco():
 
 def test_d435i_preview_uses_observation_and_retains_its_clean_pair():
     viewer = TeleopDepthViewer.__new__(TeleopDepthViewer)
-    viewer.depth_min_m, viewer.depth_max_m = 0.1, 6.0
+    viewer.depth_min_m, viewer.depth_max_m = 0.1, 8.0
     viewer._pending_clean_frames = {}
     measured = SensorPayload((2, 2), (1.0, 0.0, 2.0, 3.0), (True, False, True, True))
-    clean = SensorPayload((2, 2), (1.5, 1.0, 2.0, 2.5), (True,) * 4)
+    clean = SensorPayload((2, 2), (1.0, 7.0, 2.0, 3.0), (True,) * 4)
     sample = SensorObservation(
         "depth",
-        "d435i_noisy",
+        "d435i_ideal",
         "depth_optical",
         2,
         40_000_000,
@@ -87,7 +87,7 @@ def test_d435i_preview_uses_observation_and_retains_its_clean_pair():
     frames[:] = [CleanDepthFrame(3, 74_000_000, "depth_optical", measured)]
     viewer._update_sensor_preview(observation)
     preview = viewer._sensor_views
-    expected = colorize_depth(np.asarray(measured.values).reshape(2, 2), 0.1, 6.0)
+    expected = colorize_depth(np.asarray(measured.values).reshape(2, 2), 0.1, 8.0)
     np.testing.assert_array_equal(preview[0][::-1], expected)
     assert not np.array_equal(preview[0], preview[1])
     assert preview[2][-1, 1].sum() == 0

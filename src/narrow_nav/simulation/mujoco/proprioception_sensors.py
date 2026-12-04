@@ -19,19 +19,17 @@ from narrow_nav.core.types import NS_PER_SECOND
 from ..proprioception_config import (
     IMU_FRAME_ID,
     IMU_SENSOR_ID,
+    IMU_SOURCE,
     ODOMETRY_FRAME_ID,
     ODOMETRY_SENSOR_ID,
     WHEEL_ENCODER_FRAME_ID,
     WHEEL_ENCODER_SENSOR_ID,
+    WHEEL_ENCODER_SOURCE,
     ImuConfig,
     OdometryConfig,
     WheelEncoderConfig,
 )
-from ..proprioception_models import (
-    ImuNoiseModel,
-    OdometryEstimator,
-    WheelEncoderNoiseModel,
-)
+from ..proprioception_models import OdometryEstimator
 from ..robot_controller import DriveProfile
 
 
@@ -49,16 +47,9 @@ class ImuCapture:
     ) -> None:
         self._site_id = model.site(site_name).id
         self.profile = profile
-        self.noise = ImuNoiseModel(profile)
         self._acc6 = np.empty(6, dtype=np.float64)
         self._vel6 = np.empty(6, dtype=np.float64)
-        self._last_capture_ns: int | None = None
         self.last_measured: np.ndarray | None = None
-
-    def reset(self, seed: int) -> None:
-        self.noise.reset(seed)
-        self._last_capture_ns = None
-        self.last_measured = None
 
     def capture(
         self, model: mujoco.MjModel, data: mujoco.MjData, time_ns: int
@@ -75,24 +66,17 @@ class ImuCapture:
         gyro = self._vel6[0:3].copy()
         clean = np.concatenate((specific_force, gyro))
 
-        dt_s = (
-            0.0
-            if self._last_capture_ns is None
-            else (time_ns - self._last_capture_ns) / NS_PER_SECOND
-        )
-        self._last_capture_ns = time_ns
-        measured = self.noise.apply(clean, dt_s)
-        self.last_measured = measured
+        self.last_measured = clean
 
         index = time_ns // self.profile.period_ns
         sample = SensorObservation(
             sensor_id=IMU_SENSOR_ID,
-            source="imu_6axis_noisy" if self.profile.noise.enabled else "imu_6axis_ideal",
+            source=IMU_SOURCE,
             frame_id=IMU_FRAME_ID,
             sample_index=index,
             capture_time_ns=time_ns,
             available_time_ns=time_ns + self.profile.latency_ns,
-            payload=_flat_payload(measured),
+            payload=_flat_payload(clean),
         )
         clean_ref = CleanImuSample(
             index, time_ns, IMU_FRAME_ID, _flat_payload(clean)
@@ -115,12 +99,7 @@ class WheelEncoderCapture:
             for name in drive.wheels
         )
         self.profile = profile
-        self.noise = WheelEncoderNoiseModel(profile, len(self._dof_ids))
         self.last_measured: np.ndarray | None = None
-
-    def reset(self, seed: int) -> None:
-        self.noise.reset(seed)
-        self.last_measured = None
 
     def capture(
         self, data: mujoco.MjData, time_ns: int
@@ -128,22 +107,17 @@ class WheelEncoderCapture:
         clean = np.array(
             [float(data.qvel[dof]) for dof in self._dof_ids], dtype=np.float64
         )
-        measured = self.noise.apply(clean)
-        self.last_measured = measured
+        self.last_measured = clean
 
         index = time_ns // self.profile.period_ns
         sample = SensorObservation(
             sensor_id=WHEEL_ENCODER_SENSOR_ID,
-            source=(
-                "wheel_encoder_noisy"
-                if self.profile.noise.enabled
-                else "wheel_encoder_ideal"
-            ),
+            source=WHEEL_ENCODER_SOURCE,
             frame_id=WHEEL_ENCODER_FRAME_ID,
             sample_index=index,
             capture_time_ns=time_ns,
             available_time_ns=time_ns + self.profile.latency_ns,
-            payload=_flat_payload(measured),
+            payload=_flat_payload(clean),
         )
         clean_ref = CleanWheelEncoderSample(
             index, time_ns, WHEEL_ENCODER_FRAME_ID, _flat_payload(clean)

@@ -1,8 +1,22 @@
-"""Parametric 2D LiDAR range noise and dropout model, independent of MuJoCo."""
+"""LiDAR range validation and optional offline noise and dropout."""
 
 import numpy as np
 
 from .lidar_config import LidarConfig
+
+
+def clean_lidar_ranges(
+    raw_ranges_m: np.ndarray, config: LidarConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """Keep finite in-range returns and encode invalid rays as zero."""
+    if raw_ranges_m.shape != (config.num_rays,):
+        raise ValueError(f"expected LiDAR shape {(config.num_rays,)}")
+    valid = (
+        np.isfinite(raw_ranges_m)
+        & (raw_ranges_m >= config.min_range_m)
+        & (raw_ranges_m <= config.max_range_m)
+    )
+    return np.where(valid, raw_ranges_m, 0.0).astype(np.float32), valid
 
 
 class LidarNoiseModel:
@@ -16,16 +30,7 @@ class LidarNoiseModel:
         self._rng = np.random.Generator(np.random.PCG64(seed))
 
     def clean(self, raw_ranges_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Clip noise-free raycast distances to [min_range_m, max_range_m], 0.0 for invalid."""
-        if raw_ranges_m.shape != (self.config.num_rays,):
-            raise ValueError(f"expected LiDAR shape {(self.config.num_rays,)}")
-        valid = (
-            np.isfinite(raw_ranges_m)
-            & (raw_ranges_m >= self.config.min_range_m)
-            & (raw_ranges_m <= self.config.max_range_m)
-        )
-        cleaned = np.where(valid, raw_ranges_m, np.float32(0.0)).astype(np.float32)
-        return cleaned, valid
+        return clean_lidar_ranges(raw_ranges_m, self.config)
 
     def apply(self, clean_ranges_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         cleaned, valid = self.clean(clean_ranges_m)
@@ -34,7 +39,7 @@ class LidarNoiseModel:
             return cleaned, valid
         rng = self._rng
         if rng is None:
-            raise RuntimeError("reset LiDAR noise before capture")
+            raise RuntimeError("reset LiDAR noise before applying augmentation")
 
         noisy = cleaned.astype(np.float64)
         if cfg.range_sigma_m > 0:

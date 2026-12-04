@@ -4,8 +4,9 @@
 
 | Vị trí | Nội dung |
 | --- | --- |
-| `configs/` | Cấu hình Hydra cho mô phỏng, world, bề rộng hành lang, scenario, profile người, robot, sensor và smoke test. Các profile D435i, LiDAR và proprioception nằm trong `configs/sensors/`. |
-| `sim/mujoco/` | World, MJCF actor, template và asset. |
+| `configs/` | Cấu hình Hydra cho mô phỏng, world, bề rộng hành lang, scenario, profile người, robot, sensor và smoke test. Các profile D435i, LiDAR và proprioception nằm trong `configs/sensors/`. Chỉ giữ các môi trường hành lang có bề rộng thông thủy $\ge 1{,}16\text{ m}$ (đủ cho robot Mecanum và người đi song song cộng $0{,}30\text{ m}$). |
+| `sim/mujoco/` | World, MJCF actor, template và asset đang hoạt động. |
+| `restore/` | Kho lưu trữ các môi trường hành lang hẹp hơn $1{,}16\text{ m}$ (`corridor_070`, `corridor_090`, `w070`, `w090`, nhóm `school_*`) cùng nguyên cấu trúc `configs/` và `sim/mujoco/worlds/` để khôi phục khi mở rộng sang nghiên cứu đi lùi tìm điểm nấp. |
 | `src/narrow_nav/core/` | Kiểu dữ liệu và cổng v1, gồm `HumanControllerBackend`. |
 | `src/narrow_nav/simulation/` | Runtime episode, bộ dựng world, mô hình nhiễu D435i và LiDAR, recorder depth và báo cáo kiểm định. Renderer và capture native nằm trong `simulation/mujoco/`. |
 | `src/narrow_nav/visualization/`, `humans/` | Mã skin và animation dùng chung cùng demo Quaternius. |

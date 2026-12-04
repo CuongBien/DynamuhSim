@@ -85,6 +85,7 @@ class AdapterSnapshot:
     clean_imu: tuple[CleanImuSample, ...] = ()
     clean_wheel_encoder: tuple[CleanWheelEncoderSample, ...] = ()
     clean_odometry: tuple[CleanOdometryReference, ...] = ()
+    capture_ground_truth: tuple[GroundTruthState, ...] = ()
 
     def __post_init__(self) -> None:
         require_type(self.ground_truth, GroundTruthState, "ground_truth")
@@ -106,6 +107,19 @@ class AdapterSnapshot:
         unique(
             ((sample.sensor_id, sample.sample_index) for sample in self.sensor_samples),
             "samples",
+        )
+        require_type(self.capture_ground_truth, tuple, "capture_ground_truth")
+        capture_times = {sample.capture_time_ns for sample in self.sensor_samples}
+        for truth in self.capture_ground_truth:
+            require_type(truth, GroundTruthState, "capture ground truth")
+            if (
+                truth.stamp.episode_id != self.ground_truth.stamp.episode_id
+                or truth.stamp.timestamp.time_ns not in capture_times
+            ):
+                raise ContractError("capture ground truth must match a sample in this episode")
+        unique(
+            (truth.stamp.timestamp.time_ns for truth in self.capture_ground_truth),
+            "capture ground truth times",
         )
         for label, items, item_type in (
             ("clean depth", self.clean_depth, CleanDepthFrame),

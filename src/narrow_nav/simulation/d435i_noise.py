@@ -1,14 +1,14 @@
-"""Parametric rectified stereo depth noise for online capture."""
+"""Optional offline augmentation of rectified metric depth for training."""
 
 from math import sqrt
 
 import numpy as np
 
-from .depth_config import D435iNoiseConfig, DepthCalibration
+from .depth_config import D435iNoiseConfig, DepthCalibration, depth_range_mask
 
 
 class D435iNoiseModel:
-    """Map axial metric depth to a sensor measurement, with zero for invalid pixels."""
+    """Generate a separate augmented array from clean axial metric depth."""
 
     def __init__(self, calibration: DepthCalibration, config: D435iNoiseConfig) -> None:
         self.calibration = calibration
@@ -28,11 +28,7 @@ class D435iNoiseModel:
         if clean_m.shape != self._shape:
             raise ValueError(f"expected depth shape {self._shape}")
         cfg = self.config
-        valid = (
-            np.isfinite(clean_m)
-            & (clean_m >= cfg.min_depth_m)
-            & (clean_m <= cfg.max_depth_m)
-        )
+        valid = depth_range_mask(clean_m, cfg.min_depth_m, cfg.max_depth_m)
         if not cfg.enabled:
             return np.where(valid, clean_m, 0).astype(np.float32), valid
         rng = self._rng

@@ -13,15 +13,17 @@ from narrow_nav.core.validation import finite, integer, require_type
 
 IMU_SENSOR_ID = "imu"
 IMU_FRAME_ID = "imu_link"
-IMU_MODEL_VERSION = "imu_6axis_v1"
+IMU_MODEL_VERSION = "imu_6axis_clean_v1"
+IMU_SOURCE = "imu_6axis_ideal"
 
 WHEEL_ENCODER_SENSOR_ID = "wheel_encoder"
 WHEEL_ENCODER_FRAME_ID = ROBOT_BASE_FRAME
-WHEEL_ENCODER_MODEL_VERSION = "wheel_encoder_v1"
+WHEEL_ENCODER_MODEL_VERSION = "wheel_encoder_clean_v1"
+WHEEL_ENCODER_SOURCE = "wheel_encoder_ideal"
 
 ODOMETRY_SENSOR_ID = "odometry"
 ODOMETRY_FRAME_ID = "odom"
-ODOMETRY_MODEL_VERSION = "mecanum_ekf_odom_v1"
+ODOMETRY_MODEL_VERSION = "mecanum_ekf_odom_clean_v1"
 ODOMETRY_PAYLOAD_SIZE = 24  # pose[3] + twist[3] + pose_cov[9] + twist_cov[9]
 
 
@@ -187,6 +189,8 @@ def imu_from_config(config: DictConfig) -> ImuConfig | None:
         )
     except (KeyError, TypeError) as exc:
         raise ConfigurationError(f"invalid IMU profile: {exc}") from exc
+    if profile.noise.enabled:
+        raise ConfigurationError("IMU capture requires imu.noise.enabled=false")
     if profile.period_ns % int(config.simulation.physics_dt_ns) != 0:
         raise ConfigurationError("imu period_ns must be divisible by physics_dt_ns")
     if config.robots.get("id") != "mecanum_robot":
@@ -216,6 +220,10 @@ def wheel_encoder_from_config(config: DictConfig) -> WheelEncoderConfig | None:
         )
     except (KeyError, TypeError) as exc:
         raise ConfigurationError(f"invalid wheel_encoder profile: {exc}") from exc
+    if profile.noise.enabled:
+        raise ConfigurationError(
+            "Wheel encoder capture requires wheel_encoder.noise.enabled=false"
+        )
     if profile.period_ns % int(config.simulation.physics_dt_ns) != 0:
         raise ConfigurationError(
             "wheel_encoder period_ns must be divisible by physics_dt_ns"

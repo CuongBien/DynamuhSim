@@ -5,9 +5,9 @@ Covers:
 - T02: Straight longitudinal motion (vx, wheel order, FK, odom x)
 - T03: Lateral Mecanum strafe (vy, opposing wheel pattern, odom y)
 - T04: Pure rotation and yaw wrap across +-pi
-- T05: Wheel slip, physical qvel != actuator ctrl, and analytical EKF PSD covariance growth
+- T05: Clean wheel measurements, physical qvel != actuator ctrl, and analytical EKF PSD covariance growth
 - T06: Multi-segment odometry vs GT drift / ATE / RPE, D=6/D=16 feature builder, GT clean refs
-- T07: Reset and seed repeatability (same seed bit-exact, different seed diverges noise only)
+- T07: Reset and seed repeatability (bit-exact clean data across seeds)
 - T08: No privileged GT injection (world spawn invariance + policy no-GT guard + config guard)
 - T09: Full P2.2 5-sensor stack (depth+lidar+imu+wheel_encoder+odometry) & passive control regression
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from math import pi
 from pathlib import Path
 from typing import Any
@@ -48,8 +49,10 @@ from narrow_nav.simulation.proprioception_config import (
     ODOMETRY_SENSOR_ID,
     WHEEL_ENCODER_FRAME_ID,
     WHEEL_ENCODER_SENSOR_ID,
+    imu_from_config,
     parse_odometry_payload,
 )
+from narrow_nav.simulation.proprioception_models import ImuNoiseModel
 
 ROOT = Path(__file__).resolve().parents[2]
 GT_YAML = ROOT / "configs/dataset/gt_primitives_v1.yaml"
@@ -63,6 +66,19 @@ BASE_PROPRIO_OVERRIDES = (
     "simulation.observation_sensors=[imu,wheel_encoder,odometry]",
     "experiments.duration_ns=8000000000",
 )
+
+
+@pytest.mark.parametrize("sensor_id", ("depth", "lidar", "imu", "wheel_encoder"))
+def test_full_profile_rejects_online_sensor_noise(sensor_id):
+    with pytest.raises(ConfigurationError, match=r"capture requires .*noise\.enabled=false"):
+        compose_config(
+            overrides=(
+                *BASE_PROPRIO_OVERRIDES,
+                "sensors=full_p22_vga",
+                "simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]",
+                f"sensors.{sensor_id}.noise.enabled=true",
+            )
+        )
 
 
 def _record_evidence(name: str, payload: dict[str, Any]) -> None:
@@ -96,7 +112,7 @@ def _step_twist(
     )
 
 
-def test_t01_stationary_imu_convention_and_noise():
+def test_t01_stationary_imu_convention_and_offline_noise():
     """T01: Stationary robot reports [0, 0, +9.81] m/s^2 specific force and ~0 gyro in imu_link."""
     # Ideal mode first to verify exact gravity convention
     cfg_ideal = compose_config(
@@ -112,9 +128,12 @@ def test_t01_stationary_imu_convention_and_noise():
         obs0 = engine.reset(seed=101)
         meta = engine.get_metadata()
         assert meta.imu_stream is not None
+        assert meta.imu_stream.seed is None and meta.imu_stream.rng is None
         assert meta.imu_stream.gravity_convention == "specific_force_plus_z_up"
         assert meta.imu_stream.frame_id == IMU_FRAME_ID
         assert meta.wheel_encoder_stream is not None
+        assert meta.wheel_encoder_stream.seed is None and meta.wheel_encoder_stream.rng is None
+        assert meta.wheel_encoder_stream.frame_id == WHEEL_ENCODER_FRAME_ID
         assert meta.odometry_stream is not None
         assert "imu" not in meta.unavailable_sensors
         assert "wheel_encoder" not in meta.unavailable_sensors
@@ -150,37 +169,22 @@ def test_t01_stationary_imu_convention_and_noise():
     finally:
         engine.close()
 
-    # Noisy mode: stationary samples remain near +9.81 m/s^2 with nonzero stochastic noise
-    cfg_noisy = compose_config(overrides=BASE_PROPRIO_OVERRIDES)
-    engine = MuJoCoEngine()
-    try:
-        engine.load(cfg_noisy)
-        engine.reset(seed=101)
-        noisy_vals = []
-        clean_vals = []
-        for _ in range(20):
-            res = _step_twist(engine, 0.0, 0.0, 0.0)
-            imu_s = _slot_sample(res.observation, IMU_SENSOR_ID)
-            assert imu_s.source == "imu_6axis_noisy"
-            noisy_vals.append(np.asarray(imu_s.payload.values, dtype=np.float64))
-            clean_vals.append(
-                np.asarray(engine.get_clean_imu()[-1].payload.values, dtype=np.float64)
-            )
-        diffs = np.asarray(noisy_vals) - np.asarray(clean_vals)
-        assert float(np.std(diffs[:, 2])) > 0.002
-        assert abs(float(np.mean(np.asarray(noisy_vals)[:, 2])) - 9.81) < 0.15
-        _record_evidence(
-            "t01_stationary_imu",
-            {
-                "ideal_mean_accel_mps2": mean_acc.tolist(),
-                "ideal_mean_gyro_radps": mean_gyro.tolist(),
-                "noisy_mean_az_mps2": float(np.mean(np.asarray(noisy_vals)[:, 2])),
-                "noisy_std_az_mps2": float(np.std(diffs[:, 2])),
-                "gravity_convention": "specific_force_plus_z_up",
-            },
-        )
-    finally:
-        engine.close()
+    profile = imu_from_config(cfg_ideal)
+    offline = ImuNoiseModel(replace(profile, noise=replace(profile.noise, enabled=True)))
+    offline.reset(101)
+    stationary = np.array([0.0, 0.0, 9.81, 0.0, 0.0, 0.0])
+    augmented = np.array([offline.apply(stationary, 0.01) for _ in range(20)])
+    assert float(np.std(augmented[:, 2])) > 0.002
+    assert abs(float(np.mean(augmented[:, 2])) - 9.81) < 0.15
+    _record_evidence(
+        "t01_stationary_imu",
+        {
+            "ideal_mean_accel_mps2": mean_acc.tolist(),
+            "ideal_mean_gyro_radps": mean_gyro.tolist(),
+            "offline_augmented_std_az_mps2": float(np.std(augmented[:, 2])),
+            "gravity_convention": "specific_force_plus_z_up",
+        },
+    )
 
 
 def test_t02_straight_motion_fk_and_schedule():
@@ -353,8 +357,8 @@ def test_t04_rotation_and_yaw_wrap_across_pi():
         engine.close()
 
 
-def test_t05_wheel_slip_physical_qvel_and_ekf_covariance():
-    """T05: Encoders read physical qvel (not ctrl), apply 2-5% slip, and propagate PSD EKF covariance."""
+def test_t05_native_wheel_measurement_and_ekf_covariance():
+    """T05: Encoders report native qvel and odometry propagates PSD EKF covariance."""
     cfg = compose_config(overrides=BASE_PROPRIO_OVERRIDES)
     drive = drive_from_config(cfg)
     engine = MuJoCoEngine()
@@ -367,10 +371,9 @@ def test_t05_wheel_slip_physical_qvel_and_ekf_covariance():
         np.testing.assert_allclose(odom0["pose_covariance"], 0.0, atol=1e-12)
 
         qvel_vs_cmd_diffs = []
-        slip_ratios = []
         pose_cov_traces = [float(np.trace(odom0["pose_covariance"]))]
 
-        for step_idx in range(30):
+        for _ in range(30):
             res = _step_twist(engine, 0.5, 0.0, 0.0)
             cmd_wheels = np.asarray(
                 drive.wheel_speeds(res.limited.robot.velocity), dtype=np.float64
@@ -378,13 +381,10 @@ def test_t05_wheel_slip_physical_qvel_and_ekf_covariance():
             clean_wheels = np.asarray(
                 engine.get_clean_wheel_encoder()[-1].payload.values, dtype=np.float64
             )
-            noisy_wheels = np.asarray(
-                _slot_sample(res.observation, WHEEL_ENCODER_SENSOR_ID).payload.values,
-                dtype=np.float64,
-            )
+            sample = _slot_sample(res.observation, WHEEL_ENCODER_SENSOR_ID)
+            assert sample.source == "wheel_encoder_ideal"
+            np.testing.assert_array_equal(sample.payload.values, clean_wheels)
             qvel_vs_cmd_diffs.append(float(np.linalg.norm(clean_wheels - cmd_wheels)))
-            if step_idx >= 12 and np.all(np.abs(clean_wheels) > 5.0):
-                slip_ratios.append(noisy_wheels / clean_wheels)
 
             odom = parse_odometry_payload(
                 _slot_sample(res.observation, ODOMETRY_SENSOR_ID).payload
@@ -400,9 +400,6 @@ def test_t05_wheel_slip_physical_qvel_and_ekf_covariance():
 
         # Physical qvel differs from commanded actuator target under real MuJoCo dynamics
         assert max(qvel_vs_cmd_diffs) > 0.1
-        # Systematic noisy wheel slip sits inside configured ~2-5% over-reporting band
-        mean_ratios = np.mean(slip_ratios, axis=0)
-        assert np.all((mean_ratios >= 1.01) & (mean_ratios <= 1.07))
         # Uncertainty grows monotonically along the dead-reckoning trajectory
         assert pose_cov_traces[-1] > pose_cov_traces[1] > pose_cov_traces[0]
         assert all(
@@ -410,10 +407,10 @@ def test_t05_wheel_slip_physical_qvel_and_ekf_covariance():
             for i in range(len(pose_cov_traces) - 1)
         )
         _record_evidence(
-            "t05_slip_and_covariance",
+            "t05_native_wheels_and_covariance",
             {
                 "max_qvel_vs_ctrl_l2_radps": float(max(qvel_vs_cmd_diffs)),
-                "mean_noisy_to_clean_wheel_ratios": mean_ratios.tolist(),
+                "native_wheel_measurements_equal_reference": True,
                 "pose_cov_trace_start": pose_cov_traces[0],
                 "pose_cov_trace_end": pose_cov_traces[-1],
                 "final_pose_cov_diag": np.diag(pcov).tolist(),
@@ -504,31 +501,19 @@ def _run_multi_segment(overrides: tuple[str, ...], seed: int) -> dict[str, Any]:
 
 def test_t06_odometry_vs_gt_drift_ate_rpe_and_features():
     """T06: Quantify ATE/RPE drift on multi-segment trajectory and verify D=6/D=16 + GT clean refs."""
-    noisy = _run_multi_segment(BASE_PROPRIO_OVERRIDES, seed=606)
-    ideal = _run_multi_segment(
-        (
-            *BASE_PROPRIO_OVERRIDES,
-            "sensors.imu.noise.enabled=false",
-            "sensors.wheel_encoder.noise.enabled=false",
-        ),
-        seed=606,
-    )
-    m_noisy = noisy["metrics"]
-    m_ideal = ideal["metrics"]
+    run = _run_multi_segment(BASE_PROPRIO_OVERRIDES, seed=606)
+    metrics = run["metrics"]
+    assert metrics["channel"] == "ground_truth_qa_only"
+    assert metrics["inference_input"] is False
+    assert metrics["gt_path_length_m"] > 1.0
+    # Contact dynamics and wheel kinematics still differ without injected noise.
+    assert 0.0 < metrics["ate_pos_rmse_m"] < 0.8
+    assert metrics["rpe_trans_rmse_m"] > 0.0
+    assert metrics["rpe_rot_rmse_rad"] >= 0.0
 
-    assert m_noisy["channel"] == "ground_truth_qa_only"
-    assert m_noisy["inference_input"] is False
-    assert m_noisy["gt_path_length_m"] > 1.0
-    # Dead-reckoning drift is measurable and finite, larger with synthetic noise/slip
-    assert 0.005 < m_noisy["ate_pos_rmse_m"] < 0.8
-    assert m_noisy["ate_pos_rmse_m"] > m_ideal["ate_pos_rmse_m"]
-    assert m_noisy["rpe_trans_rmse_m"] > 0.0
-    assert m_noisy["rpe_rot_rmse_rad"] >= 0.0
-
-    # GT clean reference registry marks imu, encoder, odometry as available
     for key in ("imu", "encoder", "odometry"):
-        assert noisy["clean_refs"][key]["status"] == "available"
-        assert noisy["clean_refs"][key]["sample_count"] == 5
+        assert run["clean_refs"][key]["status"] == "available"
+        assert run["clean_refs"][key]["sample_count"] == 5
 
     # Feature builder strictly rejects non-SensorObservation inputs
     with pytest.raises(TypeError):
@@ -537,14 +522,13 @@ def test_t06_odometry_vs_gt_drift_ate_rpe_and_features():
     _record_evidence(
         "t06_ate_rpe_drift",
         {
-            "noisy_p22": m_noisy,
-            "ideal_physical_only": m_ideal,
+            "native_physics_only": metrics,
         },
     )
 
 
 def test_t07_reset_and_seed_repeatability():
-    """T07: Same seed is bit-exact across resets; different seed changes noisy streams only."""
+    """T07: Fixed physics and commands produce identical sensor streams across seeds."""
     cfg = compose_config(overrides=BASE_PROPRIO_OVERRIDES)
 
     def rollout(seed: int) -> dict[str, Any]:
@@ -592,24 +576,10 @@ def test_t07_reset_and_seed_repeatability():
     run_b = rollout(707)
     run_c = rollout(808)
 
-    # Bit-exact repeatability for same seed
-    for key in run_a:
-        assert run_a[key] == run_b[key], f"seed 707 mismatch in {key}"
-
-    # Different seed keeps clean physical physics identical, alters stochastic streams
-    assert run_a["clean_imu"] == run_c["clean_imu"]
-    assert run_a["clean_enc"] == run_c["clean_enc"]
-    assert run_a["clean_odom"] == run_c["clean_odom"]
-    assert run_a["imu"] != run_c["imu"]
-    assert run_a["enc"] != run_c["enc"]
-    assert run_a["odom"] != run_c["odom"]
+    assert run_a == run_b == run_c
     _record_evidence(
         "t07_repeatability",
-        {
-            "same_seed_bit_exact": True,
-            "different_seed_clean_identical": True,
-            "different_seed_noisy_diverges": True,
-        },
+        {"same_seed_bit_exact": True, "different_seed_clean_identical": True},
     )
 
 
@@ -785,7 +755,7 @@ def test_t09_passive_control_regression_and_full_p22_stack(egl):
         slots1 = {s.sensor_id: s for s in res1.observation.sensors}
         for sid in ("depth", "lidar", "imu", "wheel_encoder", "odometry"):
             assert slots1[sid].status == "valid", f"{sid} not valid at tick 1"
-        assert slots1["depth"].sample.payload.shape == (128, 160)
+        assert slots1["depth"].sample.payload.shape == (480, 640)
         assert slots1["lidar"].sample.payload.shape == (500,)
         assert slots1["imu"].sample.payload.shape == (6,)
         assert slots1["wheel_encoder"].sample.payload.shape == (4,)

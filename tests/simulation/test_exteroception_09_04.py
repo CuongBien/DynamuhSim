@@ -1,7 +1,8 @@
-"""Native MuJoCo & statistical tests T01-T09 for TASK 09.04 (Depth 128x160 & LiDAR 360)."""
+"""Native MuJoCo and statistical tests for TASK 09.04 RGB-D and 360° LiDAR."""
 
 import json
 import os
+from dataclasses import replace
 from math import cos, hypot, radians
 from pathlib import Path
 from time import perf_counter
@@ -11,7 +12,6 @@ import numpy as np
 import pytest
 
 from narrow_nav.core.actions import RobotAction
-from narrow_nav.core.seed import derive_seed
 from narrow_nav.core.types import Twist2D
 from narrow_nav.dataset.ground_truth import extract_gt_tick, load_gt_primitives_config
 from narrow_nav.humans.registry import create_human_backend
@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 _P22_SCENE = (
     "robots=mecanum_robot",
     "sensors=d435i_lidar_p22",
-    "worlds=corridor_090",
-    "scenarios=corridor_090",
+    "worlds=corridor_120",
+    "scenarios=corridor_120",
     "simulation.human_visuals=proxy",
     "experiments.duration_ns=400000000",
 )
@@ -61,53 +61,26 @@ def _slot(observation, sensor_id):
     return next(slot for slot in observation.sensors if slot.sensor_id == sensor_id)
 
 
-def test_t01_depth_128x160_shape_and_transformed_intrinsics():
-    """T01: 128x160 P2.2 output preserves square pixels, exact pinhole intrinsics, and legacy 424x240."""
-    legacy_cfg = depth_from_config(
-        compose_config(
-            overrides=("robots=mecanum_robot", "sensors=d435i", "worlds=corridor_090", "scenarios=corridor_090")
+def test_t01_native_rgbd_profiles_are_uncropped():
+    """T01: All capture profiles keep both rectified images on the native grid."""
+    for name in ("d435i", "d435i_vga", "d435i_lidar_p22", "full_p22", "full_p22_vga"):
+        overrides = (
+            *_P22_SCENE,
+            f"sensors={name}",
+            "simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]",
         )
-    )
-    assert legacy_cfg.output is None
-    assert legacy_cfg.output_shape == (240, 424)
-    assert legacy_cfg.latency_ns == 0
-
-    p22_cfg = depth_from_config(compose_config(overrides=_P22_SCENE))
-    assert p22_cfg.output is not None
-    assert p22_cfg.output_shape == (128, 160)
-    assert p22_cfg.latency_ns == 40_000_000
-    assert p22_cfg.noise.min_depth_m == pytest.approx(0.30)
-    assert p22_cfg.noise.max_depth_m == pytest.approx(6.0)
-
-    eff = p22_cfg.effective_calibration
-    # Center crop from 424x240 to 300x240 (crop_x0=62, crop_y0=0), uniform scale = 8/15
-    scale = 128.0 / 240.0
-    assert eff.width == 160 and eff.height == 128
-    assert eff.fx_px == pytest.approx(p22_cfg.calibration.fx_px * scale, abs=1e-6)
-    assert eff.fy_px == pytest.approx(p22_cfg.calibration.fy_px * scale, abs=1e-6)
-    assert eff.fx_px == pytest.approx(eff.fy_px, abs=1e-9)
-    assert eff.cx_px == pytest.approx((p22_cfg.calibration.cx_px - 62.0 + 0.5) * scale - 0.5, abs=1e-6)
-    assert eff.cy_px == pytest.approx((p22_cfg.calibration.cy_px + 0.5) * scale - 0.5, abs=1e-6)
-    assert eff.baseline_m == pytest.approx(p22_cfg.calibration.baseline_m)
-
-    _emit(
-        "t01_depth_shape_intrinsics",
-        {
-            "legacy_shape": list(legacy_cfg.output_shape),
-            "p22_shape": list(p22_cfg.output_shape),
-            "p22_fx_px": eff.fx_px,
-            "p22_fy_px": eff.fy_px,
-            "p22_cx_px": eff.cx_px,
-            "p22_cy_px": eff.cy_px,
-            "p22_latency_ns": p22_cfg.latency_ns,
-            "p22_range_m": [p22_cfg.noise.min_depth_m, p22_cfg.noise.max_depth_m],
-        },
-    )
+        profile = depth_from_config(compose_config(overrides=overrides))
+        assert profile.output is None
+        assert profile.output_shape == (480, 640)
+        assert (profile.rgb.height, profile.rgb.width) == profile.output_shape
+        assert profile.effective_calibration is profile.calibration
+        assert profile.latency_ns == (0 if name == "d435i" else 40_000_000)
+    _emit("t01_depth_shape_intrinsics", {"native_rgbd_shape": [480, 640]})
 
 
 def test_t02_known_plane_depth_and_range_clipping(egl):
     """T02: Optical depth matches a known flat wall at dx=2.0 m (+5 deg pitch) and clips <0.30 m / >6.0 m."""
-    # corridor_090 east_end wall sits at x = +15.0 m. Camera optical centre is centered at (robot_x, robot_y, 0.50 m)
+    # corridor_120 east_end wall sits at x = +15.0 m. Camera optical centre is centered at (robot_x, robot_y, 0.50 m)
     # with +5 deg upward pitch, so at robot_x = 13.0 m the principal ray optical Z to x = 15.0 m is 2.0 / cos(5 deg).
     # Move human far behind robot so the front plane is completely unobstructed.
     cfg = compose_config(
@@ -127,15 +100,17 @@ def test_t02_known_plane_depth_and_range_clipping(egl):
         obs = engine.reset(seed=90402)
         depth_sample = _slot(obs, "depth").sample
         clean_frame = engine.get_clean_depth()[0]
-        arr = np.array(depth_sample.payload.values, dtype=np.float32).reshape(128, 160)
-        mask = np.array(depth_sample.payload.valid_mask, dtype=bool).reshape(128, 160)
-        clean_arr = np.array(clean_frame.payload.values, dtype=np.float32).reshape(128, 160)
+        arr = np.array(depth_sample.payload.values, dtype=np.float32).reshape(480, 640)
+        mask = np.array(depth_sample.payload.valid_mask, dtype=bool).reshape(480, 640)
+        clean_arr = np.array(clean_frame.payload.values, dtype=np.float32).reshape(480, 640)
 
+        calibration = depth_from_config(cfg).calibration
+        center = (round(calibration.cy_px), round(calibration.cx_px))
         expected_center_z = 2.0 / cos(radians(5.0))
-        center_z = float(arr[64, 80])
-        assert mask[64, 80]
+        center_z = float(arr[center])
+        assert mask[center]
         assert center_z == pytest.approx(expected_center_z, abs=0.01)
-        assert float(clean_arr[64, 80]) == pytest.approx(expected_center_z, abs=0.01)
+        assert float(clean_arr[center]) == pytest.approx(expected_center_z, abs=0.01)
     finally:
         engine.close()
 
@@ -156,10 +131,10 @@ def test_t02_known_plane_depth_and_range_clipping(egl):
         engine2.load(cfg_far)
         obs2 = engine2.reset(seed=90402)
         s2 = _slot(obs2, "depth").sample
-        arr2 = np.array(s2.payload.values, dtype=np.float32).reshape(128, 160)
-        mask2 = np.array(s2.payload.valid_mask, dtype=bool).reshape(128, 160)
-        assert not mask2[64, 80]
-        assert float(arr2[64, 80]) == 0.0
+        arr2 = np.array(s2.payload.values, dtype=np.float32).reshape(480, 640)
+        mask2 = np.array(s2.payload.valid_mask, dtype=bool).reshape(480, 640)
+        assert not mask2[center]
+        assert float(arr2[center]) == 0.0
     finally:
         engine2.close()
 
@@ -192,9 +167,9 @@ def test_t03_occlusion_invalid_mask_and_clean_separation(egl):
         obs = engine.reset(seed=90403)
         sample = _slot(obs, "depth").sample
         clean = engine.get_clean_depth()[0]
-        measured = np.array(sample.payload.values, dtype=np.float32).reshape(128, 160)
-        valid = np.array(sample.payload.valid_mask, dtype=bool).reshape(128, 160)
-        clean_arr = np.array(clean.payload.values, dtype=np.float32).reshape(128, 160)
+        measured = np.array(sample.payload.values, dtype=np.float32).reshape(480, 640)
+        valid = np.array(sample.payload.valid_mask, dtype=bool).reshape(480, 640)
+        clean_arr = np.array(clean.payload.values, dtype=np.float32).reshape(480, 640)
 
         assert sample.payload is not clean.payload
         assert np.all(measured[~valid] == 0.0)
@@ -206,7 +181,7 @@ def test_t03_occlusion_invalid_mask_and_clean_separation(egl):
         _emit(
             "t03_occlusion_mask",
             {
-                "shape": [128, 160],
+                "shape": [480, 640],
                 "valid_fraction": float(valid.mean()),
                 "invalid_all_zero": True,
                 "foreground_human_min_clean_z_m": float(center_patch.min()),
@@ -217,13 +192,15 @@ def test_t03_occlusion_invalid_mask_and_clean_separation(egl):
 
 
 def test_t04_disparity_and_lidar_noise_dropout_statistics():
-    """T04: Depth disparity noise scales with Z^2; LiDAR noise sigma=0.01 m & dropout ~1.5%."""
+    """T04: Offline disparity and LiDAR augmentation have the configured statistics."""
     full_cfg = compose_config(overrides=_P22_SCENE)
     depth_cfg = depth_from_config(full_cfg)
     lidar_cfg = lidar_from_config(full_cfg)
 
     # Depth stereo disparity Z^2 scaling check
-    d_model = D435iNoiseModel(depth_cfg.calibration, depth_cfg.noise)
+    d_model = D435iNoiseModel(
+        depth_cfg.calibration, replace(depth_cfg.noise, enabled=True)
+    )
     shape = (depth_cfg.calibration.height, depth_cfg.calibration.width)
     rms_by_z = {}
     for z in (1.0, 2.0, 4.0):
@@ -240,7 +217,7 @@ def test_t04_disparity_and_lidar_noise_dropout_statistics():
     assert lidar_cfg.min_range_m == pytest.approx(0.05)
     assert lidar_cfg.max_range_m == pytest.approx(8.0)
     assert lidar_cfg.noise.range_sigma_m == pytest.approx(0.015)
-    l_model = LidarNoiseModel(lidar_cfg)
+    l_model = LidarNoiseModel(replace(lidar_cfg, noise=replace(lidar_cfg.noise, enabled=True)))
     l_model.reset(90404)
     clean_ring = np.full((lidar_cfg.num_rays,), 3.0, dtype=np.float32)
     errors, valid_counts = [], 0
@@ -305,10 +282,10 @@ def test_t05_lidar_360_angle_range_and_rotation_fixtures(egl):
         # base_scan_origin sits at (-13.0 + 0.070, 0.0, 0.20) = (-12.930, 0.0, 0.20)
         # ray 0 (0 deg, +X): east wall at +15 m -> 27.930 m > 8.0 m cap -> no-return (0.0, valid=False)
         assert not valid[0] and ranges[0] == 0.0
-        # ray 125 (90 deg, +Y): north wall at y=+0.45 m
-        assert valid[125] and ranges[125] == pytest.approx(0.45, abs=0.005)
-        # ray 375 (270 deg, -Y): south wall at y=-0.45 m
-        assert valid[375] and ranges[375] == pytest.approx(0.45, abs=0.005)
+        # ray 125 (90 deg, +Y): north wall at y=+0.60 m
+        assert valid[125] and ranges[125] == pytest.approx(0.60, abs=0.005)
+        # ray 375 (270 deg, -Y): south wall at y=-0.60 m
+        assert valid[375] and ranges[375] == pytest.approx(0.60, abs=0.005)
         # ray 250 (180 deg, -X): west wall at x=-15.0 m -> 2.070 m
         assert valid[250] and ranges[250] == pytest.approx(2.070, abs=0.005)
         # Verify the 4 camera mast rods (d=4 mm, x=+/-0.010 m, y=+/-0.085 m) cast exact
@@ -391,10 +368,10 @@ def test_t05_lidar_360_angle_range_and_rotation_fixtures(egl):
         engine_rot.load(cfg_rot)
         obs_rot = engine_rot.reset(seed=90405)
         r_rot = np.array(_slot(obs_rot, "lidar").sample.payload.values, dtype=np.float32)
-        # Robot facing +Y: front (ray 0) hits north wall at 0.45 - 0.070 = 0.380 m;
-        # back (ray 250) hits south wall at 0.45 + 0.070 = 0.520 m; left (ray 125) hits west wall at 2.000 m!
-        assert r_rot[0] == pytest.approx(0.380, abs=0.005)
-        assert r_rot[250] == pytest.approx(0.520, abs=0.005)
+        # Robot facing +Y: front (ray 0) hits north wall at 0.60 - 0.070 = 0.530 m;
+        # back (ray 250) hits south wall at 0.60 + 0.070 = 0.670 m; left (ray 125) hits west wall at 2.000 m!
+        assert r_rot[0] == pytest.approx(0.530, abs=0.005)
+        assert r_rot[250] == pytest.approx(0.670, abs=0.005)
         assert r_rot[125] == pytest.approx(2.000, abs=0.005)
     finally:
         engine_rot.close()
@@ -476,7 +453,7 @@ def test_t06_lidar_dynamic_person_ray_hit_and_gt_clean_ref_integration(egl):
 
 
 def test_t07_seed_repeatability_and_stream_isolation(egl):
-    """T07: Same seed replays Depth+LiDAR bit-exact; changing seed changes noise but not clean refs."""
+    """T07: Depth and LiDAR capture are identical across seeds at fixed physical state."""
     cfg = compose_config(overrides=(*_P22_SCENE, "experiments.duration_ns=200000000"))
     engine = MuJoCoEngine()
     try:
@@ -485,8 +462,8 @@ def test_t07_seed_repeatability_and_stream_isolation(egl):
         def collect(seed):
             obs = engine.reset(seed=seed)
             meta = engine.get_metadata()
-            assert meta.depth_stream.seed == derive_seed(seed, "sensor", "sensor.depth")
-            assert meta.lidar_stream.seed == derive_seed(seed, "sensor", "sensor.lidar")
+            assert meta.depth_stream.seed is None and meta.depth_stream.rng is None
+            assert meta.lidar_stream.seed is None and meta.lidar_stream.rng is None
             assert "depth" not in meta.unavailable_sensors
             assert "lidar" not in meta.unavailable_sensors
             samples = [slot.sample for slot in obs.sensors if slot.sample is not None]
@@ -502,10 +479,13 @@ def test_t07_seed_repeatability_and_stream_isolation(egl):
         s1, cd1, cl1 = collect(90407)
         s2, cd2, cl2 = collect(90407)
         s3, cd3, cl3 = collect(90408)
-        assert s1 == s2
+        assert s1 == s2 == s3
         assert cd1 == cd2 == cd3
         assert cl1 == cl2 == cl3
-        assert s1 != s3
+        lidar_samples = [sample for sample in s1 if sample.sensor_id == "lidar"]
+        for sample, ref in zip(lidar_samples, cl1, strict=True):
+            assert sample.source == "lidar_2d_ideal"
+            assert sample.payload == ref.payload
         _emit("t07_seed_repeatability", {"exact_replay": True, "clean_seed_invariant": True})
     finally:
         engine.close()

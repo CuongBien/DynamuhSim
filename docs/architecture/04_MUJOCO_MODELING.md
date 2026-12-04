@@ -28,10 +28,10 @@ Các scene tĩnh lấy bố cục ban đầu từ `src/custom_corridor/worlds/` 
 
 | Cặp `worlds` / `scenarios` | Hình học và actor |
 | --- | --- |
-| `corridor_070`, `corridor_090`, `corridor_120` | Ba hành lang thẳng 30 m, thông thủy cố định 0,70 / 0,90 / 1,20 m theo ID. Hai tường đầu khép tuyến. Mỗi scenario có một người. |
+| `corridor_120` | Hành lang thẳng 30 m, thông thủy cố định 1,20 m (thỏa ngưỡng đi song song $\ge 1{,}16\text{ m}$). Hai tường đầu khép tuyến, một người trong scenario. (`corridor_070` và `corridor_090` đã chuyển vào [`restore/`](../../restore/README.md).) |
 | `arena_obstacle`, `arena_dataset`, `arena_rvo2` | Hộp và trụ tĩnh theo bố cục nguồn. `arena_dataset` dùng chung MJCF với `arena_obstacle` và khởi tạo robot duy nhất. `arena_rvo2` giữ bố cục riêng với bốn người tại spawn. |
 | `hospital_easy`, `hospital_medium`, `hospital_hard` | Cùng mặt bằng hành lang 3 m, ghế chờ và hốc nhường đường. Ba mức có 6, 12 và 20 người trong scenario, cộng 10 người ngồi cố định ở mỗi mức. |
-| `school_arena`, `school_arena_1`, `school_arena_hunav`, `school_floor` | Ba bố cục tĩnh. `school_arena_hunav` dùng chung MJCF với `school_arena`. Các scenario có lần lượt 8, 0, 8 và 10 người. Dùng `worlds=school_floor scenarios=school_floor_baseline` để bỏ người. |
+| `school_*` *(lưu trữ trong `restore/`)* | Các bản trường học có bề rộng hành lang gốc 1,08 m (`< 1,16 m`), đã di chuyển vào [`restore/`](../../restore/README.md) để phục vụ giai đoạn nghiên cứu robot đi lùi tìm hốc tránh về sau. |
 
 YAML `configs/worlds/` chọn `geometry_id` tương ứng với `sim/mujoco/worlds/<geometry_id>/main.xml`. Mỗi tệp MJCF nạp độc lập với shared defaults. Khi compose, `simulation/world_assets.py` kiểm tra hình học và tạo footprint từ cùng geom mà builder ghép vào scene. Geom tĩnh thuộc group 0 (sàn) hoặc group 1 (tường và vật cản). Các trụ giữ footprint tròn khi đo khoảng hở và được ghi là `robot_wall` khi có contact thật. Runtime ghi SHA-256 của MJCF world vào metadata cùng các template đã nạp. Thay spawn/goal qua `configs/scenarios/` hoặc Hydra override. Với world đã dựng sẵn, chỉnh kích thước trong MJCF.
 
@@ -41,17 +41,16 @@ Các phần phụ thuộc Gazebo/ROS như HuNav/RVO2, Nav2, bridge, bản đồ 
 
 ### Ngữ cảnh bề rộng hành lang
 
-Nhóm Hydra `corridor_width` cung cấp `w070`, `w090` và `w120`, tương ứng 0,70 m, 0,90 m và 1,20 m. Áp dụng cho `blind_corner`, `passing_bay` và bốn ID `school_*`, tạo 18 tổ hợp world–bề rộng. Scenario `school_floor_baseline` thêm ba tổ hợp. Nhóm mặc định bỏ trống để giữ cấu hình gốc. Hospital, corridor và arena từ chối preset này. [Lệnh chạy từng world](../MUJOCO_WORLD_COMMANDS.md)
+Nhóm Hydra `corridor_width` đang hoạt động cung cấp preset `w120` (1,20 m), áp dụng cho `blind_corner`, `passing_bay`, `benchmark_doorway` và `benchmark_intersection`. Nhóm mặc định bỏ trống để giữ cấu hình gốc. Hospital, corridor và arena từ chối preset này. Hai preset hẹp `w070` (0,70 m), `w090` (0,90 m) cùng các world trường học (`school_*`, 1,08 m) được lưu trữ trong [`restore/`](../../restore/README.md) do nhỏ hơn ngưỡng đi song song $W_{\min} = 2(0{,}18) + 2(0{,}25) + 0{,}30 = 1{,}16\text{ m}$. [Lệnh chạy từng world](../MUJOCO_WORLD_COMMANDS.md)
 
-- `school_arena` và `school_arena_hunav` trùng hình học tĩnh. Hai scenario giữ ID cũ, dùng cùng vị trí và đích cho tám người, với một số yaw chênh dưới 0,000004 rad do làm tròn. `school_floor` có vị trí vật cản khác và thêm hai người. `school_arena_1` là hành lang thẳng riêng.
 - Ba ID hospital dùng chung `hospital_medium/main.xml`. Mỗi ID giữ một mật độ và bố trí người riêng để đối chứng.
-- `corridor_070`, `corridor_090` và `corridor_120` là ba điều kiện bề rộng cố định. Hình học chỉ gồm sàn và tường, với một người trong mỗi scenario.
+- `corridor_120` là hành lang thẳng 30 m có bề rộng cố định 1,20 m (chỉ gồm sàn, tường và một người trong scenario). `corridor_070` và `corridor_090` nằm trong [`restore/`](../../restore/README.md).
 
-Preset đặt khoảng cách giữa hai mặt tường collision, đo vuông góc với đoạn hành lang và tại mặt cắt không có đồ đạc. `blind_corner` dùng cùng bề rộng ở hai nhánh và giữ hốc sâu 1,10 m. `passing_bay` giữ phần mở rộng thêm 1,00 m. Các world school khai báo `width_bands` theo cặp biên `[thấp, cao]` trên X hoặc Y trong tọa độ nguồn. Builder thay kích thước và vị trí geom trên các dải đó, gồm lối cạnh cầu thang B–F. Hai hốc A05 và D01 của các bản school lớn có bề rộng miệng thay đổi theo trục giao. Miệng nhỏ nhất đo được là 0,583 m ở A05 với `w070`.
+Preset đặt khoảng cách giữa hai mặt tường collision, đo vuông góc với đoạn hành lang và tại mặt cắt không có đồ đạc. `blind_corner` dùng cùng bề rộng ở hai nhánh và giữ hốc sâu 1,10 m. `passing_bay` giữ phần mở rộng thêm 1,00 m. Các world lưu trữ nhóm school khai báo `width_bands` theo cặp biên `[thấp, cao]` trên X hoặc Y trong tọa độ nguồn.
 
-Vị trí spawn và goal trong YAML và Hydra override dùng hệ tọa độ nguồn. Builder chuyển chúng theo bố cục đã chọn, rồi kiểm tra footprint. `width_geom_offsets` và `width_actor_offsets` ghi các dịch chuyển trước khi đổi kích thước, chỉ áp dụng khi có preset. Chúng dời một số đồ đạc và hai điểm của các actor tương ứng để tránh chắn lối hoặc chồng footprint. Khoảng đi được thực tế tại chỗ có vật cản có thể hẹp hơn bề rộng danh định.
+Vị trí spawn và goal trong YAML và Hydra override dùng hệ tọa độ nguồn. Builder chuyển chúng theo bố cục đã chọn, rồi kiểm tra footprint. `width_geom_offsets` và `width_actor_offsets` ghi các dịch chuyển trước khi đổi kích thước, chỉ áp dụng khi có preset.
 
-Kiểm thử headless biên dịch 21 tổ hợp preset bằng MuJoCo và đo tia đến hai mặt tường với dung sai 0,000001 m. Kiểm thử actuator chạy mecanum qua lối cạnh cầu thang `school_floor` với cả ba preset và đi vào hốc `blind_corner` ở preset 0,70 m.
+Kiểm thử headless biên dịch các tổ hợp preset đang hoạt động bằng MuJoCo, đo tia đến hai mặt tường với dung sai `1e-6 m`, và xác nhận mọi world hành lang đang hoạt động đều thỏa bề rộng tối thiểu `>= 1,16 m`. Kiểm thử actuator chạy mecanum vào hốc `blind_corner` ở preset `w120`.
 
 ### Hành lang và khu chờ bệnh viện
 

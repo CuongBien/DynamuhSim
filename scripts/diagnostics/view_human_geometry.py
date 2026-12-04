@@ -467,8 +467,8 @@ class InteractiveHumanDiagnosticViewer:
             show_lidar_rays=self.show_lidar,
             lidar_origin_world=bundle["lidar_origin_world"],
             lidar_yaw_rad=truth.robot.pose.yaw,
-            lidar_ranges=bundle["noisy_lidar_m"],
-            lidar_valid=bundle["noisy_lidar_valid"],
+            lidar_ranges=bundle["observed_lidar_m"],
+            lidar_valid=bundle["observed_lidar_valid"],
             has_contact=any(m.robot_human_contact for m in measurements),
         )
 
@@ -496,7 +496,7 @@ class InteractiveHumanDiagnosticViewer:
                     [
                         ("Robot RGB (Quaternius)", bundle["robot_rgb"][::-1]),
                         ("Clean Depth (0.3-6m)", bundle["clean_depth_rgb"][::-1]),
-                        ("Noisy Depth (D435i)", bundle["noisy_depth_rgb"][::-1]),
+                        ("In-range Depth (D435i)", bundle["observed_depth_rgb"][::-1]),
                         ("Valid Mask", bundle["valid_mask_rgb"][::-1]),
                     ]
                 )
@@ -508,7 +508,7 @@ class InteractiveHumanDiagnosticViewer:
                 )
                 tiles.extend(
                     [
-                        ("LiDAR 360 (cyan=clean, org=noisy)", bundle["lidar_rgb"][::-1]),
+                        ("LiDAR 360 (cyan=reference, orange=observed)", bundle["lidar_rgb"][::-1]),
                         (bev_lbl, bundle["bev_rgb"][::-1]),
                     ]
                 )

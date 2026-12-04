@@ -1,4 +1,4 @@
-"""Privileged diagnostics of already captured clean/noisy frame pairs."""
+"""Privileged diagnostics of recorded Depth and renderer reference pairs."""
 
 from base64 import b64encode
 from pathlib import Path
@@ -6,6 +6,8 @@ from struct import pack
 from zlib import compress, crc32
 
 import numpy as np
+
+from .rgbd_archive import decode_depth_arrays
 
 
 def png_data_url(pixels: np.ndarray) -> str:
@@ -71,10 +73,10 @@ def write_depth_report(run: Path, count: int, max_depth_m: float) -> None:
             np.load(run / "observations" / name, allow_pickle=False) as observation,
             np.load(run / "ground_truth" / name, allow_pickle=False) as ground_truth,
         ):
-            measured, noisy_mask = observation["depth_m"], observation["valid_mask"]
-            clean, clean_mask = ground_truth["depth_m"], ground_truth["valid_mask"]
+            measured, observed_mask = decode_depth_arrays(observation)
+            clean, clean_mask = decode_depth_arrays(ground_truth)
             duration = int(observation["capture_time_ns"]) / 1e9
-        valid = clean_mask & noisy_mask
+        valid = clean_mask & observed_mask
         error = measured - clean
         overlap = (
             np.zeros_like(valid) if previous_mask is None else valid & previous_mask
@@ -82,7 +84,7 @@ def write_depth_report(run: Path, count: int, max_depth_m: float) -> None:
         delta = (
             np.zeros_like(error) if previous_error is None else error - previous_error
         )
-        fill_rates.append(float(noisy_mask.mean()) * 100)
+        fill_rates.append(float(observed_mask.mean()) * 100)
         temporal_rms.append(
             float(np.sqrt(np.mean(delta[overlap] ** 2))) * 1000
             if overlap.any()
@@ -95,16 +97,16 @@ def write_depth_report(run: Path, count: int, max_depth_m: float) -> None:
     )
     panels = (
         (
-            f"Clean depth 0–{max_depth_m:g} m",
+            f"Renderer reference 0–{max_depth_m:g} m",
             _depth_color(clean, clean_mask, max_depth_m),
         ),
         (
-            f"Noisy depth 0–{max_depth_m:g} m",
-            _depth_color(measured, noisy_mask, max_depth_m),
+            f"Recorded depth 0–{max_depth_m:g} m",
+            _depth_color(measured, observed_mask, max_depth_m),
         ),
         ("Spatial error ±100 mm", colorize_depth_error(error, valid, 0.1)),
-        ("Clean validity mask", mask_rgb(clean_mask)),
-        ("Noisy validity mask", mask_rgb(noisy_mask)),
+        ("Renderer hit mask", mask_rgb(clean_mask)),
+        ("Recorded validity mask", mask_rgb(observed_mask)),
         ("Temporal error change ±100 mm", colorize_depth_error(delta, overlap, 0.1)),
     )
     svg = [

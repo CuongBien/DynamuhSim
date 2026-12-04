@@ -6,8 +6,8 @@ import numpy as np
 from narrow_nav.core.observations import SensorObservation
 from narrow_nav.core.states import CleanLidarScan
 
-from ..lidar_config import LIDAR_FRAME_ID, LIDAR_SENSOR_ID, LidarConfig
-from ..lidar_noise import LidarNoiseModel
+from ..lidar_config import LIDAR_FRAME_ID, LIDAR_SENSOR_ID, LIDAR_SOURCE, LidarConfig
+from ..lidar_noise import clean_lidar_ranges
 from .depth_camera import _payload
 
 
@@ -22,7 +22,6 @@ class Lidar2DCapture:
     ) -> None:
         self._site_id = model.site(site_name).id
         self.profile = profile
-        self.noise = LidarNoiseModel(profile)
         angles = profile.angle_min_rad + (
             np.arange(profile.num_rays, dtype=np.float64) * profile.angle_increment_rad
         )
@@ -90,19 +89,18 @@ class Lidar2DCapture:
         raw = np.where(self._geomid >= 0, self._dist, -1.0)
         if self.profile.mask_robot_self_hits and self_hit_mask.any():
             raw = np.where(self_hit_mask, -1.0, raw)
-        clean_ranges, clean_valid = self.noise.clean(raw)
-        measured_ranges, measured_valid = self.noise.apply(clean_ranges)
+        clean_ranges, clean_valid = clean_lidar_ranges(raw, self.profile)
         index = time_ns // self.profile.period_ns
         available_ns = time_ns + self.profile.latency_ns
 
         sample = SensorObservation(
             sensor_id=LIDAR_SENSOR_ID,
-            source="lidar_2d_noisy" if self.profile.noise.enabled else "lidar_2d_ideal",
+            source=LIDAR_SOURCE,
             frame_id=LIDAR_FRAME_ID,
             sample_index=index,
             capture_time_ns=time_ns,
             available_time_ns=available_ns,
-            payload=_payload(measured_ranges, measured_valid),
+            payload=_payload(clean_ranges, clean_valid),
         )
         clean_scan = CleanLidarScan(
             index, time_ns, LIDAR_FRAME_ID, _payload(clean_ranges, clean_valid)

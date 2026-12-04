@@ -27,7 +27,6 @@ from narrow_nav.core.protocols import (
     AdapterStepResult,
     HumanBackendConfig,
     RegisteredHumanBackend,
-    SensorSeed,
     SimulationStepResult,
     SimulatorAdapter,
 )
@@ -56,6 +55,7 @@ from .backend import (
 )
 from .collision_monitor import Clearance, measure_clearance
 from .configuration import (
+    SceneGeometry,
     drive_from_config,
     mecanum_sensor_heights,
     timing_from_config,
@@ -65,14 +65,21 @@ from .depth_config import (
     DEPTH_MODEL_VERSION,
     DEPTH_OPTICAL_OFFSET_XY_M,
     DEPTH_SENSOR_ID,
+    DEPTH_SOURCE,
     depth_optical_rotation,
 )
 from .human_motion import HumanMotionLimits
-from .lidar_config import LIDAR_FRAME_ID, LIDAR_MODEL_VERSION, LIDAR_SENSOR_ID
+from .lidar_config import (
+    LIDAR_FRAME_ID,
+    LIDAR_MODEL_VERSION,
+    LIDAR_SENSOR_ID,
+    LIDAR_SOURCE,
+)
 from .proprioception_config import (
     IMU_FRAME_ID,
     IMU_MODEL_VERSION,
     IMU_SENSOR_ID,
+    IMU_SOURCE,
     ODOMETRY_FRAME_ID,
     ODOMETRY_MODEL_VERSION,
     ODOMETRY_PAYLOAD_SIZE,
@@ -80,6 +87,7 @@ from .proprioception_config import (
     WHEEL_ENCODER_FRAME_ID,
     WHEEL_ENCODER_MODEL_VERSION,
     WHEEL_ENCODER_SENSOR_ID,
+    WHEEL_ENCODER_SOURCE,
 )
 from .robot_controller import DriveProfile
 from .state_extractor import executed_motion
@@ -154,7 +162,8 @@ class SimulationLifecycle:
         self._metadata: SimulationMetadata | None = None
         self._truth: GroundTruthState | None = None
         self._observation: Observation | None = None
-        self._captured_depth: tuple[SensorObservation, ...] = ()
+        self._captured_samples: tuple[SensorObservation, ...] = ()
+        self._capture_ground_truth: tuple[GroundTruthState, ...] = ()
         self._clean_depth: tuple[CleanDepthFrame, ...] = ()
         self._clean_lidar: tuple[CleanLidarScan, ...] = ()
         self._clean_imu: tuple[CleanImuSample, ...] = ()
@@ -236,7 +245,8 @@ class SimulationLifecycle:
             goal_strict_inequality=goal_strict,
         )
         self._metadata = self._truth = self._observation = None
-        self._captured_depth = ()
+        self._captured_samples = ()
+        self._capture_ground_truth = ()
         self._clean_depth = ()
         self._clean_lidar = ()
         self._clean_imu = ()
@@ -272,7 +282,7 @@ class SimulationLifecycle:
         depth_stream = (
             DepthStreamMetadata(
                 profile,
-                derive_seed(seed, "sensor", "sensor.depth"),
+                None,
                 DEPTH_MODEL_VERSION,
                 DEPTH_SENSOR_ID,
                 DEPTH_FRAME_ID,
@@ -292,7 +302,7 @@ class SimulationLifecycle:
         lidar_stream = (
             LidarStreamMetadata(
                 lidar_profile,
-                derive_seed(seed, "sensor", "sensor.lidar"),
+                None,
                 LIDAR_MODEL_VERSION,
                 LIDAR_SENSOR_ID,
                 LIDAR_FRAME_ID,
@@ -305,7 +315,7 @@ class SimulationLifecycle:
         imu_stream = (
             ImuStreamMetadata(
                 imu_profile,
-                derive_seed(seed, "sensor", "sensor.imu"),
+                None,
                 IMU_MODEL_VERSION,
                 IMU_SENSOR_ID,
                 IMU_FRAME_ID,
@@ -319,7 +329,7 @@ class SimulationLifecycle:
         wheel_encoder_stream = (
             WheelEncoderStreamMetadata(
                 enc_profile,
-                derive_seed(seed, "sensor", "sensor.wheel_encoder"),
+                None,
                 WHEEL_ENCODER_MODEL_VERSION,
                 WHEEL_ENCODER_SENSOR_ID,
                 WHEEL_ENCODER_FRAME_ID,
@@ -395,7 +405,8 @@ class SimulationLifecycle:
         self._ordinal += 1
         self._metadata = metadata
         self._truth = self._observation = None
-        self._captured_depth = ()
+        self._captured_samples = ()
+        self._capture_ground_truth = ()
         self._clean_depth = ()
         self._clean_lidar = ()
         self._clean_imu = ()
@@ -406,20 +417,9 @@ class SimulationLifecycle:
         self._last_limited = _STOP
         self._human_commands = ((), ())
         try:
-            seeds_list = []
-            if depth_stream is not None:
-                seeds_list.append(SensorSeed(DEPTH_SENSOR_ID, depth_stream.seed))
-            if lidar_stream is not None:
-                seeds_list.append(SensorSeed(LIDAR_SENSOR_ID, lidar_stream.seed))
-            if imu_stream is not None:
-                seeds_list.append(SensorSeed(IMU_SENSOR_ID, imu_stream.seed))
-            if wheel_encoder_stream is not None:
-                seeds_list.append(
-                    SensorSeed(WHEEL_ENCODER_SENSOR_ID, wheel_encoder_stream.seed)
-                )
             snapshot = require_type(
                 self._adapter.reset(
-                    loaded.world, header, metadata.engine_seed, tuple(seeds_list)
+                    loaded.world, header, metadata.engine_seed, ()
                 ),
                 AdapterSnapshot,
                 "reset snapshot",
@@ -464,11 +464,8 @@ class SimulationLifecycle:
                 self._adapter.set_human_pose_controls(yaw_offsets_rad={})
         self._human_commands = (zero, zero)
         self._truth, self._observation = truth, observation
-        self._captured_depth = tuple(
-            sample
-            for sample in snapshot.sensor_samples
-            if sample.sensor_id == DEPTH_SENSOR_ID
-        )
+        self._captured_samples = snapshot.sensor_samples
+        self._capture_ground_truth = snapshot.capture_ground_truth
         self._clean_depth = snapshot.clean_depth
         self._clean_lidar = snapshot.clean_lidar
         self._clean_imu = snapshot.clean_imu
@@ -525,13 +522,12 @@ class SimulationLifecycle:
             if len(depth_samples) != len(indices) or len(clean_frames) != len(indices):
                 raise ContractError("depth capture count does not match its schedule")
             shape = depth_profile.output_shape
-            source = "d435i_noisy" if depth_profile.noise.enabled else "d435i_ideal"
             for index, sample, clean in zip(
                 indices, depth_samples, clean_frames, strict=True
             ):
                 if (
                     sample.sensor_id != DEPTH_SENSOR_ID
-                    or sample.source != source
+                    or sample.source != DEPTH_SOURCE
                     or sample.frame_id != clean.frame_id
                     or sample.frame_id != DEPTH_FRAME_ID
                     or sample.sample_index != clean.sample_index
@@ -548,12 +544,8 @@ class SimulationLifecycle:
                     or sample.payload.valid_mask is None
                     or clean.payload.shape != shape
                     or sample.payload is clean.payload
-                    or (sample.rgb is None) != (depth_profile.rgb is None)
-                    or (
-                        sample.rgb is not None
-                        and (sample.rgb.width, sample.rgb.height)
-                        != (depth_profile.rgb.width, depth_profile.rgb.height)
-                    )
+                    or sample.rgb is None
+                    or (sample.rgb.height, sample.rgb.width) != shape
                 ):
                     raise ContractError("invalid D435i capture pair")
             self._pending_samples.setdefault(DEPTH_SENSOR_ID, []).extend(depth_samples)
@@ -567,13 +559,12 @@ class SimulationLifecycle:
             if len(lidar_samples) != len(indices) or len(clean_scans) != len(indices):
                 raise ContractError("lidar capture count does not match its schedule")
             shape = (lidar_profile.num_rays,)
-            source = "lidar_2d_noisy" if lidar_profile.noise.enabled else "lidar_2d_ideal"
             for index, sample, clean in zip(
                 indices, lidar_samples, clean_scans, strict=True
             ):
                 if (
                     sample.sensor_id != LIDAR_SENSOR_ID
-                    or sample.source != source
+                    or sample.source != LIDAR_SOURCE
                     or sample.frame_id != clean.frame_id
                     or sample.frame_id != LIDAR_FRAME_ID
                     or sample.sample_index != clean.sample_index
@@ -587,6 +578,7 @@ class SimulationLifecycle:
                     or sample.payload.valid_mask is None
                     or clean.payload.shape != shape
                     or sample.payload is clean.payload
+                    or sample.payload != clean.payload
                 ):
                     raise ContractError("invalid LiDAR capture pair")
             self._pending_samples.setdefault(LIDAR_SENSOR_ID, []).extend(lidar_samples)
@@ -599,13 +591,12 @@ class SimulationLifecycle:
             clean_imu = snapshot.clean_imu
             if len(imu_samples) != len(indices) or len(clean_imu) != len(indices):
                 raise ContractError("imu capture count does not match its schedule")
-            source = "imu_6axis_noisy" if imu_profile.noise.enabled else "imu_6axis_ideal"
             for index, sample, clean in zip(
                 indices, imu_samples, clean_imu, strict=True
             ):
                 if (
                     sample.sensor_id != IMU_SENSOR_ID
-                    or sample.source != source
+                    or sample.source != IMU_SOURCE
                     or sample.frame_id != clean.frame_id
                     or sample.frame_id != IMU_FRAME_ID
                     or sample.sample_index != clean.sample_index
@@ -618,6 +609,7 @@ class SimulationLifecycle:
                     or sample.payload.shape != (6,)
                     or clean.payload.shape != (6,)
                     or sample.payload is clean.payload
+                    or sample.payload != clean.payload
                 ):
                     raise ContractError("invalid IMU capture pair")
             self._pending_samples.setdefault(IMU_SENSOR_ID, []).extend(imu_samples)
@@ -633,17 +625,12 @@ class SimulationLifecycle:
                     "wheel_encoder capture count does not match its schedule"
                 )
             wheel_shape = (len(loaded.drive.wheels),)
-            source = (
-                "wheel_encoder_noisy"
-                if enc_profile.noise.enabled
-                else "wheel_encoder_ideal"
-            )
             for index, sample, clean in zip(
                 indices, enc_samples, clean_enc, strict=True
             ):
                 if (
                     sample.sensor_id != WHEEL_ENCODER_SENSOR_ID
-                    or sample.source != source
+                    or sample.source != WHEEL_ENCODER_SOURCE
                     or sample.frame_id != clean.frame_id
                     or sample.frame_id != WHEEL_ENCODER_FRAME_ID
                     or sample.sample_index != clean.sample_index
@@ -656,6 +643,7 @@ class SimulationLifecycle:
                     or sample.payload.shape != wheel_shape
                     or clean.payload.shape != wheel_shape
                     or sample.payload is clean.payload
+                    or sample.payload != clean.payload
                 ):
                     raise ContractError("invalid wheel_encoder capture pair")
             self._pending_samples.setdefault(WHEEL_ENCODER_SENSOR_ID, []).extend(
@@ -933,11 +921,8 @@ class SimulationLifecycle:
         self._last_limited = velocity
         self._human_commands = (human_requests, human_limits)
         self._truth, self._observation = truth, observation
-        self._captured_depth = tuple(
-            sample
-            for sample in advance.snapshot.sensor_samples
-            if sample.sensor_id == DEPTH_SENSOR_ID
-        )
+        self._captured_samples = advance.snapshot.sensor_samples
+        self._capture_ground_truth = advance.snapshot.capture_ground_truth
         self._clean_depth = advance.snapshot.clean_depth
         self._clean_lidar = advance.snapshot.clean_lidar
         self._clean_imu = advance.snapshot.clean_imu
@@ -982,8 +967,26 @@ class SimulationLifecycle:
 
     def get_captured_depth(self) -> tuple[SensorObservation, ...]:
         """Archive frames from the last valid boundary, including pending captures."""
+        return tuple(
+            sample
+            for sample in self.get_captured_samples()
+            if sample.sensor_id == DEPTH_SENSOR_ID
+        )
+
+    def get_captured_samples(self) -> tuple[SensorObservation, ...]:
+        """Archive samples captured at the last valid boundary, including pending samples."""
         self.get_ground_truth()
-        return self._captured_depth
+        return self._captured_samples
+
+    def get_capture_ground_truth(self) -> tuple[GroundTruthState, ...]:
+        """Privileged exteroception snapshots timestamped on the physics clock."""
+        self.get_ground_truth()
+        return self._capture_ground_truth
+
+    def get_archive_scene(self) -> SceneGeometry:
+        """Return the resolved goals and compiled planar geometry for archive export."""
+        loaded = self._require_loaded()
+        return replace(loaded.world.scene, collision=loaded.collision)
 
     def get_clean_lidar(self) -> tuple[CleanLidarScan, ...]:
         """Privileged noise-free LiDAR scans captured at reset or during the last step."""
@@ -1026,7 +1029,8 @@ class SimulationLifecycle:
         if not self._closed:
             self._adapter.close()
             self._loaded = self._metadata = self._truth = self._observation = None
-            self._captured_depth = ()
+            self._captured_samples = ()
+            self._capture_ground_truth = ()
             self._clean_depth = ()
             self._clean_lidar = ()
             self._clean_imu = ()

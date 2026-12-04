@@ -15,6 +15,11 @@ flowchart TD
     Humans --> Core
     Sim -.-> Configs["configs / YAML"]
     Sim -->|Chỉ bộ nạp cấu hình| Hydra["Hydra và OmegaConf"]
+    Dataset["dataset / tiền xử lý RGB–Depth"] -->|Hiệu chuẩn, giải mã và augmentation offline| Sim
+    Recorder["simulation.record_depth / entry point"] --> Sim
+    Recorder -->|Visibility cho archive QA| Dataset
+    Dataset -.-> Configs
+    Dataset -->|Bộ nạp YAML| Hydra
     Adapter -.-> Assets["sim/mujoco / MJCF và asset"]
     Adapter --> MuJoCo["MuJoCo API"]
     Tests["tests"] --> Entry
@@ -28,6 +33,7 @@ flowchart TD
 - `core` chỉ dùng thư viện chuẩn cho hợp đồng nền tảng. `simulation` gọi cổng từ `core` và không import `humans` hay adapter cụ thể trong bộ điều phối. Adapter dùng `core` và MuJoCo. Giữ `simulation/__init__.py` độc lập với adapter. Khởi tạo các lựa chọn cụ thể ở entry point.
 - Bộ nạp `simulation/configuration.py` sở hữu dependency Hydra và OmegaConf. Nó chuyển các thiết lập đồng hồ và seed đã kiểm tra thành `EpisodeConfig`. Cổng `core` dùng kiểu Python và không nhận `DictConfig`.
 - Chỉ `simulation/mujoco/` import MuJoCo trong mã sản phẩm. Test riêng của adapter có thể dùng API native để kiểm tra. Kiểm tra này không tạo ngoại lệ cho interface của runtime.
+- Tiền xử lý RGB–Depth trong `dataset` dùng hiệu chuẩn, codec archive và mô hình augmentation độc lập engine từ `simulation`. Đầu vào là cặp ảnh nguồn thuộc kênh quan sát hoặc cặp rectified từ camera thật. Runtime hoạt động độc lập với pipeline mô hình. Entry point recorder gọi module visibility QA để ghi các snapshot capture đã tách khỏi engine. [ADR RGB–Depth](../decisions/ADR-0008-native-rgbd-archive.md)
 - `visualization` giữ rig, clip và lắp ghép MJCF skin dùng chung với demo. Tầng này dùng Python/NumPy, còn thao tác trên bone mocap của MjData thuộc adapter MuJoCo. [ADR hình ảnh người](../decisions/ADR-0002-shared-human-visuals.md)
 - Backend người độc lập với backend khác. Một backend hybrid được khai báo có thể phối hợp chúng qua interface của `core`, với cấu hình và kết quả riêng. Controller chỉ nhận snapshot hoặc context thuộc hợp đồng.
 - YAML và MJCF chỉ chứa dữ liệu. YAML dùng ID hoặc đường dẫn tài nguyên trong repo được kiểm tra khi resolve. MJCF dùng đường dẫn asset dưới `sim/mujoco/`. Một run ghi hash cho các tài nguyên thực tế đã nạp.

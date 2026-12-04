@@ -33,12 +33,12 @@ class SimulationError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class DepthStreamMetadata:
     profile: DepthCameraConfig
-    seed: int
+    seed: int | None
     model_version: str
     sensor_id: str
     frame_id: str
-    seed_scope: str = "sensor.depth"
-    rng: str = "numpy.PCG64"
+    seed_scope: str | None = None
+    rng: str | None = None
     unit: str = "m"
     invalid_value: float = 0.0
     latency_ns: int = 0
@@ -49,12 +49,12 @@ class DepthStreamMetadata:
 @dataclass(frozen=True, slots=True)
 class LidarStreamMetadata:
     profile: LidarConfig
-    seed: int
+    seed: int | None
     model_version: str
     sensor_id: str
     frame_id: str
-    seed_scope: str = "sensor.lidar"
-    rng: str = "numpy.PCG64"
+    seed_scope: str | None = None
+    rng: str | None = None
     unit: str = "m"
     invalid_value: float = 0.0
     latency_ns: int = 0
@@ -63,12 +63,12 @@ class LidarStreamMetadata:
 @dataclass(frozen=True, slots=True)
 class ImuStreamMetadata:
     profile: ImuConfig
-    seed: int
+    seed: int | None
     model_version: str
     sensor_id: str
     frame_id: str
-    seed_scope: str = "sensor.imu"
-    rng: str = "numpy.PCG64"
+    seed_scope: str | None = None
+    rng: str | None = None
     gravity_convention: str = "specific_force_plus_z_up"
     latency_ns: int = 0
 
@@ -76,12 +76,12 @@ class ImuStreamMetadata:
 @dataclass(frozen=True, slots=True)
 class WheelEncoderStreamMetadata:
     profile: WheelEncoderConfig
-    seed: int
+    seed: int | None
     model_version: str
     sensor_id: str
     frame_id: str
-    seed_scope: str = "sensor.wheel_encoder"
-    rng: str = "numpy.PCG64"
+    seed_scope: str | None = None
+    rng: str | None = None
     unit: str = "rad/s"
     latency_ns: int = 0
 

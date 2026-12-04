@@ -5,7 +5,7 @@
 ## Yêu cầu
 
 - Chạy từ thư mục gốc dự án trong phiên desktop có màn hình, với `.venv` đã cài `'.[dev,sim]'` theo [README](../README.md#cài-đặt-và-kiểm-tra).
-- Chọn `robots=mecanum_robot`. Chỉ profile này có camera `robot/depth_camera`. Ví dụ `sensors=d435i` xuất Depth 424 × 240, với tâm quang học cao 0,50 m và trục nhìn chếch lên 5° về phía trước. `mobile_robot` không có camera nên lệnh sẽ dừng với thông báo lỗi.
+- Chọn `robots=mecanum_robot`. Profile này có camera `robot/depth_camera`. Ví dụ `sensors=d435i` thu RGB–Depth nguồn `640×480` cùng mốc, với tâm quang học Depth cao `0,50 m` và trục nhìn chếch lên `5°`. Teleop hiển thị Depth. `mobile_robot` không có camera nên lệnh sẽ dừng với thông báo lỗi.
 - Không cần cài thêm gói. Cửa sổ dùng `glfw`, một phụ thuộc bắt buộc của gói `mujoco`.
 
 ## Chạy nhanh
@@ -19,8 +19,8 @@ Có thể bỏ `sensors=d435i` để xem depth render và RGB như trước. Ngo
 
 | Khóa | Mặc định | Ghi chú |
 | --- | --- | --- |
-| `worlds` | `corridor_090` | Hành lang thẳng 30 m, rộng 0,90 m. |
-| `scenarios` | `corridor_090` | Phải khớp `worlds.id` của world đã chọn. |
+| `worlds` | `corridor_120` | Hành lang thẳng 30 m, rộng 1,20 m. |
+| `scenarios` | `corridor_120` | Phải khớp `worlds.id` của world đã chọn. |
 | `robots` | `mecanum_robot` | Profile duy nhất có camera depth. |
 | `experiments.duration_ns` | `600000000000` | Ngân sách 600 s thay cho 20 s của `smoke`. |
 
@@ -32,9 +32,10 @@ Chọn **một dòng** bên dưới để mở môi trường trong phiên deskt
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor scenarios=head_on
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_070 scenarios=corridor_070
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_090 scenarios=corridor_090
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_120 scenarios=corridor_120
+.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_i scenarios=corridor_i
+.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_l scenarios=corridor_l
+.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=intersection scenarios=intersection
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=blind_corner scenarios=blind_corner
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=passing_bay scenarios=passing_bay
 ```
@@ -47,17 +48,6 @@ Chọn **một dòng** bên dưới để mở môi trường trong phiên deskt
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=hospital_hard scenarios=hospital_hard
 ```
 
-### Trường học
-
-```bash
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=school_arena scenarios=school_arena
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=school_arena_1 scenarios=school_arena_1
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=school_arena_hunav scenarios=school_arena_hunav
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=school_floor scenarios=school_floor
-# Cùng mặt bằng school_floor với riêng robot.
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=school_floor scenarios=school_floor_baseline
-```
-
 ### Arena
 
 ```bash
@@ -66,31 +56,22 @@ Chọn **một dòng** bên dưới để mở môi trường trong phiên deskt
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=arena_rvo2 scenarios=arena_rvo2
 ```
 
-`arena_dataset` dùng hình học của `arena_obstacle` và cấu hình riêng cho vị trí xuất phát, đích và danh sách người. Robot xuất phát tại `scenarios.robot.initial_pose`. Người trong scenario hiện vẫn đứng tại spawn. [Lộ trình backend người](ROADMAP.md)
+`arena_dataset` dùng hình học của `arena_obstacle` và cấu hình riêng cho vị trí xuất phát, đích và danh sách người. Robot xuất phát tại `scenarios.robot.initial_pose`. Người trong scenario hiện vẫn đứng tại spawn. Các môi trường hành lang hẹp hơn $1{,}16\text{ m}$ (`corridor_070`, `corridor_090`, nhóm `school_*` và preset `w070`, `w090`) được lưu trong [`restore/`](../restore/README.md). [Lộ trình backend người](ROADMAP.md)
 
 ### Biến thể bề rộng
 
-Thêm một trong ba override `corridor_width=w070`, `corridor_width=w090` hoặc `corridor_width=w120` để chọn bề rộng thông thủy tương ứng 0,70 m, 0,90 m hoặc 1,20 m. Áp dụng cho `blind_corner`, `passing_bay` và cả năm lệnh trường học ở trên. Bỏ override để dùng hình học gốc. Với ba hành lang thẳng 30 m, chọn trực tiếp world `corridor_070`, `corridor_090` hoặc `corridor_120`. [Cách đo bề rộng](architecture/04_MUJOCO_MODELING.md#ngữ-cảnh-bề-rộng-hành-lang)
+Thêm override `corridor_width=w120` để chọn bề rộng thông thủy 1,20 m cho `blind_corner` hoặc `passing_bay`. Bỏ override để dùng hình học gốc (`1,60 m` và `1,40 m`). Với hành lang thẳng 30 m rộng 1,20 m, chọn trực tiếp `worlds=corridor_120 scenarios=corridor_120`. [Cách đo bề rộng](architecture/04_MUJOCO_MODELING.md#ngữ-cảnh-bề-rộng-hành-lang)
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i \
-  worlds=blind_corner scenarios=blind_corner corridor_width=w070
+  worlds=blind_corner scenarios=blind_corner corridor_width=w120
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i \
-  worlds=school_floor scenarios=school_floor_baseline corridor_width=w090
+  worlds=passing_bay scenarios=passing_bay corridor_width=w120
 ```
 
-### Đối chiếu các chế độ nhiễu
+### Kiểm tra ảnh Depth clean
 
-Dùng cùng cặp world/scenario và `seed` để xem ba chế độ. `sensors.noise.enabled=false` cho phép đo lý tưởng trong dải đo camera. `sensors.noise.hole_probability=0` giữ mô hình stereo và bỏ riêng các lỗ vuông tổng hợp. Các override này dùng được với mọi lệnh môi trường ở trên. [Tham số D435i và cách lưu báo cáo](MUJOCO_D435I_DEPTH.md)
-
-```bash
-# Mô hình D435i mặc định
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i seed=42
-# Đối chứng lý tưởng
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i seed=42 sensors.noise.enabled=false
-# Giữ nhiễu stereo và bỏ lỗ vuông
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i seed=42 sensors.noise.hole_probability=0
-```
+Teleop dùng cùng đường thu clean với recorder. Ô ảnh D435i áp mask dải đo và ô tham chiếu giữ mask hit của renderer. Chế độ sai khác đối chiếu các pixel hợp lệ ở cả hai ảnh. [Thu ảnh và augmentation khi training](MUJOCO_D435I_DEPTH.md#thêm-nhiễu-khi-huấn-luyện)
 
 ## Tùy chọn dòng lệnh
 
@@ -133,7 +114,7 @@ Bắt đầu kéo hoặc cuộn chuột trong khung scene bên trái. Kéo chu�
 
 Với `mecanum_robot` ở 50 %, lệnh tối đa là 0,30 m/s và 0,90 rad/s. Limiter của runtime giới hạn gia tốc 1,5 m/s² và 3,0 rad/s², cùng tốc độ quay bánh. Lệnh hiển thị là lệnh yêu cầu, còn twist robot là vận tốc đo từ mô phỏng.
 
-Để kiểm tra riêng chuyển động ngang, mở arena với góc nhìn cố định từ trên rồi giữ A hoặc D khoảng một giây. `Command.vy` lần lượt dương và âm, còn `wz` bằng zero. Quan sát vị trí robot so với sàn và giá trị yaw trong HUD. Trong `corridor_090`, giữ A/D đến sát tường sẽ kết thúc episode theo điều kiện `robot_contact`. Nhấn R để thử lại.
+Để kiểm tra riêng chuyển động ngang, mở arena với góc nhìn cố định từ trên rồi giữ A hoặc D khoảng một giây. `Command.vy` lần lượt dương và âm, còn `wz` bằng zero. Quan sát vị trí robot so với sàn và giá trị yaw trong HUD. Trong `corridor_120`, giữ A/D đến sát tường sẽ kết thúc episode theo điều kiện `robot_contact`. Nhấn R để thử lại.
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth --top-down \
@@ -154,7 +135,7 @@ done
 | Vùng | Nội dung |
 | --- | --- |
 | Trái | Scene MuJoCo theo camera đang chọn. Góc dưới hiển thị thông tin giám sát. |
-| Phải, trên | Với profile D435i, ảnh đo có nhiễu kèm số frame, thời gian capture, tỷ lệ pixel hợp lệ và khoảng cách gần nhất ở tâm. Ảnh depth tô màu. Gần là đỏ và vàng, xa dần là xanh lá rồi xanh dương. Pixel ngoài `[--depth-min, --depth-max]` hiển thị màu đen, gồm vật quá gần, quá xa và nền trống. Dòng `centre` là khoảng cách nhỏ nhất trong vùng 20 % ở tâm ảnh. |
+| Phải, trên | Với profile D435i, ảnh Depth clean trong dải đo kèm số frame, thời gian capture, tỷ lệ pixel hợp lệ và khoảng cách gần nhất ở tâm. Ảnh depth tô màu. Gần là đỏ và vàng, xa dần là xanh lá rồi xanh dương. Pixel ngoài `[--depth-min, --depth-max]` hiển thị màu đen, gồm vật quá gần, quá xa và nền trống. Dòng `centre` là khoảng cách nhỏ nhất trong vùng 20 % ở tâm ảnh. |
 | Phải, dưới | Với profile D435i, depth sạch cùng timestamp. Nhấn V để xem mask (trắng hợp lệ, đen invalid) hoặc sai số đo (xanh âm, trắng zero, đỏ dương, đen invalid). Chế độ xem trực tiếp dùng RGB ở ô này. |
 
 | Trường | Ý nghĩa |
@@ -194,7 +175,7 @@ Vòng lặp bám thời gian thực với tối đa 4 tick mỗi khung hình. Kh
 | --- | --- |
 | `GLFW could not start; run in a desktop session` | Không có màn hình. Chạy trong phiên desktop, hoặc kiểm tra `DISPLAY`/`WAYLAND_DISPLAY` khi dùng SSH. |
 | `robot profile 'mobile_robot' has no depth_camera` | Thêm `robots=mecanum_robot`. |
-| `scenarios.world_id must match the selected world` | Chọn scenario cùng world, ví dụ `worlds=school_floor scenarios=school_floor_baseline`. |
+| `scenarios.world_id must match the selected world` | Chọn scenario cùng world, ví dụ `worlds=hospital_easy scenarios=hospital_easy`. |
 | Robot không chạy | Bấm vào cửa sổ để lấy focus, kiểm tra `Status` có đang `paused` hoặc đã kết thúc không, rồi nhấn P hoặc R. |
 | Robot dừng ngay sau khi xuất phát | Thường là `robot_contact` do sát tường. Nhấn R, hoặc tắt `experiments.terminate_on_contact`. |
 | Ảnh depth gần như đen | Vật ngoài khoảng tô màu. Tăng `--depth-max` khi nhìn dọc hành lang dài. |
@@ -207,7 +188,7 @@ Chạy từ thư mục gốc dự án. Test headless kiểm tra ghép override, 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY .venv/bin/pytest -q tests/simulation/test_teleop_depth.py
 .venv/bin/ruff check src/narrow_nav/simulation/mujoco/teleop_depth.py tests/simulation/test_teleop_depth.py
-.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_090 scenarios=corridor_090
+.venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth sensors=d435i worlds=corridor_120 scenarios=corridor_120
 ```
 
 Trên Linux có EGL, dùng smoke test để xác nhận world nạp được và camera thu depth qua tick đầu mà không cần cửa sổ. Thay cặp world/scenario và thêm preset bề rộng tương ứng khi cần.
@@ -215,5 +196,5 @@ Trên Linux có EGL, dùng smoke test để xác nhận world nạp được và
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl .venv/bin/python \
   -m narrow_nav.simulation.smoke --ticks 1 sensors=d435i robots=mecanum_robot \
-  worlds=school_floor scenarios=school_floor_baseline corridor_width=w090
+  worlds=blind_corner scenarios=blind_corner corridor_width=w120
 ```

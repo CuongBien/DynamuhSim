@@ -12,12 +12,12 @@ Thu dataset hành vi nghiên cứu sau khi kiểm định profile cảm biến v
 
 ## Cài đặt và kiểm tra
 
-Chạy từ thư mục gốc của repository với Python 3.11 trở lên. Phần mô phỏng yêu cầu MuJoCo 4.0 trở lên qua extra `sim`.
+Chạy từ thư mục gốc của repository với Python 3.11 trở lên. Extra `sim` cài MuJoCo 4.0 trở lên. Extra `navigation` cài Shapely 2.2.0 để dựng đường tham chiếu hình học cho MPPI.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e '.[dev,sim]'
+pip install -e '.[dev,sim,navigation]'
 env -u DISPLAY -u WAYLAND_DISPLAY pytest -q
 ruff check .
 ```
@@ -27,11 +27,11 @@ Nếu nâng cấp một `.venv` đang dùng MuJoCo 3.x, kích hoạt môi trư�
 Để compose, kiểm tra và in cấu hình đã resolve, truyền override nhóm hoặc trường theo cú pháp Hydra.
 
 ```bash
-narrow-nav-config worlds=corridor_090 scenarios=corridor_090 humans=scripted \
+narrow-nav-config worlds=corridor_120 scenarios=corridor_120 humans=scripted \
   seed=123 simulation.control_dt_ns=40000000
 ```
 
-Lệnh trên resolve YAML cho hành lang rộng 0,90 m, bước điều khiển 40 ms, bước vật lý 2 ms và ngân sách episode 20 s. Dùng `--config-dir` khi gọi từ ngoài repository. Chuyển stdout vào `runs/<run_id>/resolved.yaml` để giữ bản YAML đã resolve. Tính SHA-256 trên chính các byte đã lưu để gắn vào metadata.
+Lệnh trên resolve YAML cho hành lang rộng 1,20 m, bước điều khiển 40 ms, bước vật lý 2 ms và ngân sách episode 20 s. Dùng `--config-dir` khi gọi từ ngoài repository. Chuyển stdout vào `runs/<run_id>/resolved.yaml` để giữ bản YAML đã resolve. Tính SHA-256 trên chính các byte đã lưu để gắn vào metadata.
 
 Trong cấu hình mẫu, `initial_pose` là `[x, y, yaw]`, `goal` là `[x, y]` và cả hai dùng frame `world`. Chiều dài theo X và chiều rộng thông thủy theo Y được đo từ tâm hành lang, với tọa độ tính bằng mét và yaw bằng radian.
 
@@ -41,7 +41,7 @@ Trong cấu hình mẫu, `initial_pose` là `[x, y, yaw]`, `goal` là `[x, y]` v
 
 ```bash
 python -m narrow_nav.simulation.mujoco.view_world \
-  worlds=corridor_090 scenarios=corridor_090 robots=mecanum_robot
+  worlds=corridor_120 scenarios=corridor_120 robots=mecanum_robot
 ```
 
 Thêm cặp override world/scenario ở trên để đổi môi trường. Viewer mở từ trên xuống tại trạng thái ban đầu, tự căn theo kích thước world và ẩn hai bảng điều khiển. Cuộn chuột để zoom, kéo để đổi góc nhìn. Dùng Tab hoặc Shift+Tab để hiện lại các bảng.
@@ -52,7 +52,7 @@ Dùng `--focus-robot` để xem cận LiDAR SLAMTEC RPLIDAR C1M1 và trụ lắp
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-robot robots=mecanum_robot
 ```
 
-Để lái robot bằng bàn phím và xem trực tiếp camera depth D435i, chạy `teleop_depth` với cặp world/scenario cần thử. Bỏ override sẽ mở `corridor_090` với `mecanum_robot` và ngân sách 600 s. Với `sensors=d435i`, cửa sổ hiển thị scene bên trái, depth đã xử lý và ảnh sạch cùng mốc bên phải. Nhấn V để chuyển ô dưới sang mask hoặc sai số. Lệnh đi qua `step(RobotAction)` nên dùng limiter, timing và điều kiện kết thúc của runtime. Để lưu episode và báo cáo xem lại, dùng [recorder D435i](docs/MUJOCO_D435I_DEPTH.md).
+Để lái robot bằng bàn phím và xem trực tiếp camera depth D435i, chạy `teleop_depth` với cặp world/scenario cần thử. Bỏ override sẽ mở `corridor_120` với `mecanum_robot` và ngân sách 600 s. Với `sensors=d435i`, cửa sổ hiển thị scene bên trái, depth đã xử lý và ảnh sạch cùng mốc bên phải. Nhấn V để chuyển ô dưới sang mask hoặc sai số. Lệnh đi qua `step(RobotAction)` nên dùng limiter, timing và điều kiện kết thúc của runtime. Để lưu episode và báo cáo xem lại, dùng [recorder D435i](docs/MUJOCO_D435I_DEPTH.md).
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.teleop_depth \
@@ -65,44 +65,29 @@ W/S hoặc ↑/↓ để tiến/lùi, A/D đi ngang, Q/E hoặc ←/→ để qu
 
 ### World chuyển từ DynamuhSim
 
-Các world `corridor_070`, `corridor_090`, `corridor_120`, các mức `hospital_*`, `school_*` và `arena_*` dùng chung `MuJoCoEngine` với các world tham số. Chọn cặp world/scenario cùng tên, hoặc dùng `worlds=school_floor scenarios=school_floor_baseline` để chạy bản trường học với robot duy nhất.
+Các world đang hoạt động gồm `corridor_120`, các mức `hospital_*` và `arena_*` dùng chung `MuJoCoEngine` với các world tham số (`corridor`, `corridor_i`, `corridor_l`, `intersection`, `blind_corner`, `passing_bay`). Các hành lang hẹp hơn ngưỡng đi song song $W_{\min} = 0{,}36 + 0{,}50 + 0{,}30 = 1{,}16\text{ m}$ (`corridor_070`, `corridor_090`, nhóm `school_*` 1,08 m và preset `w070`, `w090`) được lưu trữ nguyên vẹn trong [`restore/`](restore/README.md) để phục vụ nghiên cứu đi lùi tìm điểm nấp về sau. Chọn cặp world/scenario cùng tên.
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world \
-  worlds=corridor_090 scenarios=corridor_090 robots=mecanum_robot
+  worlds=corridor_120 scenarios=corridor_120 robots=mecanum_robot
 env -u DISPLAY -u WAYLAND_DISPLAY .venv/bin/python -m narrow_nav.simulation.smoke \
-  --ticks 40 --vx 0.35 worlds=corridor_090 scenarios=corridor_090 robots=mecanum_robot
+  --ticks 40 --vx 0.35 worlds=corridor_120 scenarios=corridor_120 robots=mecanum_robot
 ```
 
 Lệnh đầu mở trạng thái ban đầu để kiểm tra bố cục. Lệnh thứ hai điều khiển bánh robot qua runtime và chạy 1.000 bước vật lý. Với vòng điều khiển riêng, nạp cùng cấu hình vào `MuJoCoEngine.load()`, gọi `reset()` rồi truyền `RobotAction` có timestamp hiện tại vào `step()`. Dùng `experiments.duration_ns=90000000000` nếu cần ngân sách 90 s cho các hành trình dài. [Nguồn hình học, bảng world và giới hạn](docs/architecture/04_MUJOCO_MODELING.md#world-chuyển-từ-dynamuhsim)
 
 ### Ngữ cảnh bề rộng hành lang
 
-Dùng `corridor_070`, `corridor_090` hoặc `corridor_120` để chọn một trong ba hành lang thẳng 30 m có bề rộng cố định. Ba mức hospital dùng cùng mặt bằng hành lang 3 m, 12 ghế chờ ngoài phòng và 10 hốc nhường đường xen kẽ hai bên.
+Mọi môi trường hành lang đang hoạt động đều thỏa bề rộng thông thủy tối thiểu $W_{\min} = 2 r_{\text{robot}} + 2 r_{\text{human}} + 0{,}30 = 1{,}16\text{ m}$ để robot Mecanum (`0,36 m`) và người (`0,50 m`) đi song song qua nhau. Dùng `corridor_120` cho hành lang thẳng 30 m rộng 1,20 m. Ba mức hospital dùng cùng mặt bằng hành lang 3 m, 12 ghế chờ ngoài phòng và 10 hốc nhường đường xen kẽ hai bên.
 
-Với `blind_corner`, `passing_bay` và các world `school_*`, thêm `corridor_width=w070`, `corridor_width=w090` hoặc `corridor_width=w120` để chọn thông thủy 0,70 m, 0,90 m hoặc 1,20 m. Bỏ override để dùng kích thước gốc.
+Với `blind_corner` và `passing_bay`, thêm `corridor_width=w120` để chọn thông thủy 1,20 m. Bỏ override để dùng kích thước gốc (`1,60 m` và `1,40 m`). Các preset `w070`, `w090` và các world trường học (`school_*`, 1,08 m) nằm trong [`restore/`](restore/README.md).
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world \
-  worlds=school_floor scenarios=school_floor robots=mecanum_robot corridor_width=w070
+  worlds=blind_corner scenarios=blind_corner robots=mecanum_robot corridor_width=w120
 ```
 
 [Lệnh mở và kiểm tra từng world](docs/MUJOCO_WORLD_COMMANDS.md) · [Ma trận và cách đo](docs/architecture/04_MUJOCO_MODELING.md#ngữ-cảnh-bề-rộng-hành-lang)
-
-### Hốc nhường đường trong trường học
-
-Các hốc màu xanh có ba vách collision và khối tường phía trên, chừa miệng cao 0,80 m cho robot. Ở cấu hình gốc mỗi hốc rộng thông thủy 0,90 m và sâu 0,95 m. Các bản school lớn có 13 hốc phân bố trên sáu đoạn hành lang. Bản `school_arena_1` có 8 hốc cách nhau 4 m. [Đổi chiều cao miệng hốc](docs/architecture/04_MUJOCO_MODELING.md#chiều-cao-miệng-hốc-nhường-đường)
-
-```bash
-# Toàn cảnh các hốc, với một robot để dễ quan sát.
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world \
-  worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot
-
-# Xem cận khối tường phía trên hốc đầu tiên.
-.venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-bay a_01 \
-  worlds=school_floor scenarios=school_floor_baseline robots=mecanum_robot \
-  'scenarios.robot.initial_pose=[-12.55,-9.10,1.5707963267948966]'
-```
 
 ### Mẫu người Quaternius
 
@@ -110,7 +95,7 @@ Runtime và viewer dùng mặc định mesh nam/nữ Quaternius đã đóng gói
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-human human_01 \
-  worlds=corridor_090 scenarios=corridor_090 robots=mecanum_robot
+  worlds=corridor_120 scenarios=corridor_120 robots=mecanum_robot
 ```
 
 Dùng chuột để xoay và zoom quanh người. Hãy bỏ `--focus-human` để mở toàn cảnh. `arena_rvo2` có cả hai mẫu nam/nữ. Trong hospital, dùng `--focus-human hospital_waiting_n_01_1` để xem một người ngồi chờ. [Mô hình render, collision và nguồn tài nguyên](docs/architecture/04_MUJOCO_MODELING.md#hình-ảnh-người-quaternius)
@@ -129,10 +114,11 @@ env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl python -m narrow_nav.simulation.
   --ticks 4 --vx 0.3 robots=mecanum_robot humans=scripted sensors=d435i
 ```
 
-`MuJoCoEngine` hỗ trợ `load`, `reset`, `step`, `stop`, đọc observation/ground truth/metadata và `close`. Cảm biến được bật theo profile Hydra trên `robots=mecanum_robot`. [API runtime](docs/architecture/05_MUJOCO_RUNTIME.md)
+`MuJoCoEngine` hỗ trợ `load`, `reset`, `step`, `stop`, đọc observation/ground truth/metadata và `close`. Cảm biến được bật theo profile Hydra trên `robots=mecanum_robot`. Mọi luồng mô phỏng thu clean, còn baseline dùng dead-reckoning từ encoder và IMU native. [Chính sách cảm biến clean](docs/architecture/05_MUJOCO_RUNTIME.md#cảm-biến-clean-và-odometry) [API runtime](docs/architecture/05_MUJOCO_RUNTIME.md)
 
-- `sensors=d435i` thu Depth `424×240` (W×H). `sensors=d435i_vga` thu Depth và RGB nguồn `640×480` ở `30 fps`, trễ công bố `40 ms`. [Chọn profile D435i](docs/MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến)
-- `sensors=d435i_lidar_p22` thu Depth `160×128` (W×H) và LiDAR SLAMTEC RPLIDAR C1M1 2D `360°`, `500` tia/vòng, `10 Hz`, `0,05–8,0 m`. [Thiết kế LiDAR](docs/architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
+- Các profile D435i thu đồng thời RGB và Depth clean gốc `640×480` (W×H). Recorder lưu RGB `uint8` và Depth `uint16` mm cùng mask, hiệu chuẩn và timestamp, nén NPZ lossless. Profile `d435i_vga` mặc định thu `30 fps`, trễ công bố `40 ms`. Phép biến đổi từ ảnh nguồn do researcher chọn khi huấn luyện. [Profile D435i](docs/MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến) · [Cấu hình tiền xử lý](configs/dataset/rgbd_preprocessing_v1.yaml)
+- Dùng `sensors=full_p22_vga` để thu RGB, Depth, LiDAR, IMU, encoder và odometry cùng GT, lệnh, đích, bản đồ tĩnh và visibility theo cảm biến. Chọn feature, tensor và đầu ra World Model trong ablation training. [Lệnh thu episode đầy đủ](docs/MUJOCO_D435I_DEPTH.md#chạy-một-episode)
+- `sensors=d435i_lidar_p22` ghép cặp RGB–Depth gốc ở `20 Hz` với LiDAR SLAMTEC RPLIDAR C1M1 2D `360°`, `500` tia/vòng, `10 Hz`, `0,05–8,0 m`. [Thiết kế LiDAR](docs/architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
 - `sensors=full_p22` hoặc `sensors=full_p22_vga` bổ sung IMU, encoder bánh và odometry. Dùng `'simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]'` để bật đủ năm kênh. [Bảng profile](docs/MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến)
 
 ## Tài liệu

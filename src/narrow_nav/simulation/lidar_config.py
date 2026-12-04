@@ -10,7 +10,8 @@ from narrow_nav.core.validation import finite, integer, positive, require_type
 
 LIDAR_SENSOR_ID = "lidar"
 LIDAR_FRAME_ID = "base_scan"
-LIDAR_MODEL_VERSION = "lidar_2d_raycast_v1"
+LIDAR_MODEL_VERSION = "lidar_2d_raycast_clean_v1"
+LIDAR_SOURCE = "lidar_2d_ideal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +121,8 @@ def lidar_from_config(config: DictConfig) -> LidarConfig | None:
         )
     except (KeyError, TypeError) as exc:
         raise ConfigurationError(f"invalid LiDAR profile: {exc}") from exc
+    if lidar.noise.enabled:
+        raise ConfigurationError("LiDAR capture requires lidar.noise.enabled=false")
     physics_dt_ns = int(config.simulation.physics_dt_ns)
     if lidar.period_ns % physics_dt_ns != 0:
         raise ConfigurationError("lidar period_ns must be divisible by physics_dt_ns")

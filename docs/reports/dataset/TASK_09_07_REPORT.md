@@ -1,5 +1,7 @@
 # TASK 09.07 · Fair MPPI Baseline & Physical Interaction Fixtures (P2.2 / P2.3 / P4)
 
+> **Cập nhật cảm biến clean ngày 2026-12-04.** D17 giữ dead-reckoning, nhưng mọi profile mô phỏng hiện dùng dữ liệu cảm biến clean. Các số dư 0,33–0,44 m và mốc 0,30 m bên dưới thuộc lượt kiểm thử cũ có trượt tổng hợp. Chúng không phải kết quả đánh giá MPPI với cấu hình clean và ngưỡng P5 hiện hành. [Quyết định mô phỏng clean](../../research/RESEARCHER_DECISION_REGISTER.md#cảm-biến-clean-và-dead-reckoning)
+
 ## Kết luận
 
 **`PASS` cho cổng Local của TASK 09.07 (cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`; cấu hình baseline `mppi_baseline_v1.yaml` được đóng băng ở trạng thái `PROVISIONAL_LOCAL` cho pilot và ghi riêng trong hồ sơ quyết định researcher).** Đã triển khai hoàn chỉnh bộ điều khiển **Mecanum MPPI baseline không World Model** tại `src/narrow_nav/navigation/` tuân thủ nghiêm ngặt phạm vi `D17`, ranh giới chống rò rỉ GT của TASK 09.06 và sẵn sàng hook dữ liệu P2.3 cho TASK 09.08:
@@ -85,3 +87,25 @@ env -u PYTHONPATH -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl \
   - Bộ tham số [mppi_baseline_v1.yaml](../../../configs/navigation/mppi_baseline_v1.yaml) (`H=20 @ 0,10 s`, `B=128`, `C=7`, `temperature=0,55`, `LocalCostmap 64×64`, swept-corridor shield) được đóng băng làm baseline công bằng dùng chung khi tích hợp Risk Map từ World Model về sau (`risk_map_hook`).
 - **Bàn giao cho TASK 09.08:** `MPPIBaselineController.plan()` đã xuất đầy đủ `MPPIPlanResult` với đủ 21 trường P2.3, `action_feasibility_mask [B]`, `cmd_requested`/`cmd_filtered`, `safety_override`/`safety_override_reason` và `planning_time_ms` để TASK 09.08 xây dựng tầng ghi/kiểm hợp đồng trace bền vững và liên kết plan-to-apply.
 - **Trạng thái kết thúc:** **`PASS`** (cổng Local; sẵn sàng bàn giao cho **TASK 09.08**).
+
+## Kiểm lại tuyến thẳng với profile clean ngày 2026-12-04
+
+Kiểm thử `test_t01_empty_route_navigation` trên `full_p22` trả `goal_reached`, 0 va chạm và khoảng cách cuối `0,3139 m`. Chạy lại cùng harness trên `corridor_090`, từ `(-13, 0)` tới `(-3, 0)`, với `scenarios.humans=[]`, episode seed `90701`, MPPI seed `101` và ngân sách 500 tick. Kết quả là `goal_reached` ở tick 358, 0 va chạm, khoảng cách cuối `0,3243 m` theo ngưỡng P5 `0,33154018 m` và lệch ngang tuyệt đối tối đa `0,0297 m`. Các ca này kiểm hành lang trống, còn IN/BC/OT/MG là các fixture riêng.
+
+Shapely `2.2.0` dùng phiên bản trong lockfile. Extra `navigation` khai báo trực tiếp dependency dựng đường tham chiếu của MPPI.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/simulation/test_mppi_baseline_09_07.py::test_t01_empty_route_navigation
+```
+
+Phép chạy thẳng độc lập bằng lệnh tiến `0,55 m/s` trên `full_p22_vga` kết thúc tại tick 368 và cách đích 10 m khoảng `0,0880 m`. Ca này kiểm motion và capture clean với ngưỡng `0,10 m` của smoke.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  .venv/bin/python -m narrow_nav.simulation.smoke --ticks 480 --vx 0.55 \
+  robots=mecanum_robot sensors=full_p22_vga worlds=corridor_090 scenarios=corridor_090 \
+  'simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]' \
+  'scenarios.humans=[]' 'scenarios.robot.goal=[-3.0,0.0]' experiments.duration_ns=25000000000
+```

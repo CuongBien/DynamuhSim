@@ -1,46 +1,19 @@
+defaults:
+  - d435i_vga@depth
+  - _self_
+
 schema_version: 1
 id: full_p22
-# Complete provisional P2.2 onboard sensor suite: Depth 128x160 + RPLIDAR C1M1 (500 rays, 8 m cap) + IMU + Wheel Encoders + Odometry.
-# No RGB modality is included. Raw proprioception streams remain separate from optional D=6/D=16 model features.
+# Keep the P2.2 capture clock while using paired native VGA RGB and Depth.
 depth:
-  schema_version: 1
   id: d435i_p22
+  capture_fps: null
   period_ns: 50000000
-  latency_ns: 40000000
-  stale_after_ns: 200000000
-  upward_pitch_deg: 5.0
-  calibration:
-    source: https://github.com/realsenseai/realsense-ros/issues/2788
-    width: 424
-    height: 240
-    fx_px: 212.114547729492
-    fy_px: 212.114547729492
-    cx_px: 211.713150024414
-    cy_px: 117.93009185791
-    baseline_m: 0.0501048229634762
-  output:
-    width: 160
-    height: 128
-    mode: center_crop_nearest
-  noise:
-    enabled: true
-    min_depth_m: 0.30
-    max_depth_m: 6.0
-    disparity_step_px: 0.03125
-    depth_unit_m: 0.001
-    disparity_sigma_px: 0.08
-    edge_threshold_px: 1.0
-    edge_dropout_probability: 0.30
-    edge_mismatch_probability: 0.15
-    hole_tile_px: 8
-    hole_probability: 0.01
-    temporal_sigma_px: 0.02
-    temporal_correlation: 0.75
 lidar:
   schema_version: 1
   id: rplidar_c1m1
   # SLAMTEC RPLIDAR C1 (Model: C1M1) DTOF 360-deg 2D LiDAR (5 kHz @ 10 Hz -> 500 rays, 0.72 deg/ray,
-  # 0.05 m blind zone, +/-30 mm accuracy -> sigma=0.015 m, max range capped at 8.0 m against map drift).
+  # 0.05 m blind zone, +/-30 mm hardware accuracy, max range capped at 8.0 m).
   hardware_reference: slamtec_rplidar_c1m1_dtof_8m
   num_rays: 500
   angle_min_rad: 0.0
@@ -59,7 +32,7 @@ lidar:
   exclude_robot_self_geoms: false
   mask_robot_self_hits: true
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     range_sigma_m: 0.015
     dropout_probability: 0.015
 imu:
@@ -70,7 +43,7 @@ imu:
   stale_after_ns: 100000000
   gravity_convention: specific_force_plus_z_up
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     accel_sigma_mps2: 0.02
     gyro_sigma_radps: 0.005
     accel_bias_init_sigma_mps2: 0.01
@@ -84,7 +57,7 @@ wheel_encoder:
   latency_ns: 0
   stale_after_ns: 100000000
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     angular_velocity_sigma_radps: 0.05
     slip_scale_min: 0.02
     slip_scale_max: 0.05

@@ -1,5 +1,7 @@
 # TASK 09.05 · Mô phỏng IMU, Wheel Encoders và Odometry (P2.2)
 
+> **Cập nhật cảm biến clean ngày 2026-12-04.** IMU và encoder hiện cấp số đo native clean, odometry là dead-reckoning. Thống kê bias, jitter và trượt tổng hợp 2–5% dưới đây thuộc fixture lịch sử. Trượt thật do tiếp xúc bánh–sàn vẫn xuất hiện khi MuJoCo tính động lực học. [Quyết định mô phỏng clean](../../research/RESEARCHER_DECISION_REGISTER.md#cảm-biến-clean-và-dead-reckoning)
+
 ## Kết luận
 
 **`PASS` cho cổng Local của TASK 09.05 (cổng Colab vẫn `NOT_EXECUTED_ON_COLAB`; bộ tham số nhiễu/trượt và chiều đặc trưng `D=6`/`D=16` giữ trạng thái `PROVISIONAL_LOCAL` chờ ablation 09.12/09.13 và phê duyệt researcher).** Đã hoàn thiện toàn bộ tầng proprioception P2.2 (`obs_imu`, `obs_wheel_encoder`, `obs_odometry`) hoàn toàn độc lập với Ground Truth pose:
@@ -74,3 +76,28 @@ git diff --check
   - Đồng bộ đa cảm biến (Depth 20 Hz + trễ 40 ms, LiDAR 10 Hz, IMU/Encoder/Odom 100 Hz) lên lưới 10 Hz và tracker người thuộc **TASK 09.06**.
   - Đóng gói lịch sử `[21, D]` và ablation `D=6` vs `D=16` thuộc **TASK 09.12**.
 - **Trạng thái kết thúc:** **`PASS`** (cổng Local; sẵn sàng bàn giao đầu vào proprioception cho **TASK 09.06**).
+
+## Kiểm chứng cảm biến clean và dead-reckoning ngày 2026-12-04
+
+Đo chặng thẳng tại Local trên MuJoCo 4.0.0, profile `proprioception_p22`, world/scenario `corridor_090`, seed `42` và lệnh `Twist2D(0.55, 0, 0)` qua `MuJoCoEngine.step()`. Lấy mẫu đầu tiên mà GT trong `odom` đạt mỗi mốc. So sánh `pose_est_odom` trong observation với kênh riêng `get_clean_odometry()` để tính sai lệch XY.
+
+| Mốc | GT theo trục tiến (m) | Odometry theo trục tiến (m) | Sai lệch XY (m) |
+| --- | ---: | ---: | ---: |
+| 7 m | 7,0262 | 6,9898 | 0,0364 |
+| 8 m | 8,0065 | 7,9627 | 0,0439 |
+| 10 m | 10,0208 | 9,9623 | 0,0585 |
+
+Đây là phép đo dead-reckoning theo lệnh thẳng, không phải kết quả đến đích của MPPI trên IN/BC/OT/MG.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY PYTHONDONTWRITEBYTECODE=1 MUJOCO_GL=egl \
+  PYTHONPATH=experiments/social_navigation/vendor/Python-RVO2/build/lib.linux-x86_64-cpython-312:experiments/social_navigation/vendor/Python-RVO2 \
+  .venv/bin/python -m pytest -q -rs -p no:cacheprovider \
+  tests/simulation/test_d435i_depth.py tests/simulation/test_teleop_depth.py \
+  tests/simulation/test_exteroception_09_04.py tests/simulation/test_proprioception_09_05.py \
+  tests/simulation/test_sync_tracking_09_06.py
+```
+
+Kết quả: 53 đạt, một ca tracker T06 không đạt vì báo 5 track hoạt động ở fixture góc khuất (ngưỡng 0). Chạy riêng đoạn góc khuất trên mã và cấu hình gốc `1f502637` cũng cho 10 track, xác nhận lỗi đã có trong cấu hình cũ. Suite MPPI 09.07 dừng khi import do môi trường thiếu Shapely.
+
+Bản sửa tách cụm LiDAR sau lượt đo trên đã đưa T06 về trạng thái đạt với 0 track ảo ở góc khuất. [Hồi quy tracker](TASK_09_06_REPORT.md#kiểm-chứng-tracker-với-cảm-biến-clean-ngày-2026-12-04)

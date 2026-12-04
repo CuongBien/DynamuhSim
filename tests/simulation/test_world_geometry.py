@@ -47,15 +47,7 @@ def test_bay_width_and_position_change_collision_geometry():
             "yield_bay_main_cap",
             1,
             2.5,
-            ("corridor_width=w070",),
-        ),
-        (
-            "school_floor",
-            "school_floor_baseline",
-            "yield_bay_a_01_cap",
-            -1,
-            2.6,
-            ("corridor_width=w070",),
+            ("corridor_width=w120",),
         ),
         (
             "hospital_medium",
@@ -145,14 +137,6 @@ def test_blind_corner_wall_blocks_line_of_sight():
                 "worlds=passing_bay",
                 "scenarios=passing_bay",
                 "yield_bay_opening_height_m=2.5",
-            ],
-            "below the wall top",
-        ),
-        (
-            [
-                "worlds=school_floor",
-                "scenarios=school_floor_baseline",
-                "yield_bay_opening_height_m=2.6",
             ],
             "below the wall top",
         ),

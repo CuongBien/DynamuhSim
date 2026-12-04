@@ -1,5 +1,6 @@
 """Native MuJoCo model, state extraction and contact sampling."""
 
+from dataclasses import replace
 from itertools import combinations
 from math import atan2, cos, hypot, sin
 from random import Random
@@ -24,6 +25,7 @@ from narrow_nav.core.types import (
     ROBOT_BASE_FRAME,
     WORLD_FRAME,
     Pose2D,
+    Timestamp,
     Twist2D,
     Velocity2D,
 )
@@ -31,15 +33,13 @@ from narrow_nav.visualization.human_skin import bone_name
 
 from ..backend import SimulationError
 from ..collision_monitor import contact_events
-from ..depth_config import DEPTH_FRAME_ID, DEPTH_SENSOR_ID
+from ..depth_config import DEPTH_FRAME_ID
 from ..entity_registry import EntityRegistry
 from ..human_motion import heading_from_velocity
-from ..lidar_config import LIDAR_FRAME_ID, LIDAR_SENSOR_ID
+from ..lidar_config import LIDAR_FRAME_ID
 from ..proprioception_config import (
     IMU_FRAME_ID,
-    IMU_SENSOR_ID,
     ODOMETRY_FRAME_ID,
-    WHEEL_ENCODER_SENSOR_ID,
 )
 from ..robot_controller import DriveProfile
 from ..world_builder import BuiltWorld
@@ -67,7 +67,10 @@ class MuJoCoAdapter:
 
     not_observable_solver = ("human_wall", "human_human")
 
-    def __init__(self, *, human_motion_enabled: bool = False) -> None:
+    def __init__(
+        self, *, human_motion_enabled: bool = False, capture_truth: bool = False
+    ) -> None:
+        self._capture_truth = capture_truth
         self._human_motion_enabled = human_motion_enabled
         self._model: mujoco.MjModel | None = None
         self._data: mujoco.MjData | None = None
@@ -586,12 +589,6 @@ class MuJoCoAdapter:
                     scene.depth_camera,
                     context=self._depth_context,
                 )
-            seed = next(
-                stream.seed
-                for stream in sensor_seeds
-                if stream.sensor_id == DEPTH_SENSOR_ID
-            )
-            self._depth.noise.reset(seed)
             sample, clean = self._depth.capture(model, data, 0)
             samples.append(sample)
             clean_depth.append(clean)
@@ -603,12 +600,6 @@ class MuJoCoAdapter:
                     f"{scene.scene.robot.entity_id}/base_scan_origin",
                     scene.lidar,
                 )
-            lidar_seed = next(
-                stream.seed
-                for stream in sensor_seeds
-                if stream.sensor_id == LIDAR_SENSOR_ID
-            )
-            self._lidar.noise.reset(lidar_seed)
             lidar_sample, clean_scan = self._lidar.capture(model, data, 0)
             samples.append(lidar_sample)
             clean_lidar.append(clean_scan)
@@ -620,12 +611,6 @@ class MuJoCoAdapter:
                     f"{scene.scene.robot.entity_id}/imu_link_origin",
                     scene.imu,
                 )
-            imu_seed = next(
-                stream.seed
-                for stream in sensor_seeds
-                if stream.sensor_id == IMU_SENSOR_ID
-            )
-            self._imu.reset(imu_seed)
             imu_sample, imu_clean = self._imu.capture(model, data, 0)
             samples.append(imu_sample)
             clean_imu.append(imu_clean)
@@ -638,12 +623,6 @@ class MuJoCoAdapter:
                     self._drive,
                     scene.wheel_encoder,
                 )
-            enc_seed = next(
-                stream.seed
-                for stream in sensor_seeds
-                if stream.sensor_id == WHEEL_ENCODER_SENSOR_ID
-            )
-            self._wheel_encoder.reset(enc_seed)
             enc_sample, enc_clean = self._wheel_encoder.capture(data, 0)
             samples.append(enc_sample)
             clean_enc.append(enc_clean)
@@ -674,6 +653,7 @@ class MuJoCoAdapter:
             tuple(clean_imu),
             tuple(clean_enc),
             tuple(clean_odom),
+            (truth,) if self._capture_truth and (clean_depth or clean_lidar) else (),
         )
 
     @staticmethod
@@ -948,6 +928,7 @@ class MuJoCoAdapter:
         contact_details: list[dict[str, Any]] = []
         samples, clean_frames, clean_scans = [], [], []
         clean_imu, clean_enc, clean_odom = [], [], []
+        capture_truth = []
         depth = self._depth
         lidar = self._lidar
         imu = self._imu
@@ -1039,10 +1020,16 @@ class MuJoCoAdapter:
                 sample, clean = depth.capture(model, data, time_ns)
                 samples.append(sample)
                 clean_frames.append(clean)
-            if lidar is not None and time_ns % lidar.profile.period_ns == 0:
+            lidar_due = lidar is not None and time_ns % lidar.profile.period_ns == 0
+            if lidar_due:
                 lidar_sample, clean_scan = lidar.capture(model, data, time_ns)
                 samples.append(lidar_sample)
                 clean_scans.append(clean_scan)
+            if self._capture_truth and (capture_due or lidar_due):
+                capture_stamp = replace(
+                    end, timestamp=Timestamp(time_ns // episode.physics_dt_ns, time_ns)
+                )
+                capture_truth.append(self._extract(capture_stamp))
             if imu is not None and time_ns % imu.profile.period_ns == 0:
                 imu_sample, imu_clean = imu.capture(model, data, time_ns)
                 samples.append(imu_sample)
@@ -1099,6 +1086,7 @@ class MuJoCoAdapter:
                 tuple(clean_imu),
                 tuple(clean_enc),
                 tuple(clean_odom),
+                tuple(capture_truth),
             )
             if has_sensors
             else AdapterSnapshot(truth)

@@ -1,7 +1,7 @@
 schema_version: 1
 id: proprioception_p22
 # Provisional P2.2 proprioception profile (IMU 6-axis + 4-wheel encoders + sensor-only EKF odometry).
-# Odometry integrates wheel kinematics + IMU gyro Z with 2-5% Mecanum slip and never reads GT pose.
+# Odometry integrates wheel kinematics + IMU gyro Z from native measurements and never reads GT pose.
 imu:
   schema_version: 1
   id: imu_6axis_p22
@@ -10,7 +10,7 @@ imu:
   stale_after_ns: 100000000
   gravity_convention: specific_force_plus_z_up
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     accel_sigma_mps2: 0.02
     gyro_sigma_radps: 0.005
     accel_bias_init_sigma_mps2: 0.01
@@ -24,7 +24,7 @@ wheel_encoder:
   latency_ns: 0
   stale_after_ns: 100000000
   noise:
-    enabled: true
+    enabled: false  # Retained parameters are for offline augmentation only.
     angular_velocity_sigma_radps: 0.05
     slip_scale_min: 0.02
     slip_scale_max: 0.05

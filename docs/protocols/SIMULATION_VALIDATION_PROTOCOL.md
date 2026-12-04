@@ -13,6 +13,8 @@ Giao thức này quy định các cổng kiểm định khi có runtime. Trướ
 
 ## Áp dụng theo mốc
 
+Các lần chạy cảm biến clean kiểm mẫu LiDAR, IMU và encoder trùng với giá trị tham chiếu QA tương ứng, đồng thời xác nhận dải đo, vùng che vật lý, thời gian công bố và provenance. Đo ATE/RPE của dead-reckoning bằng GT ở kênh QA. Kết quả trên cấu hình từng thêm nhiễu hoặc nhân hệ số bánh cần gắn với profile cũ khi so sánh. [Runtime clean](../architecture/05_MUJOCO_RUNTIME.md#cảm-biến-clean-và-odometry)
+
 - TASK 04A kiểm cấu hình, đồng hồ, vận tốc thực thi, khả năng tái lập và các loại tiếp xúc hoặc phép đo khoảng hở mà profile hành vi công bố. Dùng lệnh robot cố định và danh sách sensor rỗng cho fixture hành vi ban đầu. Giữ cấu hình và số đo để tái hiện lần chạy. [Giao thức hành vi](HUMAN_BEHAVIOR_PROTOCOL.md)
 - TASK 04B kiểm thêm G3 và đối chiếu episode đã ghi với kết quả runtime, gồm timestamp, prefix hợp lệ, trạng thái kết thúc và quyền truy cập từng kênh. TASK 04C dùng manifest hoàn chỉnh và các cặp nhánh để kiểm QA và split trước khi công bố tập huấn luyện. [Lộ trình](../ROADMAP.md) · [Schema episode](../schemas/EPISODE_SCHEMA.md)
 
