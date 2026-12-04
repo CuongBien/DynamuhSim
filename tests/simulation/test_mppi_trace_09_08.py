@@ -404,12 +404,16 @@ def test_t02_finite_costs_weight_normalization_and_no_fabricated_fallback(
     summary = reader.verify_integrity()
     assert summary["verified"] is True
     assert summary["optimizer_executed_count"] == 15
-    # Under float32 storage at lethal costs (~1e3), IEEE-754 ULP is ~1.2e-4 (relative err < 1e-6).
-    assert summary["max_cost_sum_err"] < 5e-4
-    assert summary["max_weight_recomp_err"] < 1e-5
-
     w_all = reader.tensors["candidate_weights"].astype(np.float64)
     c_all = reader.tensors["candidate_costs"].astype(np.float64)
+    # Components and totals are each rounded once to float32, so the recomputed sum may
+    # differ by a few ULPs of the largest stored cost. With the H=30 horizon, lethal costs
+    # reach ~1.4e4, where one float32 ULP is ~9.8e-4 (relative error stays < 1e-6).
+    max_abs_cost = float(np.max(np.abs(c_all)))
+    assert summary["max_cost_sum_err"] <= 4.0 * float(np.spacing(np.float32(max_abs_cost)))
+    assert summary["max_cost_sum_err"] <= 1e-6 * max_abs_cost
+    assert summary["max_weight_recomp_err"] < 1e-5
+
     assert np.all(np.isfinite(w_all))
     assert np.all(np.isfinite(c_all))
     assert float(np.min(w_all)) >= 0.0
@@ -865,7 +869,10 @@ def test_t05_safety_override_and_fallback_traces(tmp_path: Path) -> None:
     assert plan_missing.optimizer_executed is False
 
     # 4. Deadline-exceeded fallback.
-    tight_cfg = replace(mcfg, max_planning_time_ms=0.0001)
+    # Only the real-time enforce_wall_clock mode acts on overruns (D20); capture uses record_only.
+    tight_cfg = replace(
+        mcfg, max_planning_time_ms=0.0001, planning_deadline_mode="enforce_wall_clock"
+    )
     ctrl_dead = MPPIBaselineController(tight_cfg, bundle)
     ctrl_dead.reset(
         episode_id="t05_deadline",
@@ -877,6 +884,7 @@ def test_t05_safety_override_and_fallback_traces(tmp_path: Path) -> None:
     assert plan_deadline.planning_status == "fallback"
     assert plan_deadline.safety_override is True
     assert plan_deadline.safety_override_reason == "planning_deadline_exceeded"
+    assert plan_deadline.planning_deadline_exceeded is True
     assert plan_deadline.optimizer_executed is True
     assert plan_deadline.cmd_filtered == Twist2D(0.0, 0.0, 0.0)
 

@@ -7,6 +7,7 @@ import pytest
 from narrow_nav.core.actions import RobotAction
 from narrow_nav.core.types import Twist2D
 from narrow_nav.dataset.master_plan import MasterEpisodePlan, attempt_key
+from tests.native_jupedsim import skip_unless_native_backend
 
 
 def _case(catalog, case_id):
@@ -227,6 +228,7 @@ def test_t01_generated_case_resets_and_moves_in_mujoco(
     p1_catalog, case_id, emit_evidence
 ):
     record = _record(p1_catalog, case_id)
+    skip_unless_native_backend(record["backend"])
     engine = _engine(p1_catalog, record)
     try:
         observation = engine.reset()
@@ -419,6 +421,7 @@ def test_t03_native_outcome_is_observed_and_separate_from_feasibility(
 def test_t04_multi_human_ids_survive_native_reset_step_and_retry(
     p1_catalog, backend, emit_evidence
 ):
+    skip_unless_native_backend(backend)
     record = _record(p1_catalog, "mg_small_group_w210", backend)
     expected = tuple(
         human["entity_id"] for human in record["human_init_state"]["actors"]
@@ -479,8 +482,10 @@ def test_t08_first_prefix_reports_coverage_and_missing_combinations(
             coverage.add(record)
         reports[count] = coverage.report()
         assert len(reports[count]["marginals"]["card"]) == 6
-        assert len(reports[count]["marginals"]["backend"]) == 4
-        assert len(reports[count]["marginals"]["profile_candidate"]) == 3
+        # 4 native human engines + the scripted_noncoop control (NC, 20% of slots).
+        assert len(reports[count]["marginals"]["backend"]) == 5
+        # H1/H2/H3 candidates + the NC ground-truth class.
+        assert len(reports[count]["marginals"]["profile_candidate"]) == 4
     assert reports[100]["fixed_eval_included"]
     assert reports[100]["observed_combinations"] < reports[100]["eligible_combinations"]
     assert reports[100]["out_of_catalog_interaction_width_combinations"]
@@ -620,7 +625,13 @@ def test_t03_counterexample_runtime_can_leave_declared_route(p1_catalog, emit_ev
                 break
         assert lateral > 0.1
         assert step.end_reason == "goal_reached"
-        assert human.pose.x > 0
+        # Which agent clears the jamb first depends on the episode seed (the NC control
+        # slots changed the plan's seed order), so only the order-free outcome is gated:
+        # the robot finishes while the human is still short of its own goal.
+        human_goal_distance = hypot(
+            human.pose.x - human.goal.x, human.pose.y - human.goal.y
+        )
+        assert human_goal_distance > 0.5
         assert not step.contacts
         emit_evidence(
             "t03_counterexample_native",
@@ -629,6 +640,8 @@ def test_t03_counterexample_runtime_can_leave_declared_route(p1_catalog, emit_ev
                 "max_human_lateral_displacement_m": lateral,
                 "robot_mission_outcome": step.end_reason,
                 "human_goal_achieved": False,
+                "human_goal_distance_m": human_goal_distance,
+                "human_past_doorway_at_robot_goal": human.pose.x < 0,
                 "terminal_human_xy_m": (human.pose.x, human.pose.y),
                 "terminal_tick": obs.stamp.timestamp.tick,
             },

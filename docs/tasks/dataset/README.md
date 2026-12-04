@@ -2,6 +2,8 @@
 
 Nguồn gồm PBL6 DOCX (2), P1–P5, snapshot audit `eea92801ef7e653fbae0e37c9503f5fe1a0cccaf`, TASK 08F và hợp đồng TASK 09. Orchestration, feasibility witnesses, resume/merge và data scaling là yêu cầu triển khai bổ sung từ researcher. Closeout 09.00 và preflight 09.00E Local đã có bằng chứng. Cổng Colab chờ chạy thực tế. [Closeout](../../reports/dataset/TASK_09_00_REPORT.md) · [Kết quả và workflow 09.00E](../../reports/dataset/TASK_09_00E_REPORT.md)
 
+Trạng thái mới nhất và thứ tự việc cần làm trước khi thu dữ liệu nằm ở [Bước tiếp theo để thu dữ liệu](../../ROADMAP.md#bước-tiếp-theo-để-thu-dữ-liệu).
+
 ## Cách sử dụng
 
 1. Mở repository trong Codex, đưa DOCX gốc vào workspace hoặc đính kèm. Chọn model GPT-6.2 và reasoning effort High nếu giao diện Codex có tùy chọn tương ứng. Không có yêu cầu phải dùng một tên model nội bộ cụ thể.

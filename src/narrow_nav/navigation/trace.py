@@ -520,6 +520,9 @@ class MPPITraceRecorder:
             "state_frame_id": plan.state_frame_id,
             "action_frame_id": plan.action_frame_id,
             "planning_time_ms": float(plan.planning_time_ms),
+            # D20: host wall-clock bookkeeping, excluded from replay fingerprints.
+            "planning_deadline_mode": plan.planning_deadline_mode,
+            "planning_deadline_exceeded": bool(plan.planning_deadline_exceeded),
             "action_valid_mask": plan.action_valid_mask,
             "planning_status": plan.planning_status,
             "cmd_requested": [

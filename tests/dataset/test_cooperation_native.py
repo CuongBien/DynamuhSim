@@ -19,6 +19,7 @@ from narrow_nav.dataset.cooperation import (
     resolve_cooperation_settings,
     run_cooperation_episode,
 )
+from tests.native_jupedsim import requires_native_jupedsim
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +43,7 @@ def _strip_episode_id(trace):
     }
 
 
+@requires_native_jupedsim
 def test_t01_free_walking_no_forced_separation_across_four_engines(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -97,6 +99,7 @@ def test_t01_free_walking_no_forced_separation_across_four_engines(
     emit_coop_evidence("t01_free_walking", evidence)
 
 
+@requires_native_jupedsim
 def test_t02_paired_h1_h2_h3_and_robot_stimulus_contrasts(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -197,6 +200,7 @@ def test_t02_paired_h1_h2_h3_and_robot_stimulus_contrasts(
     emit_coop_evidence("t02_paired_h1_h2_h3", evidence)
 
 
+@requires_native_jupedsim
 def test_t03_h3_static_obstacle_and_peer_avoidance(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -242,6 +246,7 @@ def test_t03_h3_static_obstacle_and_peer_avoidance(
     emit_coop_evidence("t03_h3_static_avoidance", evidence)
 
 
+@requires_native_jupedsim
 def test_t04_bounded_motion_stop_go_turn_and_speed_diversity(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -363,6 +368,7 @@ def test_t04_bounded_motion_stop_go_turn_and_speed_diversity(
     emit_coop_evidence("t04_bounded_stop_go_turn", evidence)
 
 
+@requires_native_jupedsim
 def test_t05_reaction_delay_and_hesitation_fixture(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -443,6 +449,7 @@ def test_t05_reaction_delay_and_hesitation_fixture(
     emit_coop_evidence("t05_reaction_delay", evidence)
 
 
+@requires_native_jupedsim
 def test_t06_reset_reproducibility_and_common_prefix_pair(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -514,6 +521,7 @@ def test_t06_reset_reproducibility_and_common_prefix_pair(
     emit_coop_evidence("t06_reproducibility", evidence)
 
 
+@requires_native_jupedsim
 def test_t07_label_provenance_desired_motion_and_no_leakage(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):
@@ -570,6 +578,7 @@ def test_t07_label_provenance_desired_motion_and_no_leakage(
     emit_coop_evidence("t07_label_provenance", evidence)
 
 
+@requires_native_jupedsim
 def test_t08_multi_human_and_group_heterogeneous_profiles(
     p1_catalog, cooperation_config, emit_coop_evidence
 ):

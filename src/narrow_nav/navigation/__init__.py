@@ -1,6 +1,12 @@
 """Engine-independent navigation controllers (TASK 09.07 no-WM MPPI baseline)."""
 
-from .config import CRITIC_NAMES, MPPIBaselineConfig, load_mppi_baseline_config
+from .config import (
+    CRITIC_NAMES,
+    DETERMINISTIC_PLANNING_DEADLINE_MODE,
+    PLANNING_DEADLINE_MODES,
+    MPPIBaselineConfig,
+    load_mppi_baseline_config,
+)
 from .costmap import LocalCostmap, LocalCostmapBuilder, sample_costmap_points
 from .mppi import (
     MPPIBaselineController,
@@ -28,7 +34,9 @@ from .trace import (
 
 __all__ = [
     "CRITIC_NAMES",
+    "DETERMINISTIC_PLANNING_DEADLINE_MODE",
     "P23_ALL_21_FIELDS",
+    "PLANNING_DEADLINE_MODES",
     "TRACE_FORMAT_ID",
     "TRACE_SCHEMA_VERSION",
     "LocalCostmap",

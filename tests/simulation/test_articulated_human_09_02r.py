@@ -50,6 +50,7 @@ from narrow_nav.visualization.human_colliders import (
     fit_articulated_colliders,
 )
 from narrow_nav.visualization.human_skin import bind_pose
+from tests.native_jupedsim import requires_native_jupedsim
 
 GT_YAML = REPO_ROOT / "configs/dataset/gt_primitives_v1.yaml"
 
@@ -684,6 +685,7 @@ def test_t05_multimodal_depth_lidar_bev_synchronization(egl):
     )
 
 
+@requires_native_jupedsim
 def test_t06_corridors_doorway_backends_and_compute_cost():
     """T06: Full A vs B comparison across 0.90/1.20/2.10 m corridors, doorway, 4 backends, and ms/tick."""
 

@@ -1,10 +1,10 @@
 # Sổ Quyết định Nghiên cứu Còn Mở (Researcher Decision Register)
 
-Tài liệu này tổng hợp **duy nhất các hạng mục chưa giải quyết** (đồng bộ theo trạng thái mã nguồn và tài liệu ngày `2026-12-04`) để researcher lên lịch chốt dứt điểm phục vụ thu dữ liệu, đóng gói cửa sổ, chạy pilot/production và kiểm định Colab/Sim-to-Real.
+Tài liệu này tổng hợp **duy nhất các hạng mục chưa giải quyết** (đồng bộ theo trạng thái mã nguồn và tài liệu ngày `2026-12-04`, cập nhật sau khi chốt `D09` và tỷ lệ `NC`) để researcher lên lịch chốt dứt điểm phục vụ thu dữ liệu, đóng gói cửa sổ, chạy pilot/production và kiểm định Colab/Sim-to-Real.
 
 > [!IMPORTANT]
 > **Trạng thái cổng vào thu dữ liệu (`2026-12-04`):**
-> - **`TASK 09.11` (thu 1 episode Local) KHÔNG còn quyết định chặn.** Toàn bộ hợp đồng **không mô phỏng nhiễu trong lúc thu data simulation** (cảm biến clean 100%), RGB–Depth VGA `640×480` (`narrow_nav_rgbd_npz_v2`), archive raw đa cảm biến ([ADR-0008](../decisions/ADR-0008-native-rgbd-archive.md)), LiDAR C1M1 + vùng mù 4 trụ, đồng nhất Prediction Horizon `3,0 s` (`H = 30`, `dt = 0,10 s`), đo kiểm `D17-MEASURE` chặng dài (`IN/BC/OT/MG`), M2 BEV `120×120` 4 lớp, luật dừng P5 (`D03`, `D14`, `D15a` bỏ deadlock, `D15b` PSC/DH_min + Kirby–Vega) và backend `scripted_noncoop` đều đã chốt và đồng bộ.
+> - **`TASK 09.11` (thu 1 episode Local) KHÔNG còn quyết định chặn.** Toàn bộ hợp đồng **không mô phỏng nhiễu trong lúc thu data simulation** (cảm biến clean 100%), RGB–Depth VGA `640×480` (`narrow_nav_rgbd_npz_v2`), archive raw đa cảm biến ([ADR-0008](../decisions/ADR-0008-native-rgbd-archive.md)), LiDAR C1M1 + vùng mù 4 trụ, đồng nhất Prediction Horizon `3,0 s` (`H = 30`, `dt = 0,10 s`), đo kiểm `D17-MEASURE` chặng dài (`IN/BC/OT/MG`), M2 BEV `120×120` 4 lớp, target M1 `Dh = 4` tích lũy từ anchor (`D09`), luật dừng P5 (`D03`, `D14`, `D15a` bỏ deadlock, `D15b` PSC/DH_min + Kirby–Vega) và backend `scripted_noncoop` đều đã chốt và đồng bộ.
 > - Các lựa chọn biểu diễn đầu vào/đầu ra (`D04-RAW` `256×256`, `D04-CLEAN`/`D05` nhiễu augmentation, `D07` `D=6/16`, `D06/D08` kênh tùy chọn, `D16` optional heads) đã được tách chính thức sang **ablation phía training** theo [ADR-0008](../decisions/ADR-0008-native-rgbd-archive.md) nên không chặn việc thu archive gốc.
 > - Nguồn đặc tả gốc đóng băng: [PBL6_DATASET_SPECIFICATION.docx](PBL6_DATASET_SPECIFICATION.docx) · Liên kết nhanh: [Lộ trình](../ROADMAP.md) · [Schema episode](../schemas/EPISODE_SCHEMA.md) · [Ma trận P1–P5](../schemas/EPISODE_IMPLEMENTATION_MATRIX.md) · [ADR-0008](../decisions/ADR-0008-native-rgbd-archive.md).
 
@@ -19,13 +19,12 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
 | **Đợt 1** · Khóa trọn `09.10` / P5 | `D15c-STL` | Định nghĩa `STL` (`P5.06`) | Trả `stl_value: null` (`undefined_in_pbl6_spec_separate_from_st`) | (A) Đồng nhất `STL = ST` (`stalled_time`); (B) Công thức riêng (nêu rõ); (C) Loại khỏi bảng P5 | — |
 | **Đợt 1** · Khóa trọn `09.10` / P5 | `D15c-PLR` | Quy ước tử/mẫu `PLR` (`P5.09`) | Tạm tính `PL / L_ref` trên `S = 1`, `null` khi fail | (A) Giữ `PL / L_ref` (`≥ 1,0`, gần `1,0` là tốt); (B) Nghịch đảo `L_ref / PL` (`≤ 1,0`) | — |
 | **Đợt 1** · Khóa trọn `09.10` / P5 | `D15c-JERK` | Công thức chính `average_jerk` (`P5.14`) | Xuất song song `jerk_vector_mps3` (`18,51 m/s³`) và `jerk_speed_mps3` (`8,03 m/s³`) | (A) Chốt `jerk_vector_mps3` làm chuẩn P5 (giữ `jerk_speed` đối chiếu 08F); (B) Giữ `jerk_speed_mps3` | — |
-| **Đợt 2** · Khóa `09.12` (Windowing) | `D09` | Chiều `Dh` & hệ quy chiếu/gốc `ΔXY` cho nhãn M1 (`P3.out.01`) | GT giữ pose/twist `world` và `robot_base`; chưa khóa công thức delta cửa sổ 30 bước | (A) `ΔXY` (`Dh = 2`) trong `anchor_robot_base` so với vị trí người tại anchor `t_k`; (B) Per-step delta `p(t+1) - p(t)` trong `anchor_robot_base`; (C) Gồm cả `(Δx, Δy, vx, vy)` (`Dh = 4`) | — |
 | **Đợt 2** · Khóa `09.12` (Windowing) | `D12a` | Mục tiêu conditioning chính, dung sai L2 và quy ước giữ lệnh (`P3.in.05`) | Tạm lưu cả 2 target (`requested_intervention` & `applied_sequence`), `applied_match_tolerance_l2 = 0,05`, `hold_100ms_two_50ms_subticks` | (A) Chính là `requested_intervention_conditioning` (học hệ quả có safety shield); (B) Chính là `applied_sequence_conditioning` trên bước khớp mask; chốt ngưỡng L2 và xác nhận hold 100 ms | — |
 | **Đợt 2** · Khóa `09.12` (Splits) | `D18-SPLIT` | Quy mô `2k/5k/10k`, quota `val/test` cố định & điều kiện OOD held-out | Mốc tạm `2k/5k/10k` chưa chốt là `train-only` hay `total`; thiếu danh sách điều kiện OOD cố định | Chốt rõ: (1) `train-only` vs `total` (tránh `2k total - 2k eval = 0 train`); (2) quota cố định `val_id / test_id / test_ood`; (3) danh sách held-out OOD (Card/width/backend/H); (4) chính sách cửa sổ cụt terminal | — |
 | **Đợt 3** · Pilot `09.13` → Prod `09.14` | `D12b-MIX` | Tỷ lệ trộn nhánh quan sát / can thiệp & ngoại lệ stress-test *(horizon `H=30` đã chốt)* | `action_branching_v1.yaml` tách `natural_closed_loop` và `interventional`; safety shield luôn bật | (1) Chốt tỷ lệ `observational : interventional` (và số nhánh/anchor); (2) Xác nhận có/không cho phép nhánh `stress_test_safety_disabled` | — |
 | **Đợt 3** · Pilot `09.13` → Prod `09.14` | `D13-PROD` | Collider mặc định production & clip animation Quaternius *(hướng xoay vai đã chốt)* | Hỗ trợ song song `articulated` (`40/48` tổ hợp, physics `~3,3×`) và `fixed_cylinder` (`32/48`); chưa có clip sidestep/rotate riêng | (1) Chốt chế độ mặc định production (`articulated` hay hỗn hợp); (2) Chốt có tạo/nhập clip Quaternius sidestep/rotate hay giữ 3 clip hiện có | — |
 | **Đợt 3** · Hậu-Pilot `09.13 → 09.14` | `D11-STORAGE` | Hồ sơ lưu trữ MPPI trace P2.3 cho tập production | Pilot giữ mặc định `pilot_full_p23` (21/21 trường, `~23,2 GiB`/1.000 ep); có sẵn bản nháp `compact` (`~2,87 GiB`/1.000 ep, `-87,6%`) | (A) Giữ full 21/21 cho cả production; (B) Full cho pilot + eval/audit, `compact` (chốt top-`K`) cho training shards | — |
-| **Đợt 3** · Pilot `09.13` → Prod `09.14` | `D18-QA` | Tỷ lệ kịch bản/backend (gồm `scripted_noncoop`) & ngưỡng QA release | `p1_provisional.yaml` đang dùng phân bổ thử nghiệm; chưa có tỷ lệ chính thức cho `scripted_noncoop` và ngưỡng lọc QA | Chốt phân bổ Card × Width × Backend (ORCA/SFM/AVM/CSM/`scripted_noncoop`) × H1–H3 và ngưỡng đạt/loại QA cho release v1 | — |
+| **Đợt 3** · Pilot `09.13` → Prod `09.14` | `D18-QA` | Tỷ lệ kịch bản/backend (gồm `scripted_noncoop`) & ngưỡng QA release | `p1_provisional.yaml` đang dùng phân bổ thử nghiệm; tỷ lệ `scripted_noncoop` đã chốt `20%` (`2026-12-04`), còn thiếu ngưỡng lọc QA | Chốt phân bổ Card × Width × Backend (ORCA/SFM/AVM/CSM) × H1–H3 và ngưỡng đạt/loại QA cho release v1 | — |
 | **Đợt 3** · Phạm vi công bố (`09.13`) | `D01` & `P4.11/12` | Sai khác collider thực vs DOCX (`P1.08b CONFLICT`), kiểm chứng `late_hesitant`, `PI` & comfort | Runtime dùng `robot 0,242×0,227 m`, `human r=0,25 m`, `planning_margin=0,05 m` (DOCX ghi `b_r=0,35 m`, `b_h=0,60 m`); `P4.11` `UNVERIFIED`, `P4.12` `MISSING` | (1) Xác nhận dùng kích thước collider kiểm chứng khi công bố; (2) Xác nhận `P4.11` (đối chiếu người thật) và `P4.12` (`PI` + khảo sát) thuộc v1 hay loại trừ có tuyên bố | — |
 | **Đợt 4** · Trước chạy Colab (`09.11C`) | `D19-EXEC` | Thực thi preflight native + Google Drive trên Colab Pro | Local `PASS_LOCAL` (`09.00E`); Colab **`NOT_EXECUTED_ON_COLAB`** | Chạy lệnh preflight ở mục [D19](#d19--localcolab-runtime-compatibility) trên Colab Pro CPU + GPU và nộp bộ `.tar.gz` + `.sha256` | — |
 | **Đợt 4** · Trước chạy Colab (`09.11C`) | `D19-PARITY` | Chính sách tương thích Local–Colab & build ABI riêng | `preflight_dataset_runtime.py` đang yêu cầu exact match 10 trace GT | (A) Yêu cầu bit-exact (chỉ thu 1 nền tảng); (B) Cho phép dung sai định lượng (chốt ngưỡng pose/yaw/contact/depth) và/hoặc profile build riêng cho Colab | — |
@@ -44,11 +43,10 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
   - `average_jerk` (`P5.14`): Trên đường thẳng cả hai công thức cùng cho `3,90 m/s³`, nhưng trên quỹ đạo MPPI né người Mecanum, `jerk_vector_mps3 = 18,51 m/s³` cao hơn `2,3×` so với `jerk_speed_mps3 = 8,03 m/s³` vì `jerk_speed` bỏ sót thành phần đổi hướng dịch ngang.
 - **Cần chốt:** Xác nhận 3 lựa chọn cho `STL`, `PLR` và `average_jerk` để chuyển `TASK 09.10` từ `READY_WITH_LIMITATIONS` sang hoàn tất trọn vẹn.
 
-### 2. `D09` & `D12a` — Target M1 `ΔXY` và Action Conditioning · Đợt 2 (`TASK 09.12`)
+### 2. `D12a` — Action Conditioning · Đợt 2 (`TASK 09.12`)
 
 - **File liên quan:** [action_branching_v1.yaml](../../configs/dataset/action_branching_v1.yaml) · [gt_primitives_v1.yaml](../../configs/dataset/gt_primitives_v1.yaml) · [TASK_09_12.md](../tasks/dataset/TASK_09_12.md) · [Báo cáo 09.09](../reports/dataset/TASK_09_09_REPORT.md).
-- **`D09` (`P3.out.01` — M1 `predicted_human_traj`):**
-  - Cần chốt: (i) số chiều `Dh` (`2` cho `(Δx, Δy)` hay `4` gồm cả `(vx, vy)`), và (ii) hệ quy chiếu/gốc lấy delta (`p(t_k + Δt) - p(t_k)` trong `anchor_robot_base` cố định, hay dịch chuyển từng bước `p(t+1) - p(t)`).
+- **`D09` đã chốt ngày `2026-12-04`** (target M1 `Dh = 4`, tích lũy từ anchor): xem [D09 — M1 Human Trajectory Target](#d09--m1-human-trajectory-target) trong phụ lục.
 - **`D12a` (`P3.in.05` — Action Conditioning):**
   - Bằng chứng T03 & T05 TASK 09.09 trên `fa_head_on_w120`: nhánh `scripted_lateral_left` có `14/30` bước bị `lidar_proximity_shield` can thiệp và `4/30` bước cắt biên gia tốc (chỉ `12/30` bước khớp chính xác ứng viên ban đầu).
   - Cần chốt: (i) mục tiêu huấn luyện chính là `requested_intervention_conditioning` (học hệ quả thực tế dưới safety shield/limiter chuẩn trên toàn `valid_horizon_mask`) hay `applied_sequence_conditioning` (chỉ tính loss trên các bước khớp `applied_matches_candidate_mask`), (ii) dung sai `applied_match_tolerance_l2` (đang tạm `0,05`), và (iii) xác nhận quy ước `hold_100ms_two_50ms_subticks`.
@@ -68,7 +66,7 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
   - Xem yêu cầu bắt buộc tại [TASK_09_12.md](../tasks/dataset/TASK_09_12.md#work-packages) và [p1_provisional.yaml](../../configs/dataset/p1_provisional.yaml):
     1. Chốt cách hiểu mốc `2k / 5k / 10k` là **train-only** hay **total** (nếu giữ fixed eval `500/500/1000 = 2.000` mà gọi `2k total` thì sẽ còn `0` train).
     2. Chốt quota cố định cho `val_id`, `test_id`, `test_ood` và danh sách điều kiện held-out cho OOD (không chỉ khác seed).
-    3. Chốt tỷ lệ phân bổ theo Scenario Card × Width × Backend (ORCA, SFM, AVM, CSM, **`scripted_noncoop`**) × H1–H3, cách xử lý cửa sổ bị cắt terminal và ngưỡng QA đạt/loại.
+    3. Chốt tỷ lệ phân bổ theo Scenario Card × Width × Backend (ORCA, SFM, AVM, CSM) × H1–H3, cách xử lý cửa sổ bị cắt terminal và ngưỡng QA đạt/loại. Riêng `scripted_noncoop` (`NC`) đã chốt `20%` số family ngày `2026-12-04`.
 
 ### 4. `D01` & `P4.11 / P4.12` — Xác nhận phạm vi công bố khoa học · Đợt 3 (`TASK 09.13`)
 
@@ -169,7 +167,9 @@ Mục này chỉ tóm tắt ngắn các quyết định đã phê duyệt và gi
 | `D15a` | Bãi bỏ hoàn toàn deadlock; chỉ 3 loại thất bại là `HC`, `WC`/`SC`, `TIMEOUT` | [p5_protocol_v1.yaml](../../configs/evaluation/p5_protocol_v1.yaml) · [p5_dataset.yaml](../../configs/experiments/p5_dataset.yaml) |
 | `D15b` | Chuẩn hóa 1 định nghĩa `PSC` đa giác Mecanum (`≥ 0,45 m`, không PASS/FAIL), 1 định nghĩa `DH_min` tâm–tâm, và bộ chỉ số không gian hẹp Kirby–Vega (`ISC`, `PSC_adapt`, `PSC_active`, `PSC_classic_1.2m`, `PII_sec`, `Passing_Speed_mps`, `Min_Surf_Dist_m`) | [p5_protocol_v1.yaml](../../configs/evaluation/p5_protocol_v1.yaml) · [Báo cáo 09.10](../reports/dataset/TASK_09_10_REPORT.md) |
 | `D17-MEASURE` & Clean Sim | **Chốt không mô phỏng nhiễu trong lúc thu data simulation** (`noise.enabled=false` cưỡng chế trên mọi cảm biến + kiểm tra trước thu). Đo lại MPPI baseline chặng dài (`IN/BC/OT/MG`) ở `H=30`, cảm biến clean + `D03` (`0,33154018 m`): `4/4 goal_reached`, `0` va chạm, sai số dead-reckoning `2,68–6,30 cm` (thay cho `0,33–0,44 m` dưới trượt giả lập cũ) | [test_mppi_baseline_09_07.py](../../tests/simulation/test_mppi_baseline_09_07.py) · [test_horizon_consistency.py](../../tests/unit/test_horizon_consistency.py) |
-| `scripted_noncoop` | Backend người đi thẳng không hợp tác (`0,8 m/s`, không đọc trạng thái robot) tạo mẫu người không nhường đường cho WM | [SCRIPTED_NONCOOP.md](../backends/SCRIPTED_NONCOOP.md) |
+| `scripted_noncoop` | Backend người đi thẳng không hợp tác (`0,8 m/s`, không đọc trạng thái robot) tạo mẫu người không nhường đường cho WM; nhãn GT riêng `NC` (ghi trong plan record và `exogenous_human_schedule` của episode); chiếm `20%` số family (`assignment_slots = 3`, chốt `2026-12-04`) | [SCRIPTED_NONCOOP.md](../backends/SCRIPTED_NONCOOP.md) |
+| `D20` | Deadline MPPI `45 ms` theo đồng hồ thật **chỉ ghi nhận** khi mô phỏng/thu dữ liệu (`planning_deadline_mode = record_only`): vẫn ghi `planning_time_ms` và `planning_deadline_exceeded` nhưng không phanh, nên tải CPU không đổi được episode cùng seed; `enforce_wall_clock` dành cho robot thật và test độ trễ (chốt `2026-12-05`) | [mppi_baseline_v1.yaml](../../configs/navigation/mppi_baseline_v1.yaml) · [test_mppi_deadline_mode.py](../../tests/unit/test_mppi_deadline_mode.py) |
+| `D09` | Target M1 `predicted_human_traj` (`P3.out.01`): `Dh = 4` gồm `(dx, dy, vx, vy)`; `(dx, dy) = p(t_k + k·dt) − p(t_k)` tích lũy từ vị trí người tại anchor, `(vx, vy)` là vận tốc GT; cả hai xoay vào `anchor_robot_base` cố định tại anchor; `k = 1..30`, `dt = 0,10 s` | [m1_targets.py](../../src/narrow_nav/dataset/m1_targets.py) · [gt_primitives_v1.yaml](../../configs/dataset/gt_primitives_v1.yaml) |
 
 ### D04 — Depth Camera Profile
 
@@ -201,6 +201,34 @@ Mục này chỉ tóm tắt ngắn các quyết định đã phê duyệt và gi
 | `MG_small_group` | `goal_reached` | `13,85 s` (`277`) | `0` | `0,3311` | `0,0272` | `0,0584` | `0,0583` | `4,78–4,81` |
 
 So với số liệu lịch sử (`0,33–0,44 m` dưới trượt encoder giả lập `2–5%` và ngưỡng cũ `0,30 m`), cấu hình clean + `D03` giảm sai số dead-reckoning xuống còn **`2,68–6,30 cm`** (ATE RMSE `2,72–3,93 cm`), đạt **`8/8 goal_reached`** với **`0` va chạm** và `P95 ≤ 4,86 ms` (`< 45 ms`). *(Ghi chú phạm vi: lượt chạy trong `.venv` Local dùng `scripted` và `scripted_noncoop`; đối chiếu thêm với `orca`/JuPedSim chạy qua `test_t07` trên môi trường native có wheel `pyrvo2`/`jupedsim`.)*
+
+### D20 — Deadline MPPI chỉ ghi nhận khi mô phỏng
+
+Researcher chốt ngày `2026-12-05` và đã triển khai. Mỗi chu kỳ MPPI có ngưỡng `max_planning_time_ms = 45 ms` đo bằng đồng hồ thật của máy (`perf_counter`). Trước đây khi vượt ngưỡng, controller phanh (`planning_deadline_exceeded`). Vì thời gian thật phụ thuộc tải CPU, cùng một seed có thể cho episode khác nhau: dưới tải nhân tạo 16 tiến trình, `30/123` chu kỳ vượt `45 ms` và parity tiền tố branch family (`T02`/`T10`) bị vỡ.
+
+| Chế độ (`safety.planning_deadline_mode`) | Khi vượt `45 ms` | Dùng cho |
+| --- | --- | --- |
+| `record_only` (mặc định repo) | Ghi `planning_time_ms`, `planning_deadline_exceeded = true`; lệnh và tensor plan không đổi | Mô phỏng, thu dữ liệu, branch family |
+| `enforce_wall_clock` | Phanh, `planning_status = fallback`, lý do `planning_deadline_exceeded` | Robot thật, test độ trễ |
+
+- **Cổng kiểm tra:** `execute_branch_family` và `validate_pre_collection_horizon_consistency()` từ chối `enforce_wall_clock`.
+- **Bằng chứng:** dưới cùng tải 16 tiến trình, `T02` ghi `25/123` chu kỳ vượt ngưỡng và `T10` ghi `64/364`, cả hai `0` lần phanh và replay khớp bit. [test_mppi_deadline_mode.py](../../tests/unit/test_mppi_deadline_mode.py) giả lập máy chậm bằng đồng hồ giả và kiểm plan `record_only` trùng từng bit với plan trên máy nhanh.
+- **Báo cáo:** tỷ lệ `planning_deadline_exceeded` trong trace cho biết máy thu có đủ nhanh cho chạy thời gian thực hay không; con số này không ảnh hưởng nhãn.
+
+### D09 — M1 Human Trajectory Target
+
+Researcher chốt ngày `2026-12-04` và đã triển khai. Tại anchor `t_k`, model nhìn lịch sử `[t_k − 2 s, t_k]` (chỉ là input) và dự đoán `k = 1..30` bước, `dt = 0,10 s`. Nhãn mỗi bước, cho mỗi người, là 4 giá trị:
+
+| Cột | Công thức | Ý nghĩa |
+| --- | --- | --- |
+| `dx_m`, `dy_m` | `R(ψ_k)ᵀ · (p(t_k + k·dt) − p(t_k))` | Người cách chỗ đứng lúc anchor bao xa (tích lũy, không phải từng bước) |
+| `vx_mps`, `vy_mps` | `R(ψ_k)ᵀ · v(t_k + k·dt)` | Vận tốc GT của người tại bước `k` |
+
+`ψ_k` là yaw robot tại anchor, nên hệ `anchor_robot_base` đứng yên suốt cửa sổ và nhãn chỉ mô tả chuyển động của người, không lẫn chuyển động robot. Một ô chỉ hợp lệ khi người có mặt tại anchor, có mặt tại bước `k` và bước `k` trước terminal; ô không hợp lệ là `NaN` và không bịa sau terminal. ADE/FDE tính trực tiếp trên `(dx, dy)`.
+
+- **Triển khai:** `build_m1_human_trajectory_target` trong [m1_targets.py](../../src/narrow_nav/dataset/m1_targets.py); mỗi nhánh của [action_branching.py](../../src/narrow_nav/dataset/action_branching.py) ghi `future_10hz.m1_human_trajectory_target` (`values [30, N_max, 4]`, `mask [30, N_max]`) cùng `anchor_robot_pose_world` và `anchor_human_states_world`; `build_action_conditioned_label_record` chuyển tiếp nhãn này và từ chối bản ghi thiếu nhãn.
+- **Cấu hình và cổng kiểm tra:** khối `m1_target` trong [gt_primitives_v1.yaml](../../configs/dataset/gt_primitives_v1.yaml) (`target_id = m1_cumulative_delta_vel_v1`); `load_gt_primitives_config` và `validate_pre_collection_horizon_consistency` từ chối mọi cấu hình lệch `D09` hoặc lệch horizon `H = 30`.
+- **Kiểm thử:** [test_m1_targets_unit.py](../../tests/dataset/test_m1_targets_unit.py) (`11` test) và `T11` native MuJoCo trong [test_action_branching_09_09.py](../../tests/simulation/test_action_branching_09_09.py); `T10` replay kiểm thêm nhãn M1 bit-exact.
 
 ### D05 — LiDAR Simulation Profile
 

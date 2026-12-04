@@ -401,6 +401,12 @@ def _detect_humans_from_lidar_and_depth(
         # Reject wide flat wall segments / passing-bay side walls (near-zero curvature).
         if span > 0.65 and rmse < 0.022:
             continue
+        # Reject short, perfectly flat facets such as door-jamb end faces (span ~0.25 m),
+        # which fall between the short-corner rule (< 0.24 m) and the bulge test (>= 0.28 m).
+        # A 0.25 m human arc with chord >= 0.20 m keeps a PCA minor RMSE >= ~6 mm, and the
+        # leg capsules seen at LiDAR height span well under 0.20 m.
+        if len(pts) >= 6 and span >= 0.20 and rmse < 0.002:
+            continue
         if len(pts) >= 4 and span >= 0.28 and rmse < 0.018:
             # Check convex radial bulge toward scanner: a curved human arc bulges toward
             # the scanner relative to its chord midpoint, whereas a flat wall does not.

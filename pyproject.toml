@@ -36,6 +36,8 @@ pyrvo2 = ["Cython==3.1.4", "setuptools==80.9.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Let tests import the repo-level `scripts` and `experiments` packages.
+pythonpath = ["."]
 # Keep globally installed plugins out of the repository's test environment.
 addopts = ["--disable-plugin-autoload"]
 

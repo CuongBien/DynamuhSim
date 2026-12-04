@@ -28,6 +28,7 @@ from narrow_nav.core.states import (
     GroundTruthState,
 )
 from narrow_nav.core.types import Pose2D
+from narrow_nav.dataset.m1_targets import validate_m1_target_config
 from narrow_nav.simulation.world_geometry import (
     Circle,
     Rectangle,
@@ -92,6 +93,8 @@ def load_gt_primitives_config(path: Path) -> dict[str, Any]:
         raise ValueError("BEV encoding must be multiclass_uint8 per approved D10")
     if tuple(bev.get("class_names", ())) != BEV_CLASS_NAMES:
         raise ValueError(f"BEV class_names must match {BEV_CLASS_NAMES}")
+    if "m1_target" in data:
+        validate_m1_target_config(data["m1_target"])
     data["config_sha256"] = sha256(raw).hexdigest()
     return data
 
@@ -896,6 +899,8 @@ def extract_gt_tick(
         "sensor_clean_reference": clean_refs,
         "future_tensors": {
             "status": "offline_constructed_in_task_09_12",
+            # Built per executed branch by m1_targets.build_m1_human_trajectory_target
+            # (D09: Dh=4, cumulative from anchor, anchor_robot_base).
             "gt_human_trajectories_future": None,
             "gt_bev_occupancy_future": None,
         },

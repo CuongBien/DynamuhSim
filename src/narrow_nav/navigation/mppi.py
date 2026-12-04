@@ -211,6 +211,10 @@ class MPPIPlanResult:
     input_max_sensor_available_time_ns: int | None = None
     local_goal_available: bool = True
     temperature: float = 0.55
+    # Wall-clock deadline bookkeeping (D20). ``planning_time_ms`` and this flag are host
+    # measurements for reporting; under ``record_only`` they never change the command.
+    planning_deadline_mode: str = "record_only"
+    planning_deadline_exceeded: bool = False
 
     def to_robot_action(self, entity_id: str, tick: int) -> RobotAction:
         return RobotAction(
@@ -245,6 +249,8 @@ class MPPIPlanResult:
             "safety_override": self.safety_override,
             "safety_override_reason": self.safety_override_reason,
             "planning_time_ms": self.planning_time_ms,
+            "planning_deadline_mode": self.planning_deadline_mode,
+            "planning_deadline_exceeded": self.planning_deadline_exceeded,
             "action_valid_mask": self.action_valid_mask,
             "planning_status": self.planning_status,
             "candidate_weights_available": self.optimizer_executed,
@@ -391,6 +397,8 @@ class MPPIBaselineController:
             local_costmap=costmap,
             local_goal=local_goal,
             planning_time_ms=elapsed_ms,
+            planning_deadline_mode=cfg.planning_deadline_mode,
+            planning_deadline_exceeded=elapsed_ms > cfg.max_planning_time_ms,
             action_valid_mask=True,
             planning_status=status,
             optimizer_executed=False,
@@ -877,9 +885,12 @@ class MPPIBaselineController:
             float(np.clip(cmd_filtered.angular_z, -cfg.max_omega_radps, cfg.max_omega_radps)),
         )
 
-        # Check wall-clock planning deadline.
+        # Wall-clock planning deadline. The overrun is always recorded; only the
+        # enforce_wall_clock mode acts on it, because acting on host timing makes a seeded
+        # simulation depend on CPU load (D20).
         elapsed_ms = (perf_counter() - t_start) * 1000.0
-        if elapsed_ms > cfg.max_planning_time_ms:
+        deadline_exceeded = elapsed_ms > cfg.max_planning_time_ms
+        if deadline_exceeded and cfg.planning_deadline_mode == "enforce_wall_clock":
             stop_lim = self._drive.limit(
                 Twist2D(0.0, 0.0, 0.0), self._last_cmd_filtered, cfg.control_dt_s
             )
@@ -922,6 +933,8 @@ class MPPIBaselineController:
             local_costmap=costmap,
             local_goal=local_goal,
             planning_time_ms=elapsed_ms,
+            planning_deadline_mode=cfg.planning_deadline_mode,
+            planning_deadline_exceeded=deadline_exceeded,
             action_valid_mask=True,
             planning_status=status,
             optimizer_executed=True,

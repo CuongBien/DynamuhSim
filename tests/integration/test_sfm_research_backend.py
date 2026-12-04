@@ -105,10 +105,12 @@ def test_narrow_replay_retains_overlap_guard_and_contact_under_research_backend(
     assert case["runtime_error"] is None
     assert case["metrics"]["verdict"] == "FAIL"
     assert case["side_by_side_slack_m"] < 0
-    assert case["metrics"]["collision_samples_by_type"] == {"robot_human": 610}
+    # Pins re-baselined after the mecanum mass/LiDAR/camera-mast update in f7edf660
+    # (previously 610 samples, 822 guard substeps, -0.06209206331455408 m clearance).
+    assert case["metrics"]["collision_samples_by_type"] == {"robot_human": 611}
     assert case["metrics"]["collision_episodes_by_type"] == {"robot_human": 1}
-    assert case["metrics"]["guard_blocked_substeps"] == 822
+    assert case["metrics"]["guard_blocked_substeps"] == 821
     assert case["metrics"]["minimum_clearance_m"]["robot_human_m"] == pytest.approx(
-        -0.06209206331455408
+        -0.06232348877810462
     )
     assert case["sync"][-1]["iteration_after"] == 300

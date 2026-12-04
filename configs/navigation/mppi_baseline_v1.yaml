@@ -80,5 +80,9 @@ safety:
   human_stop_clearance_m: 0.07    # Trigger safety stop if tracked human predicted within r_r + r_h + 0.07 m
   human_stop_horizon_s: 0.35
   max_planning_time_ms: 45.0      # Strictly below 50 ms (20 Hz) robot control period
+  # D20: simulation & dataset capture only record wall-clock overruns (planning_deadline_exceeded)
+  # and never act on them, so host CPU load cannot change a seeded episode.
+  # enforce_wall_clock (stop on overrun) is reserved for real-time deployment / latency tests.
+  planning_deadline_mode: record_only
   require_lidar: true
   require_odometry: true

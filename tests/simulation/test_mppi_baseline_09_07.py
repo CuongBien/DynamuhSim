@@ -920,7 +920,10 @@ def test_t10_latency_p95_fallback_and_horizon_interface() -> None:
     assert plan_missing.cmd_filtered == Twist2D(0.0, 0.0, 0.0)
 
     # Test explicit fallback #2: tight planning deadline triggers deadline fallback cleanly.
-    tight_cfg = replace(mppi_cfg, max_planning_time_ms=0.0001)
+    # Only the real-time enforce_wall_clock mode acts on overruns (D20); capture uses record_only.
+    tight_cfg = replace(
+        mppi_cfg, max_planning_time_ms=0.0001, planning_deadline_mode="enforce_wall_clock"
+    )
     sync_live = CausalSensorSynchronizer(_sync_specs(include_depth=False))
     reader_live = PolicyObservationReader(
         episode_id="t10_fallback_deadline",
@@ -948,6 +951,7 @@ def test_t10_latency_p95_fallback_and_horizon_interface() -> None:
     assert plan_deadline.planning_status == "fallback"
     assert plan_deadline.safety_override is True
     assert plan_deadline.safety_override_reason == "planning_deadline_exceeded"
+    assert plan_deadline.planning_deadline_exceeded is True
     assert plan_deadline.cmd_filtered == Twist2D(0.0, 0.0, 0.0)
 
     # Verify unified 3.0 s MPPI/WM horizon (H=30 @ 0.10 s = 3.0 s) vs native control_dt (0.05 s) with no extension.

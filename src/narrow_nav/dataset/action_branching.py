@@ -40,6 +40,10 @@ from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.types import ROBOT_BASE_FRAME, Twist2D
 from narrow_nav.core.validation import identifier, integer, positive
 from narrow_nav.dataset.ground_truth import load_gt_primitives_config
+from narrow_nav.dataset.m1_targets import (
+    build_m1_human_trajectory_target,
+    validate_m1_target_config,
+)
 from narrow_nav.evaluation.p5_protocol import (
     P5ProtocolConfig,
     SceneFeasibilityStatus,
@@ -47,6 +51,7 @@ from narrow_nav.evaluation.p5_protocol import (
 )
 from narrow_nav.humans.registry import create_human_backend
 from narrow_nav.navigation import (
+    DETERMINISTIC_PLANNING_DEADLINE_MODE,
     MPPIBaselineConfig,
     MPPIBaselineController,
     MPPIPlanResult,
@@ -379,6 +384,13 @@ def validate_pre_collection_horizon_consistency(
         errors.append(
             f"mppi.control_dt_s={mppi_cfg.control_dt_s} != simulation.control_dt_ns={sim_ctrl_ns}"
         )
+    # D20: a wall-clock fallback would let host CPU load change seeded episodes.
+    if mppi_cfg.planning_deadline_mode != DETERMINISTIC_PLANNING_DEADLINE_MODE:
+        errors.append(
+            f"mppi.planning_deadline_mode={mppi_cfg.planning_deadline_mode} != "
+            f"{DETERMINISTIC_PLANNING_DEADLINE_MODE} (wall-clock fallback is forbidden "
+            "during simulation capture)"
+        )
 
     # 3. MPPI Trace Recorder contract
     if trace_profile.expected_horizon_steps != expected_horizon_steps:
@@ -444,6 +456,18 @@ def validate_pre_collection_horizon_consistency(
             f"gt_primitives.feasibility.horizon_steps={feas.get('horizon_steps')} "
             f"!= {expected_horizon_steps}"
         )
+    # 6b. D09 M1 target: Dh=4, cumulative from anchor, anchor_robot_base, same horizon.
+    if "m1_target" not in gt_data:
+        errors.append("gt_primitives.m1_target is missing (approved D09 M1 target)")
+    else:
+        try:
+            validate_m1_target_config(
+                gt_data["m1_target"],
+                expected_horizon_steps=expected_horizon_steps,
+                expected_dt_s=expected_dt_s,
+            )
+        except ValueError as exc:
+            errors.append(f"gt_primitives.{exc}")
 
     # 7. Clean simulation policy: zero synthetic sensor noise during data collection.
     sensor_profiles_checked: list[str] = []
@@ -495,8 +519,10 @@ def validate_pre_collection_horizon_consistency(
         "native_control_dt_ns": sim_ctrl_ns,
         "action_sequence_extension_enabled": False,
         "extension_policy": branch_cfg.mppi_candidate_extension_policy,
+        "mppi_planning_deadline_mode": mppi_cfg.planning_deadline_mode,
         "simulation_sensor_noise_enabled": False,
         "d03_goal_tolerance_m": float(p5_exp["goal_tolerance_m"]),
+        "m1_target_id": gt_data["m1_target"]["target_id"],
         "sensor_profiles_checked": sensor_profiles_checked,
         "configs_checked": {
             "simulation": "configs/simulation/mujoco.yaml",
@@ -774,6 +800,12 @@ def _execute_single_branch_from_reset(
         raise ConfigurationError(
             f"MPPI model_dt_s={mppi_cfg.model_dt_s} must equal "
             f"branch dataset_grid_dt_ns={branch_cfg.dataset_grid_dt_ns}"
+        )
+    if mppi_cfg.planning_deadline_mode != DETERMINISTIC_PLANNING_DEADLINE_MODE:
+        raise ConfigurationError(
+            f"MPPI planning_deadline_mode={mppi_cfg.planning_deadline_mode!r} acts on host "
+            "wall-clock time and breaks bit-exact common-prefix replay; branch families "
+            f"require {DETERMINISTIC_PLANNING_DEADLINE_MODE!r} (D20)"
         )
     sim_horizon_steps = int(
         OmegaConf.select(sim_cfg, "simulation.prediction_horizon_steps", default=30)
@@ -1212,6 +1244,33 @@ def _execute_single_branch_from_reset(
                 (not iv_shield) and l2_err <= branch_cfg.applied_match_tolerance_l2
             )
 
+    # D09 M1 target: origin = each human's own position at the anchor, frame frozen at
+    # the anchor robot pose. Both come from the common-prefix GT row at anchor_time_ns.
+    anchor_row = next(
+        (row for row in reversed(prefix_gt_rows) if row["time_ns"] == anchor_time_ns),
+        None,
+    )
+    if anchor_row is None:
+        raise ContractError(f"no prefix GT row at anchor_time_ns={anchor_time_ns}")
+    anchor_robot_pose_world = np.asarray(anchor_row["robot"][0:3], dtype=np.float64)
+    anchor_humans_by_id = {row[0]: row for row in anchor_row["humans"]}
+    anchor_human_states_world = np.full((n_max, 4), np.nan, dtype=np.float64)
+    anchor_human_valid_mask = np.zeros(n_max, dtype=bool)
+    for h_idx, actor_id in enumerate(actor_ids_ordered):
+        if actor_id is not None and actor_id in anchor_humans_by_id:
+            _, hx, hy, _hyaw, hvx, hvy = anchor_humans_by_id[actor_id]
+            anchor_human_states_world[h_idx] = [hx, hy, hvx, hvy]
+            anchor_human_valid_mask[h_idx] = True
+    m1_target = build_m1_human_trajectory_target(
+        anchor_robot_pose_world=anchor_robot_pose_world,
+        anchor_human_states_world=anchor_human_states_world,
+        anchor_human_valid_mask=anchor_human_valid_mask,
+        future_human_states_world=future_human_states_10hz,
+        future_human_valid_mask=future_human_valid_mask,
+        valid_horizon_mask=valid_horizon_mask,
+        human_actor_ids=actor_ids_ordered,
+    )
+
     p5_eval = (
         evaluate_p5_episode(
             all_p5_rows,
@@ -1301,6 +1360,10 @@ def _execute_single_branch_from_reset(
             "future_human_states_10hz": future_human_states_10hz,
             "future_human_valid_mask": future_human_valid_mask,
             "human_actor_ids": actor_ids_ordered,
+            "anchor_robot_pose_world": anchor_robot_pose_world,
+            "anchor_human_states_world": anchor_human_states_world,
+            "anchor_human_valid_mask": anchor_human_valid_mask,
+            "m1_human_trajectory_target": m1_target,
         },
         "post_native_50ms": {
             "requested": np.asarray(post_requested_50ms, dtype=np.float64),
@@ -1454,6 +1517,14 @@ def build_action_conditioned_label_record(
     ):
         raise ContractError("post-terminal future states must be NaN, never fabricated")
 
+    m1_target = f10.get("m1_human_trajectory_target")
+    if m1_target is None:
+        raise ContractError("branch record lacks the D09 M1 target; re-run the branch")
+    m1_mask = np.asarray(m1_target["mask"], dtype=bool)
+    m1_values = np.asarray(m1_target["values"], dtype=np.float64)
+    if np.any(m1_mask & ~valid_mask[:, None]) or np.any(np.isfinite(m1_values[~m1_mask])):
+        raise ContractError("M1 target must be NaN and masked outside the valid horizon")
+
     is_interventional = (
         branch_record["data_regime"] == "interventional_counterfactual"
     )
@@ -1511,6 +1582,8 @@ def build_action_conditioned_label_record(
         "future_human_states_10hz": h_states,
         "future_human_valid_mask": np.asarray(f10["future_human_valid_mask"], dtype=bool),
         "human_actor_ids": f10["human_actor_ids"],
+        # D09 M1 target (Dh=4, cumulative from anchor, anchor_robot_base).
+        "m1_human_trajectory_target": m1_target,
         "post_terminal_states_fabricated": False,
         "unexecuted_candidate_human_labels_generated": False,
     }

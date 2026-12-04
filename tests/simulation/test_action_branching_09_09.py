@@ -41,6 +41,7 @@ from narrow_nav.navigation import (
     load_mppi_trace_profile,
 )
 from narrow_nav.simulation.configuration import compose_config
+from tests.native_jupedsim import requires_native_jupedsim
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "configs"
@@ -282,8 +283,11 @@ def test_t03_branch_command_executed_vs_proposed_and_safety_masks() -> None:
     p5_proto = load_p5_protocol_config(P5_CFG_PATH)
     case = _get_case("fa_head_on_w120")
 
-    # Tight 1.2 m corridor: scripted_lateral_left drives sideways toward the corridor wall,
-    # engaging the active observable lidar_proximity_shield cleanly with 0 collisions!
+    # Tight 1.2 m corridor: scripted_lateral_right drives sideways toward the right corridor
+    # wall (away from the human on the left), engaging the active observable
+    # lidar_proximity_shield cleanly with 0 collisions. Its 0.45 m strafe exceeds the
+    # ~0.34 m from the anchor pose to the shield distance; the left wall sits ~0.40 m away,
+    # so lateral_left only reached it when the MPPI prefix left the robot yawed left.
     sim_cfg = _build_branch_sim_cfg(
         case,
         backend_id="orca",
@@ -303,7 +307,7 @@ def test_t03_branch_command_executed_vs_proposed_and_safety_masks() -> None:
         mppi_cfg=mppi_cfg,
         branch_cfg=branch_cfg,
         branch_specs=[
-            make_scripted_candidate_plan("scripted_lateral_left", branch_cfg),
+            make_scripted_candidate_plan("scripted_lateral_right", branch_cfg),
             make_scripted_candidate_plan("scripted_advance", branch_cfg),
             make_scripted_candidate_plan("scripted_stop", branch_cfg),
         ],
@@ -569,6 +573,7 @@ def test_t06_no_fake_unexecuted_mppi_candidates_as_labels() -> None:
     )
 
 
+@requires_native_jupedsim
 def test_t07_different_human_response_on_suitable_fixtures_including_h3_and_doorway() -> None:
     """T07: Measure real human response divergence across FA-H1, FA-H3, ND doorway 0.90 m, and SFM JuPedSim."""
     branch_cfg = load_action_branching_config(BRANCH_CFG_PATH)
@@ -608,6 +613,10 @@ def test_t07_different_human_response_on_suitable_fixtures_including_h3_and_door
     assert div_fa_h1["max_human_delta_m"] > 0.15
 
     # 2. FA head-on H3 (ORCA, non-proactive cooperation): operational solver still responds differently!
+    # H3 never yields proactively, so the contrast must bring the robot into the human's lane
+    # (y = +0.36): scripted_lateral_left vs scripted_stop. A straight scripted_advance keeps the
+    # lane offset set by the MPPI prefix heading and, under the H=30 horizon, stays ~0.5 m
+    # below the human, where ORCA has no operational reason to deviate.
     cfg_fa_h3 = _build_branch_sim_cfg(
         fa_case, backend_id="orca", episode_seed=90908, reaction_class="H3", include_depth=False
     )
@@ -622,7 +631,7 @@ def test_t07_different_human_response_on_suitable_fixtures_including_h3_and_door
         mppi_cfg=mppi_cfg,
         branch_cfg=branch_cfg,
         branch_specs=[
-            make_scripted_candidate_plan("scripted_advance", branch_cfg),
+            make_scripted_candidate_plan("scripted_lateral_left", branch_cfg),
             make_scripted_candidate_plan("scripted_stop", branch_cfg),
         ],
         p5_protocol=p5_proto,
@@ -703,7 +712,7 @@ def test_t07_different_human_response_on_suitable_fixtures_including_h3_and_door
             "status": "PASS",
             "fa_h1_orca_advance_vs_stop": div_fa_h1,
             "fa_h1_orca_advance_vs_lateral": div_fa_h1_lat,
-            "fa_h3_orca_advance_vs_stop": div_fa_h3,
+            "fa_h3_orca_lateral_left_vs_stop": div_fa_h3,
             "nd_w090_h1_orca_advance_vs_stop": div_nd,
             "fa_h1_sfm_jupedsim_advance_vs_stop": div_sfm,
         },
@@ -745,8 +754,11 @@ def test_t09_terminal_truncation_no_fabricated_post_terminal_future() -> None:
     p5_proto = load_p5_protocol_config(P5_CFG_PATH)
     case = _get_case("fa_head_on_w210")
 
-    # Place goal ~1.9 m ahead of start (-3.0 -> -1.1) and human far behind so robot passes anchor at t=2.0 s
-    # and hits goal_reached cleanly during the 3.0 s branch horizon (< 30 steps)!
+    # Place goal ~1.9 m ahead of start (-3.0 -> -1.1) on the robot's own start lane (y = -0.36) and
+    # human far behind so robot passes anchor at t=2.0 s and hits goal_reached cleanly during the
+    # 3.0 s branch horizon (< 30 steps). A centerline goal (y = 0) made the outcome hinge on the MPPI
+    # heading at the anchor: after the mecanum model update and the H=30 horizon, the straight
+    # scripted_advance branch passed outside the 0.33154018 m goal tolerance.
     sim_cfg = _build_branch_sim_cfg(
         case,
         backend_id="orca",
@@ -754,7 +766,7 @@ def test_t09_terminal_truncation_no_fabricated_post_terminal_future() -> None:
         reaction_class="H1",
         variant="steady",
         include_depth=False,
-        goal_override_xy=[-1.1, 0.0],
+        goal_override_xy=[-1.1, -0.36],
         human_start_override=[3.8, 0.6, -3.14159265],
     )
     fam = execute_branch_family(
@@ -881,6 +893,10 @@ def test_t10_native_branch_family_deterministic_replay() -> None:
             assert np.array_equal(
                 ba["future_10hz"][key], bb["future_10hz"][key], equal_nan=True
             ), f"replay mismatch in {ba['branch_name']}.{key}"
+        m1_a = ba["future_10hz"]["m1_human_trajectory_target"]
+        m1_b = bb["future_10hz"]["m1_human_trajectory_target"]
+        assert np.array_equal(m1_a["values"], m1_b["values"], equal_nan=True)
+        assert np.array_equal(m1_a["mask"], m1_b["mask"])
 
     _write_evidence(
         "t10_native_branch_replay",
@@ -891,5 +907,88 @@ def test_t10_native_branch_family_deterministic_replay() -> None:
             "branches_verified": [b["branch_name"] for b in fam_a["branches"]],
             "all_tensors_bit_exact_identical": True,
             "all_p5_summaries_identical": True,
+        },
+    )
+
+
+def test_t11_d09_m1_target_from_native_branches() -> None:
+    """T11: D09 M1 target (Dh=4, cumulative from anchor, anchor_robot_base) on native branches."""
+    branch_cfg = load_action_branching_config(BRANCH_CFG_PATH)
+    mppi_cfg = load_mppi_baseline_config(MPPI_CFG_PATH)
+    case = _get_case("fa_head_on_w210")
+    sim_cfg = _build_branch_sim_cfg(
+        case,
+        backend_id="orca",
+        episode_seed=90911,
+        reaction_class="H1",
+        variant="steady",
+        include_depth=False,
+    )
+    fam = execute_branch_family(
+        sim_cfg,
+        branch_family_id="fam_t11_m1",
+        split="validation",
+        episode_seed=90911,
+        mppi_seed=190911,
+        anchor_time_ns=2_000_000_000,
+        human_backend_id="orca",
+        mppi_cfg=mppi_cfg,
+        branch_cfg=branch_cfg,
+        branch_specs=[
+            make_scripted_candidate_plan("scripted_advance", branch_cfg),
+            make_scripted_candidate_plan("scripted_stop", branch_cfg),
+        ],
+        include_depth=False,
+    )
+    anchors = []
+    for branch in fam["branches"]:
+        f10 = branch["future_10hz"]
+        target = f10["m1_human_trajectory_target"]
+        values, mask = target["values"], target["mask"]
+        n_max = f10["future_human_states_10hz"].shape[1]
+        assert values.shape == (30, n_max, 4)
+        assert target["columns"] == ("dx_m", "dy_m", "vx_mps", "vy_mps")
+        assert target["frame_mode"] == "anchor_robot_base"
+        assert target["position_mode"] == "cumulative_from_anchor"
+        expected_mask = (
+            f10["future_human_valid_mask"]
+            & f10["valid_horizon_mask"][:, None]
+            & f10["anchor_human_valid_mask"][None, :]
+        )
+        assert np.array_equal(mask, expected_mask) and mask.any()
+        assert np.isnan(values[~mask]).all()
+
+        yaw = f10["anchor_robot_pose_world"][2]
+        c, s = np.cos(yaw), np.sin(yaw)
+        rot = np.array([[c, s], [-s, c]])
+        future = f10["future_human_states_10hz"]
+        anchor = f10["anchor_human_states_world"]
+        for k, slot in zip(*np.nonzero(mask), strict=True):
+            np.testing.assert_allclose(
+                values[k, slot, 0:2], rot @ (future[k, slot, 0:2] - anchor[slot, 0:2])
+            )
+            np.testing.assert_allclose(values[k, slot, 2:4], rot @ future[k, slot, 2:4])
+        label = build_action_conditioned_label_record(branch)
+        assert label["m1_human_trajectory_target"] is target
+        anchors.append((f10["anchor_robot_pose_world"], anchor))
+
+    # Every branch of a family shares the anchor origin and frame (common prefix).
+    for pose, states in anchors[1:]:
+        assert np.array_equal(pose, anchors[0][0])
+        assert np.array_equal(states, anchors[0][1], equal_nan=True)
+
+    _write_evidence(
+        "t11_d09_m1_target",
+        {
+            "test": "T11",
+            "status": "PASS",
+            "target_id": fam["branches"][0]["future_10hz"]["m1_human_trajectory_target"][
+                "target_id"
+            ],
+            "branches_verified": [b["branch_name"] for b in fam["branches"]],
+            "valid_cells": [
+                int(b["future_10hz"]["m1_human_trajectory_target"]["mask"].sum())
+                for b in fam["branches"]
+            ],
         },
     )

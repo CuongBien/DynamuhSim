@@ -19,6 +19,20 @@ bev:
     static_obstacle: 2
     human: 3
   qa_layers: [static_wall_occupancy, static_obstacle_occupancy, dynamic_human_occupancy]
+# Researcher-approved D09 (2026-12-04) M1 predicted_human_traj target (P3.out.01).
+# Per future step k = 1..30: (dx, dy) = p(t_k + k*dt) - p(t_k) cumulative from the
+# human's own anchor position, plus GT world velocity (vx, vy); both rotated into the
+# robot base frame frozen at the anchor. History [t_k - 2 s, t_k] is input only.
+m1_target:
+  target_id: m1_cumulative_delta_vel_v1
+  dh: 4
+  columns: [dx_m, dy_m, vx_mps, vy_mps]
+  frame_mode: anchor_robot_base
+  position_mode: cumulative_from_anchor
+  position_origin: human_position_at_anchor
+  velocity_source: gt_human_world_velocity
+  horizon_steps: 30
+  horizon_dt_s: 0.1
 roster:
   default_n_max: 6
   ordering: lexicographical_entity_id

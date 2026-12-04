@@ -24,6 +24,15 @@ CRITIC_NAMES: tuple[str, ...] = (
     "wait_progress",
 )
 
+# How the wall-clock planning deadline (``max_planning_time_ms``) acts on a plan.
+# ``record_only``: measure and record the planning time and whether it exceeded the
+# deadline, but never let host load change the command. Required for simulation and
+# dataset capture so a fixed seed replays bit-exactly (researcher decision D20).
+# ``enforce_wall_clock``: stop the robot when planning overruns the deadline, for
+# real-time deployment and explicit latency fallback tests.
+PLANNING_DEADLINE_MODES: tuple[str, ...] = ("record_only", "enforce_wall_clock")
+DETERMINISTIC_PLANNING_DEADLINE_MODE = "record_only"
+
 
 @dataclass(frozen=True, slots=True)
 class MPPIBaselineConfig:
@@ -105,6 +114,7 @@ class MPPIBaselineConfig:
     human_stop_clearance_m: float = 0.07
     human_stop_horizon_s: float = 0.35
     max_planning_time_ms: float = 45.0
+    planning_deadline_mode: str = DETERMINISTIC_PLANNING_DEADLINE_MODE
     require_lidar: bool = True
     require_odometry: bool = True
 
@@ -149,6 +159,11 @@ class MPPIBaselineConfig:
         positive(self.costmap_resolution_m, "costmap_resolution_m")
         integer(self.local_num_points, "local_num_points", minimum=2)
         positive(self.max_planning_time_ms, "max_planning_time_ms")
+        if self.planning_deadline_mode not in PLANNING_DEADLINE_MODES:
+            raise ConfigurationError(
+                f"planning_deadline_mode must be one of {PLANNING_DEADLINE_MODES}, "
+                f"got {self.planning_deadline_mode!r}"
+            )
 
     @property
     def horizon_duration_s(self) -> float:
@@ -290,6 +305,7 @@ def load_mppi_baseline_config(path: Path) -> MPPIBaselineConfig:
         human_stop_clearance_m=float(sf["human_stop_clearance_m"]),
         human_stop_horizon_s=float(sf["human_stop_horizon_s"]),
         max_planning_time_ms=float(sf["max_planning_time_ms"]),
+        planning_deadline_mode=str(sf["planning_deadline_mode"]),
         require_lidar=bool(sf["require_lidar"]),
         require_odometry=bool(sf["require_odometry"]),
     )

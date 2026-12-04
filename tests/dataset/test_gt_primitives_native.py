@@ -23,6 +23,7 @@ from narrow_nav.dataset.ground_truth import (
 from narrow_nav.humans.registry import create_human_backend
 from narrow_nav.simulation.configuration import compose_config
 from narrow_nav.simulation.mujoco_engine import MuJoCoEngine
+from tests.native_jupedsim import requires_native_jupedsim
 
 
 def _case(catalog, case_id):
@@ -101,6 +102,7 @@ def test_t01_gt_matches_native_mujoco_pose_and_velocity_with_nonzero_yaw(
         engine.close()
 
 
+@requires_native_jupedsim
 def test_t02_instantaneous_vs_interval_executed_velocity(
     p1_catalog, cooperation_config, gt_primitives_config, emit_gt_evidence
 ):

@@ -32,6 +32,7 @@ from narrow_nav.simulation.mujoco.human_geometry_diagnostics import (
 )
 from narrow_nav.simulation.mujoco_engine import MuJoCoEngine
 from narrow_nav.visualization.human_bundle import load_character
+from tests.native_jupedsim import requires_native_jupedsim
 
 GT_YAML = REPO_ROOT / "configs/dataset/gt_primitives_v1.yaml"
 
@@ -303,6 +304,7 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
         sess.close()
 
 
+@requires_native_jupedsim
 def test_t06_narrow_corridor_interaction_and_backends():
     """T06: Measure visual overlap, physical contact, and clearances on 2.10 m, 1.20 m, 0.90 m & 4 backends."""
     results = {}

@@ -63,6 +63,19 @@ Tách kênh quan sát, lệnh `requested/limited` và kênh kiểm định gồm
 
 TASK 09.12 dựng cửa sổ World Model từ các kênh giữ nhịp gốc. Lưới 10 Hz là profile tham chiếu để thử nghiệm, đồng nhất Prediction Horizon giữa Simulation, MPPI, MPPI Trace Recorder và World Model tại **`3,0 s` (`H = 30`, `dt = 0,10 s`)** và **không sử dụng cơ chế nối dài chuỗi hành động**. Manifest của recorder lưu `prediction_horizon` (`horizon_steps = 30`, `dt_ns = 100_000_000`, `duration_s = 3,0`). Các episode và nhánh robot từ cùng trạng thái gốc dùng chung một split. Chuỗi lệnh ứng viên dùng làm input phải có sẵn tại mốc quyết định. Chuyển động robot và người đo được sau mốc đó thuộc kênh nhãn hoặc kiểm định. [Luồng dữ liệu](../architecture/02_DATA_FLOW.md)
 
+#### Nhãn M1 quỹ đạo người (`D09`)
+
+Mỗi nhánh thực thi ghi `future_10hz.m1_human_trajectory_target` trong kênh GT (`channel = ground_truth_only`, `inference_feature = false`), `target_id = m1_cumulative_delta_vel_v1`. Lịch sử `[t_k − 2 s, t_k]` chỉ là input.
+
+| Trường | Shape | Nội dung |
+| --- | --- | --- |
+| `values` | `[30, N_max, 4]` float64 | Cột `(dx_m, dy_m, vx_mps, vy_mps)` của bước `k = 1..30`. `(dx, dy) = p(t_k + k·0,1 s) − p(t_k)` tích lũy từ vị trí người tại anchor. `(vx, vy)` là vận tốc GT. Cả hai xoay vào `anchor_robot_base` (khung robot cố định tại anchor). Ô không hợp lệ là `NaN` |
+| `mask` | `[30, N_max]` bool | Người có mặt tại anchor và tại bước `k`, và bước `k` trước terminal |
+| `human_actor_ids` | `N_max` | Roster đệm cố định, cùng thứ tự với `future_human_states_10hz` |
+| `anchor_robot_pose_world` | `[3]` | `(x, y, yaw)` robot tại anchor, định nghĩa khung `anchor_robot_base` |
+
+Cùng nhánh còn lưu `anchor_human_states_world [N_max, 4]` và `anchor_human_valid_mask [N_max]` để tái lập nhãn. `build_action_conditioned_label_record` chuyển tiếp nhãn và từ chối nhánh thiếu nhãn. ADE/FDE dùng trực tiếp `(dx, dy)`. Khối `m1_target` trong [gt_primitives_v1.yaml](../../configs/dataset/gt_primitives_v1.yaml) khóa quy ước này. [Mã](../../src/narrow_nav/dataset/m1_targets.py) · [Quyết định D09](../research/RESEARCHER_DECISION_REGISTER.md#d09--m1-human-trajectory-target)
+
 Profile kiểm định người xuất GT trên các mốc nguyên 100 ms từ snapshot hợp lệ, giữ nhịp physics, điều khiển và contact gốc. Khi dùng TTC footprint, tại mốc đo dùng vị trí tương đối `p` (m) và vận tốc tương đối `v` (m/s) trong `world`. TTC là thời gian không âm nhỏ nhất `t` thỏa `‖p + v t‖ ≤ r_a + r_b`, bằng 0 nếu đã giao lấn hoặc chạm và vô cực về mặt toán học nếu hai footprint không gặp nhau theo mô hình vận tốc hằng. Jerk là đạo hàm gia tốc theo thời gian, đơn vị m/s³. Tầng evaluation phải công bố cửa sổ đo, quy tắc sai phân và cách biểu diễn TTC vô cực khi ghi file. Các định nghĩa này không thêm trường v1. [Metric benchmark](../benchmarks/METRICS_AND_THRESHOLDS.md)
 
 ## Kết thúc và lỗi
