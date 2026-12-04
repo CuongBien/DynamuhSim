@@ -35,8 +35,8 @@ Adapter sở hữu engine objects. Runtime trao đổi kiểu của `core`. Robo
 
 ## Cổng cần xây dựng trong TASK 09
 
-1. **Audit capability.** Snapshot hiện có mounting frames và hình học D435i/YDLIDAR X3. Depth, LiDAR, IMU và odometry trả `missing/capability_unavailable` khi được yêu cầu. Profile benchmark tắt sensor. GT 10 Hz là kênh trạng thái thật dành cho QA.
-2. **D435i depth và YDLIDAR X3.** Tích hợp depth và scan theo frame/đơn vị rõ ràng. Kiểm FOV, range, occlusion, vật chuẩn và tương thích headless trên MuJoCo. Ghi điều kiện `missing`, `invalid`, `stale` theo schema.
+1. **Audit capability.** Ghi các kênh theo profile đã resolve. Runtime Mecanum hiện cấp Depth hoặc Depth–RGB D435i, LiDAR C1M1 và proprioception tùy profile. Slot được yêu cầu mà thiếu nguồn trả `missing/capability_unavailable`. Profile benchmark tắt sensor. GT 10 Hz là kênh trạng thái thật dành cho QA.
+2. **D435i và RPLIDAR C1M1.** Tích hợp Depth và scan theo frame/đơn vị rõ ràng. Kiểm FOV, range, occlusion, vật chuẩn và tương thích headless trên MuJoCo. Ghi điều kiện `missing`, `invalid`, `stale` theo schema. [Profile Depth](../MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến) · [Thiết kế LiDAR](../architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
 3. **IMU và odometry.** Kiểm mốc tích phân, frame, trôi và nhiễu. Tách quan sát đo được khỏi GT.
 4. **Noise, calibration và timing.** Đo intrinsics/extrinsics, capture rate, latency, jitter, drop và lệch đồng hồ bằng fixture native. Công bố seed luồng sensor. Gate phải chứng minh không có sample từ tương lai lọt vào observation.
 5. **OBS/ACT/GT export và tracking.** Ghi observation, requested/limited và kênh đánh giá riêng. Định nghĩa actor quan sát được, bị che, mất track, hội nhập ID và label tương lai. GT dùng để chấm nhãn và kiểm QA ngoại tuyến.
@@ -44,4 +44,4 @@ Adapter sở hữu engine objects. Runtime trao đổi kiểu của `core`. Robo
 7. **Dataset QA và splits.** Chốt Train/Validation/Test-ID/Test-OOD theo nhóm scene/seed/điều kiện. Giữ các action branch chung reset và các cửa sổ chồng lấn trong cùng split. Đo phân phối, độ phủ, missing, label và leakage trước xuất dataset.
 8. **Export, loader và tái lập.** Viết manifest/checksum, kiểm round-trip schema, loader và reproducibility trên tập được duyệt. Protocol train/eval World Model thuộc giai đoạn tiếp theo.
 
-[Trạng thái cảm biến runtime](../architecture/05_MUJOCO_RUNTIME.md#quan-sát-và-contact) · [Lộ trình Sensor/Dataset](../ROADMAP.md#task-04b04c--từ-schema-đến-dataset)
+[Trạng thái cảm biến runtime](../architecture/05_MUJOCO_RUNTIME.md#quan-sát-và-contact) · [Lộ trình Sensor/Dataset](../ROADMAP.md#sensor-và-dataset)

@@ -1,6 +1,6 @@
 # 02 · Luồng dữ liệu
 
-`step(RobotAction)` nhận lệnh robot từ bên gọi và trả snapshot trong bộ nhớ. Profile active nhận một backend người đã inject. Profile stationary giữ người tại spawn. `sensors=d435i` thu sau substep đến hạn, đưa mẫu đo vào `Observation` và cấp frame sạch qua `get_clean_depth()` cho kiểm định. Các sensor chưa có nguồn trả `missing`. [Runtime](05_MUJOCO_RUNTIME.md) · [Biên điều khiển người](HUMAN_2D_3D_BRIDGE_NOTES.md)
+`step(RobotAction)` nhận lệnh robot từ bên gọi và trả snapshot trong bộ nhớ. Profile active nhận một backend người đã inject. Profile stationary giữ người tại spawn. Adapter thu Depth D435i và LiDAR C1M1 theo profile. Runtime cấp mẫu đo đã sẵn sàng qua `Observation` và cấp mẫu sạch qua API QA riêng. [Runtime](05_MUJOCO_RUNTIME.md) · [Biên điều khiển người](HUMAN_2D_3D_BRIDGE_NOTES.md)
 
 ## Luồng runtime và các cổng lắp ghép
 
@@ -14,7 +14,7 @@ flowchart TD
     Adapter -->|Snapshot vật lý, tiếp xúc và mẫu cảm biến| Loop
     Loop --> Truth["GroundTruthState"]
     Loop -->|Mẫu đã sẵn sàng| Sensor["Observation"]
-    Loop -->|Depth sạch| Labels
+    Loop -->|Depth và LiDAR sạch| Labels
     Truth -->|Chiếu context tại t_k| HumanContext["HumanContext"]
     HumanContext --> Human["HumanControllerBackend"]
     Sensor -.-> Robot["RobotPolicy do caller lắp ghép"]
@@ -31,10 +31,10 @@ flowchart TD
 
 Smoke và các entry point thực nghiệm lắp backend người. Bên gọi sở hữu policy và gửi lệnh qua cổng `step`. Runtime thực hiện các bước sau.
 
-1. Entry point resolve YAML và lắp adapter cùng backend người đã chọn. Runtime reset MuJoCo và camera nếu có, lấy snapshot cùng các mẫu đầu tiên ở `t_0`, rồi reset backend với seed người và roster của scene trước khi công bố kết quả. Robot policy do bên gọi quản lý.
+1. Entry point resolve YAML và lắp adapter cùng backend người đã chọn. Runtime reset MuJoCo và các cảm biến đã bật, lấy snapshot cùng các mẫu đầu tiên ở `t_0`, rồi reset backend với seed người và roster của scene trước khi công bố kết quả. Robot policy do bên gọi quản lý.
 2. Tại `t_k`, bên gọi có thể chuyển `Observation` mới nhất tại mốc điều khiển vào robot policy. Backend người nhận `HumanContext` chiếu từ snapshot cùng mốc, gồm người, robot và vật cản cần để mô hình hóa tương tác. Context này chỉ dành cho mô hình hành vi người.
 3. Tại `t_k`, runtime xác thực lệnh và áp limiter để tạo `limited`. Backend người chỉ được gọi khi đến nhịp người. Hai batch requested và limited của người được giữ qua các tick xen giữa. Adapter giữ mục tiêu bánh robot, kiểm đường đi và áp dịch chuyển người theo từng substep.
-4. Sau mỗi substep, adapter lấy tiếp xúc native và render D435i nếu đến lịch. Tại `t_{k+1}`, runtime kiểm stamp và roster, tính executed từ dịch chuyển vật lý, đo khoảng hở và xét điều kiện kết thúc. Với D435i, mẫu đo sẵn sàng tại thời điểm capture. Observation mới lấy mẫu mới nhất, hoặc giữ mẫu đã công bố nếu tick này chưa đến lịch.
+4. Sau mỗi substep, adapter lấy tiếp xúc native và thu từng stream đến hạn. Tại `t_{k+1}`, runtime kiểm stamp và roster, tính executed từ dịch chuyển vật lý, đo khoảng hở và xét điều kiện kết thúc. `Observation` chọn mẫu mới nhất đã sẵn sàng theo `available_time_ns = capture_time_ns + latency_ns` rồi kiểm tra tuổi tính từ capture. LiDAR và Depth `d435i` có trễ mặc định `0 ms`. Depth P2.2 và VGA có trễ `40 ms`, nên mẫu chụp ở reset chưa xuất hiện trong quan sát tại `t_0`.
 5. Runtime công bố kết quả trong bộ nhớ. Recorder D435i ghi riêng depth đo, lệnh và ground truth kèm depth sạch, chạy với người đứng yên. Benchmark người dùng cấu hình sensor rỗng và lấy lệnh, ground truth, clearance và contact để đánh giá. Lỗi runtime được ghi riêng với tick lỗi và prefix hợp lệ cuối. [Recorder D435i](../MUJOCO_D435I_DEPTH.md) · [Schema episode](../schemas/EPISODE_SCHEMA.md) · [QA benchmark](../benchmarks/DATA_QA_PROTOCOL.md)
 
 ## Phân tuyến về sau

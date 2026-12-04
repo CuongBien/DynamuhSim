@@ -1,6 +1,20 @@
 # Thu depth D435i trong MuJoCo
 
-`sensors=d435i` bật camera depth của `mecanum_robot`. Mặc định profile này công bố phép đo có nhiễu. Cấu hình không chọn profile vẫn chạy runtime vật lý không cần OpenGL. Chọn `sensors.noise.enabled=false` để đối chứng bằng phép đo lý tưởng đã giới hạn khoảng cách, có `source=d435i_ideal`. [Profile D435i](../configs/sensors/d435i.yaml)
+## Chọn profile cảm biến
+
+Các profile dưới đây dùng `robots=mecanum_robot`. Kích thước ảnh trong bảng là W×H. Payload Depth và mặt nạ có shape `[H,W]`.
+
+| `sensors=` | Depth render → đầu ra | Lịch thu mặc định | Dải Depth (m) | Trễ / tuổi tối đa | Kênh bổ sung |
+| --- | --- | --- | --- | --- | --- |
+| [`d435i`](../configs/sensors/d435i.yaml) | `424×240` | `20 Hz` theo `simulation.observation_dt_ns` | `0,105–6,0` | `0 ms` / không đặt ngưỡng | — |
+| [`d435i_lidar_p22`](../configs/sensors/d435i_lidar_p22.yaml) | `424×240 → 160×128` | `20 Hz` | `0,30–6,0` | `40 / 200 ms` | LiDAR |
+| [`full_p22`](../configs/sensors/full_p22.yaml) | `424×240 → 160×128` | `20 Hz` | `0,30–6,0` | `40 / 200 ms` | LiDAR, IMU, encoder bánh, odometry |
+| [`d435i_vga`](../configs/sensors/d435i_vga.yaml) | `640×480` | `30 fps` | `0,30–6,0` | `40 / 200 ms` | RGB `640×480` |
+| [`full_p22_vga`](../configs/sensors/full_p22_vga.yaml) | `640×480` | `30 fps` | `0,30–6,0` | `40 / 200 ms` | RGB `640×480`, LiDAR, IMU, encoder bánh, odometry |
+
+Cả năm profile mặc định dùng mô hình nhiễu Depth `d435i_disparity_v1`. Để đối chứng bằng phép đo lý tưởng trong dải cấu hình (`source=d435i_ideal`), đặt `sensors.noise.enabled=false` cho profile camera riêng hoặc `sensors.depth.noise.enabled=false` cho profile tổ hợp. Cấu hình mặc định `sensors: null` cho phép chạy vật lý không cần OpenGL. [Cấu hình runtime](../configs/config.yaml)
+
+Ở hai profile P2.2 dùng Depth thu nhỏ, runtime áp nhiễu trên lưới gốc `424×240`, sau đó cắt giữa `300×240` và lấy mẫu nearest sang `160×128` cho cả Depth đo, Depth sạch và mask tương ứng. Nội chuẩn đầu ra là `fx = fy ≈ 113,128 px`, `cx ≈ 79,614 px`, `cy ≈ 62,663 px`. Phép biến đổi đầu vào World Model từ ảnh nguồn VGA thuộc TASK 09.12. [Mã xử lý Depth](../src/narrow_nav/simulation/depth_config.py) · [Quyết định D04](research/RESEARCHER_DECISION_REGISTER.md#d04--depth-camera-profile)
 
 ## Thu ảnh nguồn 640×480
 
@@ -13,7 +27,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl .venv/bin/python \
   experiments.duration_ns=1000000000
 ```
 
-Khi chạy runtime với cả LiDAR và proprioception, dùng `sensors=full_p22_vga` cùng `simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]` (đặt override danh sách trong dấu nháy ở shell). Đổi FPS/góc bằng `sensors.depth.capture_fps` và `sensors.depth.upward_pitch_deg` ở profile này. `record_depth` xuất cặp Depth–RGB và các kênh metadata/QA của recorder. [Profile đầy đủ](../configs/sensors/full_p22_vga.yaml)
+Khi chạy runtime với cả LiDAR và proprioception, dùng `sensors=full_p22_vga` cùng `'simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]'`. Đổi FPS/góc bằng `sensors.depth.capture_fps` và `sensors.depth.upward_pitch_deg` ở profile này. `record_depth` ghi tensor Depth, RGB nếu có, và Depth sạch. Các slot khác có thể xuất metadata trong JSONL. [Profile đầy đủ](../configs/sensors/full_p22_vga.yaml) · [Thiết kế LiDAR](architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1) · [Recorder](../src/narrow_nav/simulation/record_depth.py)
 
 Simulator chụp ở substep đầu tiên tại hoặc sau mốc `sample_index / capture_fps`. Với bước vật lý `2 ms` và `30 fps`, các mốc đầu là `0`, `34`, `68`, `100 ms`, rồi tiếp tục theo lịch gốc. Manifest lưu FPS, intrinsics và cả tịnh tiến lẫn phép quay từ `depth_optical` sang `robot_base`. Nội chuẩn VGA của Depth/Z16 và RGB8, cùng phép biến đổi từ `rgb_optical` sang `depth_optical`, lấy từ bản xuất SDK của Intel RealSense D435i tham chiếu và được ghi trong `depth_stream.profile`. Hai ảnh có cùng sample index và timestamp mô phỏng, mỗi ảnh giữ lưới pixel của chính nó. Nếu cần ghép theo pixel, dùng phép chiếu qua hai bộ nội chuẩn và phép biến đổi đã lưu. Khi đối chiếu với rig thật, dùng hiệu chuẩn cùng mode của rig. [Bản xuất SDK](https://github.com/realsenseai/realsense-ros/issues/2788)
 
@@ -52,7 +66,7 @@ Lệnh in đường dẫn run. Mặc định lệnh gửi vận tốc zero qua `
 
 `simulation.observation_dt_ns` dùng đồng hồ hiện có và phải chia hết cho bước vật lý. Ví dụ trên thu ở 50 Hz và robot nhận lệnh ở 20 Hz. Adapter thu frame 0 sau reset rồi thu sau từng substep đến hạn, sau khi cập nhật pose, camera và skin ở đúng thời điểm đó. `capture_time_ns = available_time_ns = sample_index × period_ns` vì profile mô phỏng thu đồng bộ với độ trễ bằng 0. Một tick có thể công bố nhiều frame hoặc dùng lại frame gần nhất nếu chưa đến mốc thu tiếp.
 
-MuJoCo render Z theo trục quang học. Renderer đổi buffer sang mét, đảo thứ tự hàng cho khớp hệ tọa độ SDK, rồi áp `D435iNoiseModel` ngay trong capture. Runtime chỉ lấy mẫu `d435i_noisy` để tạo `Observation`. `get_clean_depth()` trả các frame render sạch tại biên thành công gần nhất qua kênh kiểm định. Teleop dùng chung capture và hiển thị cặp ảnh theo đúng mốc lấy mẫu. [Luồng dữ liệu](architecture/02_DATA_FLOW.md) · [Schema state/action](schemas/STATE_AND_ACTION_SCHEMA.md) · [Teleop](MUJOCO_TELEOP_DEPTH.md)
+MuJoCo render Z theo trục quang học. Renderer đổi buffer sang mét, đảo thứ tự hàng cho khớp hệ tọa độ SDK, rồi áp `D435iNoiseModel` ngay trong capture. Runtime công bố mẫu đo `d435i_noisy` hoặc `d435i_ideal` theo cấu hình và độ trễ của profile. `get_clean_depth()` trả các frame render sạch tại biên thành công gần nhất qua kênh kiểm định. Teleop dùng chung capture và hiển thị cặp ảnh theo đúng mốc lấy mẫu. [Luồng dữ liệu](architecture/02_DATA_FLOW.md) · [Schema state/action](schemas/STATE_AND_ACTION_SCHEMA.md) · [Teleop](MUJOCO_TELEOP_DEPTH.md)
 
 ## Hình học và cơ sở nghiên cứu
 
@@ -62,7 +76,7 @@ Hình học mặc định lấy từ bản xuất `rs-enumerate-devices -c` củ
 | --- | --- |
 | Disparity và lượng tử hóa | Dùng `d = fx × B / Z`, lượng tử `d` theo bước 1/32 px rồi đổi về Z và làm tròn theo đơn vị Z16 1 mm. Bước disparity lấy theo độ phân giải subpixel được RealSense mô tả. Mô hình không giả lập A-factor của firmware. [RealSense Subpixel Linearity](https://dev.realsenseai.com/docs/white-paper-subpixel-linearity-improvement-for-intel-realsense-depth-cameras/) · [Định dạng Z16](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0#depth-image-formats) |
 | Nhiễu phụ thuộc khoảng cách | Cộng Gaussian với RMS mặc định 0,08 px trong disparity. Tuyến tính hóa phép đổi cho `σ_Z ≈ Z² σ_d / (fx × B)`. Cơ chế tăng sai số theo khoảng cách đến từ hình học stereo. Độ lệch chuẩn Gaussian là tham số khởi tạo, chưa fit với preset, ánh sáng hay vật liệu của rig thực. [RealSense Tuning](https://dev.realsenseai.com/docs/tuning-depth-cameras-for-best-performance/) · [Projectors for D4xx](https://www.intelrealsense.com/wp-content/uploads/2019/03/WhitePaper_on_Projectors_for_RealSense_D4xx_1.0.pdf) |
-| Che khuất và vùng không đo | Chiếu từng pixel sang scanline phải ở `x - d`, giữ disparity gần nhất ở pixel phải và loại những điểm ở ngoài ảnh phải hoặc bị che. Phép chiếu có cơ sở hình học, còn raster gần nhất và ngưỡng tranh chấp là xấp xỉ. Loại pixel không hit hoặc ngoài khoảng 0,105–6 m. Min-Z 0,105 m lấy theo bảng 4-11 cho mode này. Mốc 6 m là giới hạn thực nghiệm cấu hình được. [Datasheet, mục 4.5–4.7](https://www.intelrealsense.com/wp-content/uploads/2022/04/Intel-RealSense-D400-Series-Datasheet-April-2022.pdf) |
+| Che khuất và vùng không đo | Chiếu từng pixel sang scanline phải ở `x - d`, giữ disparity gần nhất ở pixel phải và loại những điểm ở ngoài ảnh phải hoặc bị che. Phép chiếu có cơ sở hình học, còn raster gần nhất và ngưỡng tranh chấp là xấp xỉ. Loại pixel không hit hoặc ngoài dải đo của profile. Min-Z của `d435i` là 0,105 m theo bảng 4-11, còn P2.2 và VGA đặt 0,30 m. Mốc 6 m là giới hạn thực nghiệm cấu hình được. [Datasheet, mục 4.5–4.7](https://www.intelrealsense.com/wp-content/uploads/2022/04/Intel-RealSense-D400-Series-Datasheet-April-2022.pdf) |
 | Artifact cạnh và lỗ vùng | Lấy ý tưởng so disparity cục bộ và pseudo-match từ SRU. Tại bước nhảy disparity ngang, model có thể bỏ điểm hoặc lấy disparity của pixel kế bên. Các ô lỗ ngẫu nhiên lấy ý tưởng vùng thiếu liên tục từ baseline. Đây là các xấp xỉ tổng hợp. Các ngưỡng, xác suất và kích thước ô chưa hiệu chuẩn. Pixel không hợp lệ có giá trị `0.0` với `valid_mask=false`. [SRU, phụ lục B](https://journals.sagepub.com/doi/10.1177/02783649251401926) · [Baseline SRU](https://github.com/leggedrobotics/sru-depth-pretraining/blob/main/network/noise_utils/depth_noise_baseline.py) · [Quy ước Z16](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0#depth-image-formats) |
 | Nhiễu thời gian | Cộng thành phần disparity AR(1) theo từng pixel ảnh. Mặc định RMS 0,02 px và tương quan 0,75 mỗi frame. Đặt `temporal_sigma_px=0` để bỏ thành phần này. RealSense đo nhiễu theo thời gian như một đặc tính chất lượng. Dạng AR(1), hệ số và biên độ ở đây là giả định tổng hợp chưa fit. Đổi nhịp capture sẽ đổi thời gian tương quan tính bằng giây. [Datasheet, bảng 4-12](https://www.intelrealsense.com/wp-content/uploads/2022/04/Intel-RealSense-D400-Series-Datasheet-April-2022.pdf) · [RealSense high-speed capture](https://dev.realsenseai.com/docs/high-speed-capture-mode-of-intel-realsense-depth-camera-d435/) |
 

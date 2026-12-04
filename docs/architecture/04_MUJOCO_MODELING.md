@@ -92,7 +92,7 @@ Ví dụ mở camera D435i đối diện hốc bắc đầu tiên của bệnh v
 
 Bộ dựng chọn luân phiên hai mẫu theo thứ tự ID trong scenario. Bone mocap chỉ dùng cho skin render. Adapter lấy XY/yaw từ body vật lý ở biên control tick và dùng tốc độ executed để chọn clip idle hoặc walk trong profile active. Reset lặp lại pose ban đầu. Viewer xem scene tĩnh và cập nhật idle. Các pose ngồi của hospital được dựng theo chiều cao ghế hành lang và dùng như vật cản tĩnh. [Biên điều khiển người](HUMAN_2D_3D_BRIDGE_NOTES.md)
 
-Hình trụ collision của người dùng geom group 3, ẩn mặc định trong viewer. Hai cấu hình render `quaternius` và `proxy` giữ cùng footprint, contact mask và ID vật lý. Các vật cản là người cố định trong bệnh viện giữ phân loại `robot_wall`; người thuộc scenario giữ `robot_human`. Tài nguyên mesh xuất hiện trong kết quả render MuJoCo. Các slot cảm biến depth và LiDAR vẫn ở trạng thái chưa khả dụng của runtime hiện tại.
+Collider vật lý của người dùng geom group 3, ẩn mặc định trong viewer. Hai cấu hình render `quaternius` và `proxy` giữ cùng footprint, contact mask và ID vật lý trong cùng chế độ collider. Các vật cản là người cố định trong bệnh viện giữ phân loại `robot_wall`; người thuộc scenario giữ `robot_human`. Depth D435i lấy Z từ hình học render, gồm mesh người khi dùng `quaternius`. LiDAR C1M1 dùng raycast và đo collider vật lý của người, gồm hình trụ mặc định hoặc các đoạn collider ở chế độ `articulated`. [Thiết kế cảm biến](05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
 
 ## Giả định mô hình actor
 

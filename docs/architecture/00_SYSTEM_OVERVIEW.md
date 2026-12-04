@@ -4,7 +4,7 @@ NarrowNav nghiên cứu tác động của dự đoán chuyển động người
 
 ## Phạm vi
 
-Checkout hiện có cổng `core`, bộ nạp Hydra, world MJCF, runtime MuJoCo, backend người active và depth D435i. Bảng mô tả thiết kế toàn hệ thống, gồm cả các module dự kiến. TASK 09 chuẩn bị sensor và dataset cho Action-Conditioned World Model + MPPI. MuJoCo là engine duy nhất cho các thí nghiệm mô phỏng. [Lộ trình](../ROADMAP.md) · [ADR-0001](../decisions/ADR-0001-mujoco-only.md)
+Checkout hiện có cổng `core`, bộ nạp Hydra, world MJCF, runtime MuJoCo và backend người active. Các profile Mecanum cấp Depth hoặc Depth–RGB D435i và LiDAR 2D RPLIDAR C1M1, cùng IMU, encoder bánh và odometry ở profile đầy đủ. Bảng mô tả thiết kế toàn hệ thống, gồm cả các module dự kiến. TASK 09 chuẩn bị sensor và dataset cho Action-Conditioned World Model + MPPI. MuJoCo là engine duy nhất cho các thí nghiệm mô phỏng. [Profile cảm biến](../MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến) · [Lộ trình](../ROADMAP.md) · [ADR-0001](../decisions/ADR-0001-mujoco-only.md)
 
 | Lớp | Trách nhiệm thiết kế |
 | --- | --- |

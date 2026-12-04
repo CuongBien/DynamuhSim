@@ -5,7 +5,7 @@
 ## Yêu cầu
 
 - Chạy từ thư mục gốc dự án trong phiên desktop có màn hình, với `.venv` đã cài `'.[dev,sim]'` theo [README](../README.md#cài-đặt-và-kiểm-tra).
-- Chọn `robots=mecanum_robot`. Chỉ profile này có camera `robot/depth_camera` (424 × 240, cao 0,50 m, hướng +X). `mobile_robot` không có camera nên lệnh sẽ dừng với thông báo lỗi.
+- Chọn `robots=mecanum_robot`. Chỉ profile này có camera `robot/depth_camera`. Ví dụ `sensors=d435i` xuất Depth 424 × 240, với tâm quang học cao 0,50 m và trục nhìn chếch lên 5° về phía trước. `mobile_robot` không có camera nên lệnh sẽ dừng với thông báo lỗi.
 - Không cần cài thêm gói. Cửa sổ dùng `glfw`, một phụ thuộc bắt buộc của gói `mujoco`.
 
 ## Chạy nhanh

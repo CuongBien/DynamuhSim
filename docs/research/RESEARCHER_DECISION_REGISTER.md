@@ -1,6 +1,6 @@
 # Hồ sơ Làm rõ Quyết định Nghiên cứu (Researcher Decision Register Clarification)
 
-Tài liệu tập trung tổng hợp đầy đủ dữ liệu kỹ thuật, đối chiếu nguyên văn đặc tả PBL6, thông số triển khai hiện hành, kết quả kiểm thử thực tế, căn cứ khoa học, các phương án lựa chọn và câu hỏi cụ thể để **researcher tự đưa ra quyết định khoa học** cho các quyết định trọng tâm còn mở (`D13`, `D10`, `D04`, `D05`, `D19`).
+Tài liệu tập trung tổng hợp đầy đủ dữ liệu kỹ thuật, đối chiếu nguyên văn đặc tả PBL6, thông số triển khai hiện hành, kết quả kiểm thử thực tế, căn cứ khoa học, các phương án lựa chọn và câu hỏi cụ thể để **researcher tự đưa ra quyết định khoa học** cho các quyết định trọng tâm đã chốt hoặc còn mở (`D13`, `D10`, `D04`, `D05`, `D19`).
 
 > [!IMPORTANT]
 > **Nguyên tắc lập hồ sơ:** Tài liệu này chỉ cung cấp bằng chứng, số đo và phân tích khách quan phục vụ quyết định của researcher. Không tự phê duyệt cấu hình provisional, không sửa đổi `docs/research/PBL6_DATASET_SPECIFICATION.docx`, không thay đổi thuật toán/nhãn/tensor shape, và không thay đổi trạng thái nghiệm thu của các TASK đã hoàn thành. Mọi hạng mục chưa có số đo, chưa đặc tả, chưa xác minh hoặc chưa có tài liệu khoa học chuẩn được đánh dấu tường minh bằng `NOT_MEASURED`, `NOT_SPECIFIED`, `NOT_VERIFIED`, hoặc `NO_SCIENTIFIC_REFERENCE`.
@@ -47,7 +47,7 @@ Tài liệu tập trung tổng hợp đầy đủ dữ liệu kỹ thuật, đ�
 |---|---|---|
 | 09.12 | D06/D08: track, pointgoal/heading, static map, visibility Depth/LiDAR và nguồn của từng feature WM. D07: D=6/16, giữ raw IMU/encoder/odom. D09: gốc/frame ΔXY của M1. D16: phạm vi các head tùy chọn ngoài M1–M3. | [Tracking](../../configs/perception/sync_tracking_v1.yaml), [proprioception](../../configs/sensors/proprioception_p22.yaml), [loader](../tasks/dataset/TASK_09_12.md) |
 | 09.12–09.13 | D12a: mục tiêu requested/applied, dung sai L2 (đang thử 0,05), giữ 100 ms qua hai tick 50 ms. D12b: cách nối 20→30 bước, tỷ lệ dữ liệu tự nhiên/can thiệp, phạm vi stress-test. | [Nhánh hành động](../../configs/dataset/action_branching_v1.yaml) |
-| 09.13 | D05: LiDAR PBL6/X3/A2, tầm đo, nhiễu, dropout, vùng mù, trễ và motion skew. Với fixture, có thể khai báo profile mô phỏng đang dùng. D17: profile baseline và định vị trên chặng >7 m. | [Cảm biến của full_p22_vga](../../configs/sensors/full_p22.yaml), [baseline MPPI](../../configs/navigation/mppi_baseline_v1.yaml) |
+| 09.13 | D05: fixture dùng C1M1, 500 tia, 10 Hz, 0,05–8,0 m, vùng mù bốn trụ và Gaussian σ = 0,015 m. Xác nhận mô hình dropout cho production và yêu cầu về độ trễ hoặc motion skew khi đánh giá Sim-to-Real. D17: profile baseline và định vị trên chặng >7 m. | [Cảm biến của full_p22_vga](../../configs/sensors/full_p22.yaml), [baseline MPPI](../../configs/navigation/mppi_baseline_v1.yaml) |
 | 09.13 | D15c: STL, PLR, jerk. P4.11/P4.12: xác định phạm vi kiểm chứng late_hesitant, PI và đánh giá thoải mái nếu dùng để công bố. (D15a deadlock đã bãi bỏ hoàn toàn; D15b PSC/DH_min & D03 $\varepsilon_g = \sqrt{L^2 + W^2}$ đã chốt và triển khai.) | [P5](../../configs/evaluation/p5_protocol_v1.yaml), [ma trận](../schemas/EPISODE_IMPLEMENTATION_MATRIX.md) |
 | 09.12–09.14 | D18: số episode tổng/train, quota val/test ID/OOD, family và điều kiện giữ riêng, tỷ lệ biến thể, cửa sổ bị terminal, ngưỡng QA. Sau pilot mới chốt D11: trace full hoặc gọn cho train, giữ trường nào, K bao nhiêu. Pilot giữ đủ 21 trường. | [Plan P1 thử nghiệm](../../configs/dataset/p1_provisional.yaml), [trace](../../configs/navigation/mppi_trace_v1.yaml), [pilot](../tasks/dataset/TASK_09_13.md) |
 | Trước thu Colab | D19: preflight trên runtime Colab thực, ABI/build, checksum đọc lại từ Drive, tiêu chí parity và dung sai từng đại lượng nếu trộn shard. Local có cổng riêng. | [Preflight](../../scripts/diagnostics/preflight_dataset_runtime.py), [09.11C](../tasks/dataset/TASK_09_11C.md) |
@@ -253,6 +253,8 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
 
 ### Profile Depth và các quyết định liên quan
 
+Bảng và số đo dưới đây mô tả hai profile Depth dùng lưới gốc `424×240`. Profile VGA giữ cặp ảnh nguồn `640×480` theo D04-VGA. Xem [bảng profile hiện tại](../MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến).
+
 1. **Decision ID:** `D04` — Liên quan **TASK 09.00**, **TASK 09.04**, **TASK 09.06** (visibility/tracking đa cảm biến), **TASK 09.11** (dung lượng lưu trữ shard), **TASK 09.12** (lịch sử `[21, 128, 160]`) và **TASK 09.13** (chốt profile production).
 2. **Vị trí trong đặc tả:**
    - **Trang 7, Bảng P2.2, STT 1 (`obs_depth`)** (`[TBL#51.R3]`).
@@ -269,7 +271,7 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
      4. Đưa mẫu vào hàng đợi nhân quả tại `SimulationLifecycle._make_observation` với `latency_ns = 40_000_000` (`40 ms`) và `stale_after_ns = 200_000_000` (`200 ms`).
 5. **Thông số trong đặc tả:** Camera RealSense D435i, kích thước `[128, 160]` (`[21, 128, 160]` ở Bảng 6.2 `10 Hz`), tầm đo `0,3–6,0 m`, trễ `40 ms`, nhiễu Gaussian tăng theo khoảng cách `σ = k·z²` (`k` và các thành phần cạnh/lỗ/thời gian `NOT_SPECIFIED`), có `valid_mask`; không chỉ định phương pháp crop/resize, HFOV/VFOV sau crop, intrinsics/extrinsics, dtype lưu trữ hay RGB.
 6. **Thông số trong code:**
-   - Profile native `d435i.yaml`: `424×240`, `fx = fy = 212,1145 px`, `cx = 211,7132 px`, `cy = 117,9301 px`, `B = 0,050105 m`, HFOV `89,969°`, VFOV `58,996°`, extrinsics tâm quang học `(-0,027; 0; +0,500) m` từ `base_footprint`, tầm `0,105–6,0 m`, trễ `0 ms`, `20 Hz`, `float32 (m)` + `valid_mask bool`, `d435i_disparity_v1` (`σ_d = 0,08 px`, bước disparity `1/32 px`, bước độ sâu `1 mm`, `edge_dropout = 0,30`, `edge_mismatch = 0,15`, `hole_tile = 8 px`, `hole_prob = 0,01`, `temporal_σ = 0,02 px`, `ρ = 0,75`).
+   - Profile native `d435i.yaml`: `424×240`, `fx = fy = 212,1145 px`, `cx = 211,7132 px`, `cy = 117,9301 px`, `B = 0,050105 m`, HFOV `89,969°`, VFOV `58,996°`, tâm quang học hiện tại `(0; 0; +0,500) m` từ `base_footprint`, ngẩng `5°`, tầm `0,105–6,0 m`, trễ `0 ms`, `20 Hz`, `float32 (m)` + `valid_mask bool`, `d435i_disparity_v1` (`σ_d = 0,08 px`, bước disparity `1/32 px`, bước độ sâu `1 mm`, `edge_dropout = 0,30`, `edge_mismatch = 0,15`, `hole_tile = 8 px`, `hole_prob = 0,01`, `temporal_σ = 0,02 px`, `ρ = 0,75`).
    - Profile P2.2 `d435i_lidar_p22.yaml` / `full_p22.yaml`: render & nhiễu ở `424×240` với tầm `[0,30; 6,0] m`, sau đó `center_crop_nearest` `300×240 → 160×128`, `fx' = fy' = 113,1278 px`, `cx' = 79,6137 px`, `cy' = 62,6627 px`, HFOV `70,533°`, VFOV `58,996°`, `latency_ns = 40 ms`, `stale_after_ns = 200 ms`.
 7. **Thông số provisional:** Cơ chế `center_crop_nearest` (tổn thất `19,436°` HFOV), bộ hằng số nhiễu khởi tạo chưa hiệu chuẩn rig thật trong `d435i_disparity_v1`, `stale_after_ns = 200 ms`, nhịp capture native `20 Hz`, lưu `float32 + bool` và không gồm RGB.
 
@@ -376,6 +378,8 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
 
 ## D05 — LiDAR Simulation Profile
 
+**Hiện trạng.** D05 đã chốt SLAMTEC RPLIDAR C1M1 cho mô phỏng, với `500` tia ở `10 Hz`, bước `0,72°`, dải `0,05–8,0 m`, nhiễu Gaussian `σ = 0,015 m` và bốn vùng mù do trụ camera được tính theo hình học. Runtime hiện chụp cả vòng cùng lúc, với trễ `0 ms`, tuổi tối đa `250 ms` và dropout Bernoulli `1,5%`. Việc xác nhận mô hình dropout khi thu production và hiệu ứng motion skew/độ trễ phần cứng khi đánh giá Sim-to-Real vẫn mở. [Thông số và cách triển khai](../architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
+
 1. **Decision ID:** `D05` — Liên quan **TASK 09.00**, **TASK 09.04**, **TASK 09.06** (tracking/visibility/costmap), **TASK 09.07** (MPPI baseline) và **TASK 09.13** (chốt profile production).
 2. **Vị trí trong đặc tả:**
    - **Trang 7, Bảng P2.2, STT 2 (`obs_lidar`)** (`[TBL#51.R4]`).
@@ -386,25 +390,27 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
 4. **Triển khai hiện tại:**
    - Triển khai tại [lidar_config.py](../../src/narrow_nav/simulation/lidar_config.py), [lidar_noise.py](../../src/narrow_nav/simulation/lidar_noise.py) và [lidar_sensor.py](../../src/narrow_nav/simulation/mujoco/lidar_sensor.py) với cấu hình [configs/sensors/d435i_lidar_p22.yaml](../../configs/sensors/d435i_lidar_p22.yaml).
    - `Lidar2DCapture` thực hiện raycasting phẳng đồng thời 500 tia (`0,72°/tia`) bằng `mujoco.mj_multiRay` đặt tại site `robot/base_scan_origin` (`x = +0,070 m` — cách đầu xe `5,0 cm`, `y = 0`, `z = +0,200 m` so với sàn `base_footprint`), luôn loại trừ thân vỏ `base_scan` của chính scanner (`bodyexclude = base_scan`), bật Group 2 (`exclude_robot_self_geoms = false`) để 4 trụ đỡ camera Ø4 mm (`x = ±0,010 m, y = ±0,085 m`) chắn tia thật, và mask các tia bị chắn thành vùng mù (`range = 0.0, valid_mask = False`) khi `mask_robot_self_hits = true`.
-   - `LidarNoiseModel` (`PCG64`) cắt ngưỡng `[0,15; 12,0] m`, cộng nhiễu Gaussian độc lập `N(0; 0,01²)` m, đánh rớt tia độc lập Bernoulli xác suất `0,015`, và đặt toàn bộ tia không hợp lệ về `0.0` kèm `valid_mask = False`.
+   - `LidarNoiseModel` (`PCG64`) kiểm dải `[0,05; 8,0] m` trước và sau khi cộng nhiễu Gaussian độc lập `N(0; 0,015²)` m, đánh rớt tia độc lập Bernoulli xác suất `0,015`, và đặt toàn bộ tia không hợp lệ về `0.0` kèm `valid_mask = False`.
 5. **Thông số trong đặc tả:** Mảng `[360]` (`[21, 360]` ở Bảng 6.2 `10 Hz`), quét `360°`, `1°/tia`, tầm `0,15–12 m`, nhiễu `±2 cm`, mất tia ngẫu nhiên `1–2%`, có `valid_mask`; cột 3 ghi *"nhiễu X3"*, cột 5 ghi *"Mô phỏng RPLiDAR A2"*; quy ước góc 0°, thứ tự tia, frame, độ cao gắn, phân bố/độ lệch chuẩn nhiễu, scan timing và độ trễ là `NOT_SPECIFIED`.
-6. **Thông số trong code:** [lidar_config.py](../../src/narrow_nav/simulation/lidar_config.py), [lidar_noise.py](../../src/narrow_nav/simulation/lidar_noise.py), [lidar_sensor.py](../../src/narrow_nav/simulation/mujoco/lidar_sensor.py) và `d435i_lidar_p22.yaml`: `360` tia, `angle_min_rad = 0,0` (`+X` tiến), `angle_increment_rad = 1°` ngược chiều kim đồng hồ (CCW), frame `base_scan` tại `robot/base_scan_origin` (`x = +0,065 m, y = 0, z = +0,200 m`), tầm `0,15–12,0 m`, `10 Hz` (`period_ns = 100 ms`), `latency_ns = 0 ms`, `stale_after_ns = 250 ms`, quét tức thời đồng loạt `mj_multiRay`, `exclude_robot_self_geoms = true`, nhiễu Gaussian `N(0; 0,01²)` m, dropout Bernoulli `0,015`, invalid = `0.0` (`float32`) + `valid_mask = False`.
-7. **Thông số provisional:** `hardware_reference = "pbl6_p2_2_provisional_2d_lidar_sim_profile"`, tầm `0,15–12,0 m`, `range_sigma_m = 0,01 m` (`NO_SCIENTIFIC_REFERENCE` cho phép suy diễn từ `±2 cm`), `dropout_probability = 0,015`, `latency_ns = 0 ms`, `stale_after_ns = 250 ms`, snapshot tức thời không motion skew và `exclude_robot_self_geoms = true` (bỏ qua vùng mù trụ camera `±4,4°` sau `180°`).
+6. **Thông số hiện hành trong YAML:** `angle_min_rad = 0`, `angle_increment_rad = 0,012566370614359173`, thứ tự góc ngược chiều kim đồng hồ. Các tia chính có chỉ số `0/125/250/375`. `range_resolution_m = 0,015` là thông số tham chiếu. Mô hình giữ khoảng cách dạng số thực. [Cấu hình P2.2](../../configs/sensors/d435i_lidar_p22.yaml)
+7. **Profile thử nghiệm trước D05:** `pbl6_p2_2_provisional_2d_lidar_sim_profile` dùng `360` tia, `0,15–12,0 m`, `σ = 0,01 m` và loại geom robot bằng `exclude_robot_self_geoms = true`.
 
 ### Bảng đối chiếu đầy đủ 20 thông số LiDAR (Đặc tả · YDLIDAR X3 · RPLIDAR A2 · Provisional)
 
-| # | Thông số | Đặc tả PBL6 (DOCX) | YDLIDAR X3 (thiết bị nêu ở cột 3 DOCX & `05_MUJOCO_RUNTIME.md`) | RPLIDAR A2 (thiết bị nêu ở cột 5 DOCX) | Cấu hình mô phỏng provisional (`lidar_2d_p22`) |
+Bảng đối chiếu, số đo và các phương án dưới đây ghi lại giai đoạn trước quyết định C1M1. Xem phần hiện trạng D05 ở trên cho cấu hình đang dùng.
+
+| # | Thông số | Đặc tả PBL6 (DOCX) | YDLIDAR X3 (thiết bị nêu ở cột 3 DOCX) | RPLIDAR A2 (thiết bị nêu ở cột 5 DOCX) | Cấu hình mô phỏng provisional (`lidar_2d_p22`) |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Sensor model | Mâu thuẫn nội bộ: cột 3 ghi *"nhiễu X3"*, cột 5 ghi *"Mô phỏng RPLiDAR A2"* | YDLIDAR X3 (triangulation 2D) — link PDF có trong `05_MUJOCO_RUNTIME.md` nhưng file PDF không lưu trong repo | RPLIDAR A2 (triangulation 2D) — không có datasheet lưu trong repo | `pbl6_p2_2_provisional_2d_lidar_sim_profile` (`lidar_2d_raycast_v1`) |
+| 1 | Sensor model | Mâu thuẫn nội bộ: cột 3 ghi *"nhiễu X3"*, cột 5 ghi *"Mô phỏng RPLiDAR A2"* | YDLIDAR X3 (triangulation 2D) — được dẫn trong tài liệu runtime ở thời điểm audit | RPLIDAR A2 (triangulation 2D) — không có datasheet lưu trong repo | `pbl6_p2_2_provisional_2d_lidar_sim_profile` (`lidar_2d_raycast_v1`) |
 | 2 | Minimum range | `0,15 m` | `NOT_VERIFIED` (không có bản datasheet kiểm chứng cục bộ trong repo) | `NOT_VERIFIED` (không có bản datasheet kiểm chứng cục bộ trong repo) | **`0,15 m`** (theo PBL6) |
 | 3 | Maximum range | `12 m` | Tài liệu repo ghi chú tầm danh định `~8 m` (`NOT_VERIFIED` theo độ phản xạ bề mặt) | Tài liệu repo ghi chú tầm danh định `~12 m` (`NOT_VERIFIED` theo biến thể A2M8/A2M12 & độ phản xạ) | **`12,0 m`** (theo PBL6) |
 | 4 | Number of rays | `360` | `NOT_VERIFIED` (thay đổi theo tốc độ quay motor & sample rate) | `NOT_VERIFIED` (thay đổi theo tốc độ quay motor & sample rate) | **`360`** tia cố định |
 | 5 | Angular resolution | `1°/tia` | `NOT_VERIFIED` | `NOT_VERIFIED` | **`1,0°/tia`** (`0,017453292519943295 rad`) |
-| 6 | Scan angle | `360°` | `360°` (quét vòng tròn; chịu che khuất cơ khí bởi 4 trụ camera Ø4 mm gắn trên thân robot) | `360°` (tương tự) | **`360°`** (`0° → 359,28°`, `500` tia), `exclude_robot_self_geoms = false`, `mask_robot_self_hits = true`: 4 vùng mù vật lý tổng **8,33°** (`12/500` tia = `2,40%`) tại `[124,12°; 126,32°]`, `[132,28°; 134,25°]`, `[225,75°; 227,72°]`, `[233,68°; 235,88°]` |
+| 6 | Scan angle | `360°` | `360°`, chịu che khuất theo cấu hình gá lắp | `360°`, chịu che khuất theo cấu hình gá lắp | `360°` với 360 tia và loại geom robot |
 | 7 | Scan frequency | `NOT_SPECIFIED` ở P2.2 STT 2 (`10 Hz` ở lưới dataset Bảng 6.2) | `NOT_VERIFIED` (thường dải 5–8 Hz) | `NOT_VERIFIED` (thường dải 5–15 Hz, mặc định 10 Hz) | **`10 Hz`** (`period_ns = 100_000_000 ns`) |
 | 8 | Zero-angle convention | `NOT_SPECIFIED` | Phụ thuộc hướng lắp cơ khí & ROS driver (`NOT_VERIFIED`) | Phụ thuộc hướng lắp cơ khí & ROS driver (`NOT_VERIFIED`) | **`0 rad` = trục `+X` tiến** của `base_scan` (`angle_min_rad = 0,0`) |
 | 9 | Ray ordering | `NOT_SPECIFIED` | Phụ thuộc driver (`NOT_VERIFIED`) | Phụ thuộc driver (`NOT_VERIFIED`) | **Ngược chiều kim đồng hồ (CCW)** theo quy tắc tay phải (`+Z` lên): tia `0` = `+X` (`0°`), tia `90` = `+Y` trái (`90°`), tia `180` = `-X` sau (`180°`), tia `270` = `-Y` phải (`270°`) |
-| 10 | Sensor frame | `NOT_SPECIFIED` | `base_scan` / `laser_frame` theo URDF robot | `base_scan` / `laser_frame` theo URDF robot | **`base_scan`** tại `robot/base_scan_origin` (`x=+0,070 m` — cách đầu xe `5,0 cm`, `y=0 m` so với tâm robot) |
+| 10 | Sensor frame | `NOT_SPECIFIED` | `base_scan` / `laser_frame` theo URDF robot | `base_scan` / `laser_frame` theo URDF robot | `base_scan` tại `robot/base_scan_origin` (`x = +0,065 m`, `y = 0`) |
 | 11 | Mounting height | `NOT_SPECIFIED` | Cấu hình MJCF repo `0,20 m` (chiều cao chân người) | Cấu hình MJCF repo `0,20 m` | **`0,20 m`** so với mặt sàn (`robots.lidar_height_m = 0.20`) |
 | 12 | Range accuracy | Ghi chung *"nhiễu ±2cm"* (không tách accuracy hệ thống vs precision ngẫu nhiên) | `NOT_VERIFIED` (datasheet triangulation thường quy định sai số tương đối theo % khoảng cách ở tầm xa, ví dụ 1–2% hoặc 2–3 cm) | `NOT_VERIFIED` (datasheet thường quy định sai số tăng theo khoảng cách) | **Không mô hình hóa bias hệ thống** (chỉ cộng nhiễu ngẫu nhiên không chệch; khoảng cách thực ở `0,45 m` đo `0,450000 m`) |
 | 13 | Range precision | `NOT_SPECIFIED` (gộp chung trong cụm *"±2cm"*) | `NOT_VERIFIED` | `NOT_VERIFIED` | **`σ = 0,01 m`** không đổi theo khoảng cách (`provisional`, `NO_SCIENTIFIC_REFERENCE`) |
@@ -427,7 +433,6 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
 - **`Dropout = 1,5%`:**
   - *Nguồn:* **Giả định mô phỏng provisional** lấy điểm giữa của dải `1–2%` ghi trong PBL6 P2.2 STT 2, mô hình hóa bằng phân bố Bernoulli độc lập giữa các tia (`NO_SCIENTIFIC_REFERENCE` cho mô hình mất tia vật lý theo vật liệu hay góc tới).
 - **Trích dẫn paper trong DOCX:** SOAR-RL được dẫn trong cột 5 để tham khảo cơ chế trích xuất quạt không gian mở (*Sector Open-Space*), **không phải** nguồn định nghĩa mô hình nhiễu `σ = 0,01 m` hay dropout `1,5%`.
-- **Che khuất cơ khí 4 trụ camera Ø4 mm (`exclude_robot_self_geoms = false`, `mask_robot_self_hits = true`):** Trên [robot.xml](../../sim/mujoco/models/robots/mecanum_robot/robot.xml#L31-L42), khung đỡ camera gồm 4 trụ ống tròn `Ø4 mm` (`r = 2 mm`), mỗi bên 2 trụ cách nhau `2,0 cm` tại `(x = ±0,010 m, y = ±0,085 m)`, còn `base_scan_origin` đặt ở đầu xe `(x = +0,070 m, y = 0,0 m)`. Khoảng cách từ tâm LiDAR tới 2 trụ trước là `d = 0,1040 m` (góc mù `2,20°/trụ`: `[124,12°; 126,32°]` và `[233,68°; 235,88°]`, tia `173–175` & `325–327`) và tới 2 trụ sau là `d = 0,1167 m` (góc mù `1,96°/trụ`: `[132,28°; 134,25°]` và `[225,75°; 227,72°]`, tia `184–186` & `314–316`). Tổng góc mù hình học là **`8,33°`** (`12/500` tia = `2,40%`), được mask về `range = 0.0, valid_mask = False` giống `laser_filters`; khe giữa 2 trụ mỗi bên (`5,96°`) và toàn bộ 4 hướng chính `0°/90°/180°/270°` hoàn toàn thông thoáng.
 
 8. **Sai khác:**
    - **(a) Mâu thuẫn tên thiết bị trong chính DOCX:** Cột 3 ghi *"nhiễu X3"* (YDLIDAR X3), cột 5 ghi *"Mô phỏng RPLiDAR A2"*.
@@ -444,13 +449,13 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
       - `T08` ([t08_latency_stale_contract.json](../../runs/task_09_04_local/evidence/t08_latency_stale_contract.json)): kiểm chứng chuyển trạng thái `stale` (`sample_expired`) và phục hồi `valid`.
     - **Giới hạn kiểm thử:** Chưa đối chiếu với bản ghi quét LiDAR thật từ X3 hoặc A2 (`NOT_MEASURED`); chưa đánh giá tác động của motion skew hoặc vùng mù trụ camera lên tracking/MPPI (`NOT_MEASURED`).
 11. **Căn cứ khoa học:**
-    - [05_MUJOCO_RUNTIME.md](../architecture/05_MUJOCO_RUNTIME.md#L34) dẫn liên kết datasheet YDLIDAR X3 nhưng tệp PDF ngoài không được lưu/trích bảng thông số trong repo (`NOT_VERIFIED`).
+    - Tài liệu runtime tại thời điểm audit dẫn liên kết datasheet YDLIDAR X3 nhưng tệp PDF ngoài không được lưu/trích bảng thông số trong repo (`NOT_VERIFIED`).
     - Mô hình `σ = 0,01 m` và `dropout = 1,5%` hiện tại: **`NO_SCIENTIFIC_REFERENCE`** (chỉ là tham số mô phỏng provisional bám khoảng số trong PBL6).
 12. **Ảnh hưởng:**
     - **Chất lượng dữ liệu & Sim-to-Real:** Nếu robot thật dùng YDLIDAR X3 (tầm 8 m, sai số tăng ở tầm xa, có vùng mù trụ camera `180°`, có motion skew) mà dataset huấn luyện với LiDAR 12 m không vùng mù và nhiễu hằng `1 cm`, chính sách/WM có thể đánh giá sai khoảng trống ở `8–12 m` hoặc phản ứng kém với chướng ngại phía sau/nhiễu tầm xa.
     - **World Model & MPPI:** LiDAR là nguồn chính phát hiện người ngoài HFOV Depth (`±35°..180°`); độ trễ (0 ms vs 50–100 ms thật) và vùng mù trụ camera ảnh hưởng trực tiếp tới local costmap và tracker ở TASK 09.06–09.07.
 13. **Các phương án hiện có:**
-    - **Phương án A — Giữ profile mô phỏng PBL6 chuẩn hóa (`0,15–12 m`, `360` tia, `10 Hz`, `σ=0,01 m`, dropout `1,5%`, `latency=0 ms`, không vùng mù trụ camera) [provisional hiện hành]:**
+    - **Phương án A — Giữ profile mô phỏng PBL6 chuẩn hóa (`0,15–12 m`, `360` tia, `10 Hz`, `σ=0,01 m`, dropout `1,5%`, `latency=0 ms`, không vùng mù trụ camera) [profile thử nghiệm trước D05]:**
       - *Ưu điểm:* Khớp trực tiếp các con số ghi trong bảng P2.2 PBL6; nhanh, sạch, đã kiểm định T04–T09; dễ tái lập.
       - *Hạn chế:* Không phản ánh đúng giới hạn tầm `8 m` của X3, góc mù trụ camera `180°`, trễ truyền hay nhiễu phụ thuộc khoảng cách của thiết bị thật.
     - **Phương án B — Khóa theo phần cứng mục tiêu cụ thể (ví dụ YDLIDAR X3 `0,12–8 m` hoặc RPLIDAR A2 `0,15–12 m`) sau khi kiểm chứng datasheet gốc + đo thực nghiệm:**
@@ -465,7 +470,7 @@ Researcher chọn Intel RealSense D435i, thu cả Depth và RGB ở `640×480` (
 15. **Mức độ ảnh hưởng:**
     - Không chặn TASK 09.05 và xây dựng khung pipeline TASK 09.06–09.10 trên profile provisional.
     - **Chặn trực tiếp việc khóa calibration cảm biến cho production collection (TASK 09.13–09.14)** và **đánh giá Sim-to-Real (TASK 09.15)**.
-16. **Trạng thái:** `PENDING_RESEARCHER_DECISION`
+16. **Trạng thái tại thời điểm audit:** `PENDING_RESEARCHER_DECISION`. Sau đó D05 đã chốt mẫu C1M1, dải đo, mức nhiễu và vùng mù cơ khí như nêu ở đầu mục.
 
 ---
 

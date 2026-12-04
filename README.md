@@ -6,7 +6,7 @@ Hướng hiện tại là Action-Conditioned World Model + MPPI trên robot Meca
 
 ## Trạng thái
 
-**Hiện tại.** Runtime MuJoCo headless hỗ trợ robot vi sai hoặc mecanum. Smoke chọn một backend người cho episode qua `humans=`, với các lựa chọn scripted, ORCA, SFM, AVM và CSM V2. Ba model sau dùng bridge JuPedSim. Python caller inject backend khi tạo engine để chạy profile active. `MuJoCoEngine()` giữ người tại pose spawn. Profile `sensors=d435i` trên mecanum hoạt động cùng profile active hoặc stationary. [Runtime](docs/architecture/05_MUJOCO_RUNTIME.md) · [Depth D435i](docs/MUJOCO_D435I_DEPTH.md) · [Môi trường backend](docs/setup/HUMAN_MODELS_ENV.md)
+**Hiện tại.** Runtime MuJoCo headless hỗ trợ robot vi sai hoặc mecanum. Smoke chọn một backend người cho episode qua `humans=`, với các lựa chọn scripted, ORCA, SFM, AVM và CSM V2. Ba model sau dùng bridge JuPedSim. Python caller inject backend khi tạo engine để chạy profile active. `MuJoCoEngine()` giữ người tại pose spawn. Các profile cảm biến của Mecanum dùng được ở cả hai chế độ. [Runtime](docs/architecture/05_MUJOCO_RUNTIME.md) · [Môi trường backend](docs/setup/HUMAN_MODELS_ENV.md)
 
 Thu dataset hành vi nghiên cứu sau khi kiểm định profile cảm biến và luồng ghi/đọc episode trên kịch bản dự kiến. [Tiến độ mô hình người](docs/reports/human_models/PROGRESS.md) · [Giao thức hành vi](docs/protocols/HUMAN_BEHAVIOR_PROTOCOL.md)
 
@@ -129,7 +129,11 @@ env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl python -m narrow_nav.simulation.
   --ticks 4 --vx 0.3 robots=mecanum_robot humans=scripted sensors=d435i
 ```
 
-`MuJoCoEngine` hỗ trợ `load`, `reset`, `step`, `stop`, đọc observation/ground truth/metadata và `close`. Profile `sensors=d435i` công bố depth. LiDAR, IMU và odometry hiện chưa có nguồn. [API runtime và model mecanum](docs/architecture/05_MUJOCO_RUNTIME.md)
+`MuJoCoEngine` hỗ trợ `load`, `reset`, `step`, `stop`, đọc observation/ground truth/metadata và `close`. Cảm biến được bật theo profile Hydra trên `robots=mecanum_robot`. [API runtime](docs/architecture/05_MUJOCO_RUNTIME.md)
+
+- `sensors=d435i` thu Depth `424×240` (W×H). `sensors=d435i_vga` thu Depth và RGB nguồn `640×480` ở `30 fps`, trễ công bố `40 ms`. [Chọn profile D435i](docs/MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến)
+- `sensors=d435i_lidar_p22` thu Depth `160×128` (W×H) và LiDAR SLAMTEC RPLIDAR C1M1 2D `360°`, `500` tia/vòng, `10 Hz`, `0,05–8,0 m`. [Thiết kế LiDAR](docs/architecture/05_MUJOCO_RUNTIME.md#lidar-2d-rplidar-c1m1)
+- `sensors=full_p22` hoặc `sensors=full_p22_vga` bổ sung IMU, encoder bánh và odometry. Dùng `'simulation.observation_sensors=[depth,lidar,imu,wheel_encoder,odometry]'` để bật đủ năm kênh. [Bảng profile](docs/MUJOCO_D435I_DEPTH.md#chọn-profile-cảm-biến)
 
 ## Tài liệu
 

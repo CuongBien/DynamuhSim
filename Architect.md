@@ -4,10 +4,10 @@
 
 | Vị trí | Nội dung |
 | --- | --- |
-| `configs/` | Cấu hình Hydra cho mô phỏng, world, bề rộng hành lang, scenario, profile người, robot, sensor và smoke test. Profile depth nằm trong `configs/sensors/`. |
+| `configs/` | Cấu hình Hydra cho mô phỏng, world, bề rộng hành lang, scenario, profile người, robot, sensor và smoke test. Các profile D435i, LiDAR và proprioception nằm trong `configs/sensors/`. |
 | `sim/mujoco/` | World, MJCF actor, template và asset. |
 | `src/narrow_nav/core/` | Kiểu dữ liệu và cổng v1, gồm `HumanControllerBackend`. |
-| `src/narrow_nav/simulation/` | Runtime episode, bộ dựng world, model nhiễu D435i, recorder depth và báo cáo kiểm định. Renderer và capture native nằm trong `simulation/mujoco/`. |
+| `src/narrow_nav/simulation/` | Runtime episode, bộ dựng world, mô hình nhiễu D435i và LiDAR, recorder depth và báo cáo kiểm định. Renderer và capture native nằm trong `simulation/mujoco/`. |
 | `src/narrow_nav/visualization/`, `humans/` | Mã skin và animation dùng chung cùng demo Quaternius. |
 | `experiments/social_navigation/vendor/` | Gitlink Python-RVO2 và SocNavGym để tham khảo khi tích hợp backend. |
 | `tests/` | Kiểm thử đơn vị, tích hợp và mô phỏng. |
