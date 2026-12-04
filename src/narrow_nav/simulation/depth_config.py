@@ -14,7 +14,8 @@ DEPTH_SENSOR_ID = "depth"
 DEPTH_FRAME_ID = "depth_optical"
 RGB_FRAME_ID = "rgb_optical"
 DEPTH_MODEL_VERSION = "d435i_disparity_v1"
-DEPTH_OPTICAL_OFFSET_XY_M = (-0.027, 0.0)
+DEPTH_OPTICAL_OFFSET_XY_M = (0.0, 0.0)
+DEFAULT_DEPTH_UPWARD_PITCH_DEG = 5.0
 
 
 def depth_optical_rotation(upward_pitch_deg: float) -> tuple[tuple[float, ...], ...]:
@@ -226,7 +227,7 @@ class DepthCameraConfig:
     stale_after_ns: int | None = None
     output: DepthOutputConfig | None = None
     capture_fps: int | None = None
-    upward_pitch_deg: float = 0.0
+    upward_pitch_deg: float = DEFAULT_DEPTH_UPWARD_PITCH_DEG
     rgb: RgbCalibration | None = None
 
     def __post_init__(self) -> None:

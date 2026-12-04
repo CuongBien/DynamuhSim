@@ -227,8 +227,8 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
     """T05: Contrast Depth (sees Quaternius skin), LiDAR (sees r=0.25m collider), and GT BEV (r=0.25m) on same tick."""
     # Place isolated walking human at x=0.0 facing robot (-X, yaw=pi) at peak stride frame #5
     # so Foot.L extends +0.531 m toward robot at x=-3.2!
-    # Robot depth_camera optical center is at x = -3.2 - 0.027 = -3.227 m.
-    # Robot base_scan_origin is at x = -3.2 + 0.065 = -3.135 m.
+    # Robot depth_camera optical center is centered at x = -3.200 m (0.50 m above floor, +5 deg upward pitch).
+    # Robot base_scan_origin is at x = -3.2 + 0.070 = -3.130 m.
     sess = HumanGeometrySession("V01", enable_sensors=True, human_visuals="quaternius")
     try:
         sess.reset()
@@ -249,7 +249,7 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
             sess.model, sess.data, 0
         )
         lidar_ray0_m = float(clean_lidar.payload.values[0])
-        expected_lidar_m = (0.0 - 0.25) - (-3.2 + 0.065)  # 2.885 m
+        expected_lidar_m = (0.0 - 0.25) - (-3.2 + 0.070)  # 2.880 m
         assert isclose(lidar_ray0_m, expected_lidar_m, abs_tol=0.01)
 
         # 2. Depth camera (optical center at -3.227 m) sees Quaternius Foot.L protruding to x = -0.531 m!
@@ -266,9 +266,9 @@ def test_t05_depth_lidar_bev_geometric_consistency(egl):
         human_roi = d_arr[h // 4 : int(h * 0.65), w // 3 : 2 * w // 3]
         human_roi_v = d_val[h // 4 : int(h * 0.65), w // 3 : 2 * w // 3]
         depth_nearest_human_m = float(human_roi[human_roi_v].min())
-        # Physical cylinder front surface distance from optical center (-3.227 -> -0.25) is 2.977 m;
-        # Quaternius outstretched Foot.L at x=-0.531 m gives optical Z ~ 2.696 m (< 2.977 m by ~0.28 m!).
-        expected_cylinder_depth_m = (0.0 - 0.25) - (-3.2 - 0.027)  # 2.977 m
+        # Physical cylinder front surface distance from optical center (-3.200 -> -0.25) is 2.950 m;
+        # Quaternius outstretched Foot.L at x=-0.531 m gives optical Z ~ 2.67 m (< 2.950 m by ~0.28 m!).
+        expected_cylinder_depth_m = (0.0 - 0.25) - (-3.2)  # 2.950 m
         assert depth_nearest_human_m < expected_cylinder_depth_m - 0.10
 
         # 3. GT BEV represents physical disc r=0.25 m (area ~ 78.5 cells at D10 0.05 m/cell, 120x120)

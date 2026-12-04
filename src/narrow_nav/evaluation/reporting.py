@@ -94,7 +94,6 @@ def _collect(root, data):
                 "S": hard.get("S"),
                 "C": hard.get("C"),
                 "TO": hard.get("TO"),
-                "FP": hard.get("FP"),
                 "path_length_m": quality.get("robot", {}).get("path_length_m"),
                 "speed_mean_mps": (quality.get("robot", {}).get("speed_mps") or {}).get(
                     "mean"

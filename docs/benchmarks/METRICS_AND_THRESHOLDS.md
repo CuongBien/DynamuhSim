@@ -2,8 +2,8 @@
 
 | Measure | Definition |
 | --- | --- |
-| S / C / TO / FP | Engine goal status, episodes of robot–wall or robot–human solver contact, time budget and repeated failures to improve the robot's best goal distance for more than 5 s. A contact episode groups contiguous substep reports for the same pair and class. |
-| Episode task pass | Goal reached, observed zero robot contacts, no timeout or FP, available geometric checks and no unsafe overlap or unclassified solver contact. |
+| S / C / TO | Engine goal status, episodes of robot–wall/static-obstacle or robot–human solver contact, and time budget. A contact episode groups contiguous substep reports for the same pair and class. (Deadlock / FP failure is removed: only collision and timeout fail an episode.) |
+| Episode task pass | Goal reached, observed zero robot contacts, no timeout, available geometric checks and no unsafe overlap or unclassified solver contact. |
 | Stall and motion | Time below 0.02 m/s, XY path sum, speed from GT velocity, acceleration as the norm of the velocity difference over the tick, and jerk as absolute second difference of speed over the squared tick. Reported at 50 ms and separate from the 10 Hz export. |
 | SPL | Goal indicator times the approved reference path length divided by the larger of measured path and reference length. Missing reference leaves SPL null. |
 | Clearance | Minimum, mean and maximum signed surface distance for robot–wall, robot–human, human–wall and human–human at the committed trace ticks. |

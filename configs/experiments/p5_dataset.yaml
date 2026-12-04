@@ -1,13 +1,7 @@
 id: p5_dataset
 duration_ns: 52000000000
 terminate_on_contact: true
-goal_tolerance_m: 0.30
-goal_strict_inequality: true
-terminate_on_deadlock: true
-deadlock_progress_window_s: 3.0
-deadlock_progress_eps_m: 0.05
-deadlock_escalation_s: 5.0
-human_moving_speed_mps: 0.05
-conflict_ttc_horizon_s: 8.0
-path_conflict_margin_m: 0.60
-immediate_block_clearance_m: 0.60
+# Goal tolerance epsilon_g = sqrt(L^2 + W^2) = sqrt(0.24164^2 + 0.22700^2) = 0.33154018 m
+# (circumscribed circle diameter of verified physical Mecanum footprint).
+goal_tolerance_m: 0.33154018
+goal_strict_inequality: false

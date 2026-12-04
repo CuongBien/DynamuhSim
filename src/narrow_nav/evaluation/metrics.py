@@ -196,7 +196,7 @@ def evaluate(
             if rows
             else None
         ),
-        "hard": {"S": completed, "C": robot_contacts, "TO": timed_out, "FP": None},
+        "hard": {"S": completed, "C": robot_contacts, "TO": timed_out},
         "outcome": "INVALID_INFRA" if not infra_valid else None,
         "human_behavior": "NOT_EVALUABLE",
         "episode_task_pass": None,
@@ -235,10 +235,9 @@ def evaluate(
         else None
         for key, states in people.items()
     }
-    freeze, longest = progress(robot, goals["robot"], rows, dt)
+    _, longest = progress(robot, goals["robot"], rows, dt)
     robots = motion_stats(robot, dt)
     path = robots["path_length_m"]
-    metrics["hard"]["FP"] = freeze if infra_valid else None
     metrics["quality"] = {
         **_social(rows, radii, dt),
         "robot": robots,
@@ -282,7 +281,6 @@ def evaluate(
             completed
             and robot_contacts == 0
             and not timed_out
-            and freeze == 0
             and not unsafe
             and clearance_complete
         )

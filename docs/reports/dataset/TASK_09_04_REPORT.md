@@ -95,3 +95,15 @@ git diff --check
 - Lệnh hồi quy `env -u DISPLAY -u WAYLAND_DISPLAY PYTHONPATH=/tmp/narrow-nav-mppi-audit.pEiVKj MUJOCO_GL=egl .venv/bin/python -m pytest -q -rs tests/simulation/test_d435i_depth.py tests/simulation/test_teleop_depth.py tests/simulation/test_exteroception_09_04.py` cho **33 pass**. `PYTHONPATH` nạp binding RVO2 có sẵn cho các ca native ORCA. Kiểm `test_t02_common_prefix_parity_physics_sensors_tracker_and_controller` của 09.09 cũng đạt với binding ORCA và Shapely cục bộ.
 - Lệnh `env -u DISPLAY -u WAYLAND_DISPLAY -u PYTHONPATH MUJOCO_GL=egl .venv/bin/python -m narrow_nav.simulation.mujoco.depth_camera_comparison --output /tmp/narrow-nav-d435i-5deg-comparison.html` tạo báo cáo có 16 cặp PNG `640×480` và mở ở góc `5°`.
 - Kết quả dùng thiết bị tham chiếu và mô hình nhiễu Depth `d435i_disparity_v1`. Hiệu chuẩn rig vật lý và hợp nhất vào writer P1–P5 là các bước nghiệm thu riêng. [Sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-và-độ-cao-camera)
+
+
+---
+
+## Cập nhật phần cứng LiDAR chính thức: SLAMTEC RPLIDAR C1 (C1M1) — giới hạn tầm 8,0 m (`D05`)
+
+- **Cấu hình cập nhật:** [d435i_lidar_p22.yaml](../../../configs/sensors/d435i_lidar_p22.yaml), [full_p22.yaml](../../../configs/sensors/full_p22.yaml) (`full_p22_vga.yaml` tự kế thừa), [lidar_config.py](../../../src/narrow_nav/simulation/lidar_config.py) và [robot.xml](../../../sim/mujoco/models/robots/mecanum_robot/robot.xml):
+  - `id: rplidar_c1m1`, `hardware_reference: slamtec_rplidar_c1m1_dtof_8m`
+  - Tần số quét `10 Hz` (`period_ns = 100.000.000`), tốc độ mẫu `5.000 Hz` → **`500` tia/vòng**, độ phân giải góc **`0,72°/tia`** (`0,0125663706 rad`).
+  - Vùng mù / tầm tối thiểu **`0,05 m`** (`50 mm`); **giới hạn tầm xa tối đa `8,0 m`** (phần cứng danh định `12,0 m` mục tiêu trắng 70% / `6,0 m` mục tiêu đen 10%) nhằm bảo toàn độ chính xác bản đồ và tránh trôi dạt map.
+  - Độ chính xác đo khoảng cách **`±30 mm`** (`range_sigma_m = 0,015 m` tại `2σ`), độ phân giải `15 mm`, dropout `1,5%`.
+  - Vỏ vật lý MJCF cập nhật đúng kích thước **`55,6 × 55,6 × 41,3 mm`**, khối lượng **`110 g`** (`0,110 kg`), mặt phẳng quét `base_scan_origin` giữ nguyên cao `0,20 m` và nằm kín bên trong footprint vật lý Mecanum.

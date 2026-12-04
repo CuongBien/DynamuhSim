@@ -183,3 +183,38 @@ Kiểm chứng trực tiếp trên mô hình MJCF đã compile [sim/mujoco/model
   - `tests/unit/`: **`44 passed, 8 skipped, 0 failed`** (`1,44 s`).
   - `.venv/bin/ruff check .`: **PASS** (`0` lỗi); `git diff --check`: **PASS**; 08F `verify_release.py`: **PASS** (`900` slot, `9.474` checksum, `9` replay).
 - **Đồng bộ DOCX & trạng thái kết thúc:** Tệp nhị phân [PBL6_DATASET_SPECIFICATION.docx](../../research/PBL6_DATASET_SPECIFICATION.docx) được giữ nguyên theo quy tắc bảo vệ đặc tả đóng băng (researcher cập nhật mục P5 của DOCX master khớp định nghĩa D15b trên khi phát hành bản đặc tả mới). Trạng thái TASK 09.10 giữ **`READY_WITH_LIMITATIONS`** vì còn **`D15c`** (`STL`, `PLR`, `jerk`) chưa chốt và **`D15a`** chờ hiệu chuẩn ngưỡng trong Pilot Data Collection (09.13); riêng **`D15b`** đã hoàn tất & đóng (`APPROVED_AND_IMPLEMENTED`).
+
+
+---
+
+## Cập nhật theo quyết định Researcher (Bỏ toàn bộ deadlock & chuẩn hóa $\varepsilon_g = \sqrt{L^2 + W^2}$)
+
+- **Quy tắc dừng & thất bại thống nhất toàn repository (`schema_version = 4`):**
+  1. **Chỉ 3 trường hợp tính là thất bại (`FAIL`) / dừng sớm ngoài chạm đích:**
+     - **Va chạm người** (`HC`, `robot_human`),
+     - **Va chạm tường / vật cản tĩnh** (`WC` + `SC`, `robot_wall` / `robot_static_obstacle`),
+     - **Timeout** (`time_budget`, Hard Timeout).
+  2. **Bỏ toàn bộ quy định, dừng sớm và đánh giá deadlock:**
+     - Gỡ bỏ `_update_deadlock_monitor` và `end_reason="deadlock_freezing"` khỏi [lifecycle.py](../../../src/narrow_nav/simulation/lifecycle.py).
+     - Gỡ bỏ `analyze_wait_and_deadlock`, `POLICY_DEADLOCK_FAILURE`, `DEADLOCK`, `deadlock_fp_effective`, `deadlock_s`, `wait_and_deadlock` khỏi [p5_protocol.py](../../../src/narrow_nav/evaluation/p5_protocol.py) và [p5_protocol_v1.yaml](../../../configs/evaluation/p5_protocol_v1.yaml) (giữ `stall_diagnostics` thuần động học chỉ để đo `stalled_time_st_s`, không dừng hay đánh fail episode; từ chối `terminate_on_deadlock: true`).
+     - Gỡ bỏ `FP` khỏi hard constraint & `episode_task_pass` trong [metrics.py](../../../src/narrow_nav/evaluation/metrics.py) và cột `FP` trong [reporting.py](../../../src/narrow_nav/evaluation/reporting.py) (giữ nguyên toàn bộ artifact 08F đóng băng để `verify_release.py` tiếp tục PASS).
+     - Gỡ bỏ `deadlock_state`, `is_deadlock`, `deadlock_status`, `deadlock_type` khỏi [ground_truth.py](../../../src/narrow_nav/dataset/ground_truth.py) và `online_deadlock_label` khỏi [gt_primitives_v1.yaml](../../../configs/dataset/gt_primitives_v1.yaml).
+  3. **Ngưỡng chạm đích theo đường kính hình tròn ngoại tiếp footprint:**
+     - Từ footprint vật lý Mecanum đã kiểm chứng trên MuJoCo (`L = 0,24164 m`, `W = 0,22700 m`):
+       $$\varepsilon_g = \sqrt{L^2 + W^2} = \sqrt{0{,}24164^2 + 0{,}22700^2} = 0{,}331540177957\text{ m} \approx 0{,}33154018\text{ m}$$
+     - Chạm đích khi $d(\text{robot}, \text{goal}) \le \varepsilon_g$ (`goal_comparison: le`, `goal_strict_inequality: false`) trong [p5_protocol_v1.yaml](../../../configs/evaluation/p5_protocol_v1.yaml) và [p5_dataset.yaml](../../../configs/experiments/p5_dataset.yaml), đồng bộ kiểm tra bằng `compute_footprint_circumscribed_diameter_m()`.
+
+
+---
+
+## Bổ sung bộ chỉ số không gian hẹp theo Kirby (2010) & Vega et al. (2018, 2019)
+
+- **Kiến trúc độc lập engine:** Bổ sung `WorldCollision.ray_distance()` trong [world_geometry.py](../../../src/narrow_nav/simulation/world_geometry.py) (giao tia 2D giải tích với `Rectangle`, `RotatedRectangle`, `Circle` — đã kiểm chứng trùng khớp `mujoco.mj_ray` sai số `< 1e-6 m`) và triển khai [narrow_space_psc.py](../../../src/narrow_nav/evaluation/narrow_space_psc.py) (`NarrowSpacePSCConfig`, `compute_kirby_vega_intrusion`, `NarrowSpacePSCEvaluator`), cấu hình phiên bản hóa dưới `quality_metrics.narrow_space_psc` trong [p5_protocol_v1.yaml](../../../configs/evaluation/p5_protocol_v1.yaml) và tích hợp tự động vào `evaluate_p5_episode()` trong [p5_protocol.py](../../../src/narrow_nav/evaluation/p5_protocol.py).
+- **Tập chỉ số xuất đồng bộ (`quality_metrics.social.narrow_space_psc` và `evaluation_summary`, chỉ dùng để đánh giá chất lượng — KHÔNG là PASS/FAIL hay điều kiện dừng):**
+  - `ISC` (`intimate_space_compliance_isc`): tỷ lệ tick duy trì khoảng hở bề mặt $d_{\text{surf}} \ge d_{\text{intimate}} = 0{,}25\text{ m}$.
+  - `PSC_adapt` (`psc_adapt`): tỷ lệ tick thỏa $\max_i I_i^{\text{adj}}(t) < \tau_{\text{ps}} = 0{,}50$ theo hàm Gauss bất đối xứng Kirby (2010) ($\sigma_0 = 0{,}80\text{ m}$, $k_v = 0{,}50\text{ s/m}$, tỷ lệ $1 : \tfrac{2}{3} : \tfrac{1}{2}$) kết hợp co giãn phương sai theo tường Vega et al. (2018, 2019) có sàn an toàn thân mật $\sigma_{\min}$.
+  - `PSC_active` (`psc_active`): miễn phạt pha robot đã dừng nhường đường ($v_R \le 0{,}05\text{ m/s}$).
+  - `PSC_classic_1.2m` (`psc_classic_1_2m`): đối chứng vòng tròn Hall $1{,}20\text{ m}$.
+  - `PII_sec` (`pii_s`): tích phân phơi nhiễm $\sum_t \max_i I_i^{\text{adj}}(t)\,\Delta t$ (giây).
+  - `Min_Surf_Dist_m` (`min_surf_dist_m`) và `Passing_Speed_mps` (`passing_speed_mps`): khoảng hở bề mặt nhỏ nhất và tốc độ robot tại chính thời điểm lướt gần nhất $t^* = \arg\min_t d_{\text{surf}}(t)$.
+- **Kiểm chứng:** [test_narrow_space_psc.py](../../../tests/simulation/test_narrow_space_psc.py) đạt `6/6 PASS`.

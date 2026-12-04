@@ -46,7 +46,7 @@ python -m narrow_nav.simulation.mujoco.view_world \
 
 Thêm cặp override world/scenario ở trên để đổi môi trường. Viewer mở từ trên xuống tại trạng thái ban đầu, tự căn theo kích thước world và ẩn hai bảng điều khiển. Cuộn chuột để zoom, kéo để đổi góc nhìn. Dùng Tab hoặc Shift+Tab để hiện lại các bảng.
 
-Dùng `--focus-robot` để xem cận LiDAR YDLIDAR X3 và trụ lắp camera RealSense D435i trên mecanum.
+Dùng `--focus-robot` để xem cận LiDAR SLAMTEC RPLIDAR C1M1 và trụ lắp camera RealSense D435i trên mecanum.
 
 ```bash
 .venv/bin/python -m narrow_nav.simulation.mujoco.view_world --focus-robot robots=mecanum_robot

@@ -36,7 +36,9 @@ from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.types import Twist2D
 from narrow_nav.evaluation import (
     DEFAULT_MECANUM_FOOTPRINT_XY_M,
+    DEFAULT_MECANUM_GOAL_TOLERANCE_M,
     P5_SCHEMA_VERSION,
+    compute_footprint_circumscribed_diameter_m,
     evaluate_p5_episode,
     load_p5_protocol_config,
     point_to_convex_polygon_distance_m,
@@ -94,11 +96,15 @@ def _synthetic_rows(
 def test_d15b_01_mecanum_footprint_verified_against_compiled_mujoco_across_wheel_phases() -> None:
     """Verify configured polygon footprint encloses 100% of Mecanum geoms across all wheel phases."""
     protocol = load_p5_protocol_config(P5_CFG_PATH)
-    assert P5_SCHEMA_VERSION == 3
+    assert P5_SCHEMA_VERSION == 4
     assert protocol.psc_threshold_m == pytest.approx(0.45)
     assert protocol.psc_compliance_comparison == "ge"
     assert protocol.psc_is_pass_fail_gate is False
     assert protocol.robot_footprint_polygon_xy_m == DEFAULT_MECANUM_FOOTPRINT_XY_M
+    assert protocol.goal_tolerance_m == pytest.approx(
+        compute_footprint_circumscribed_diameter_m(DEFAULT_MECANUM_FOOTPRINT_XY_M), abs=1e-6
+    )
+    assert protocol.goal_tolerance_m == pytest.approx(DEFAULT_MECANUM_GOAL_TOLERANCE_M, abs=1e-6)
 
     with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):
         cfg = compose(

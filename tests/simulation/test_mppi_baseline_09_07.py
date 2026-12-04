@@ -61,7 +61,7 @@ def _compose_nav_config(
     humans: str = "orca",
     include_depth: bool = True,
     duration_ns: int = 30_000_000_000,
-    goal_tolerance_m: float = 0.30,
+    goal_tolerance_m: float = 0.33154018,
     extra_overrides: list[str] | None = None,
 ) -> Any:
     sensors_list = (

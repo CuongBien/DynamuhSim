@@ -786,7 +786,7 @@ def test_t09_passive_control_regression_and_full_p22_stack(egl):
         for sid in ("depth", "lidar", "imu", "wheel_encoder", "odometry"):
             assert slots1[sid].status == "valid", f"{sid} not valid at tick 1"
         assert slots1["depth"].sample.payload.shape == (128, 160)
-        assert slots1["lidar"].sample.payload.shape == (360,)
+        assert slots1["lidar"].sample.payload.shape == (500,)
         assert slots1["imu"].sample.payload.shape == (6,)
         assert slots1["wheel_encoder"].sample.payload.shape == (4,)
         assert slots1["odometry"].sample.payload.shape == (ODOMETRY_PAYLOAD_SIZE,)

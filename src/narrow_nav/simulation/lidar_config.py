@@ -43,7 +43,12 @@ class LidarConfig:
     noise: LidarNoiseConfig
     latency_ns: int = 0
     stale_after_ns: int | None = None
-    exclude_robot_self_geoms: bool = True
+    exclude_robot_self_geoms: bool = False
+    mask_robot_self_hits: bool = True
+    sample_rate_hz: int = 5000
+    range_resolution_m: float = 0.015
+    ranging_accuracy_m: float = 0.030
+    hardware_max_range_m: float = 12.0
 
     def __post_init__(self) -> None:
         if integer(self.schema_version, "lidar.schema_version") != 1:
@@ -70,6 +75,17 @@ class LidarConfig:
         require_type(
             self.exclude_robot_self_geoms, bool, "lidar.exclude_robot_self_geoms"
         )
+        require_type(
+            self.mask_robot_self_hits, bool, "lidar.mask_robot_self_hits"
+        )
+        integer(self.sample_rate_hz, "lidar.sample_rate_hz", minimum=1)
+        positive(self.range_resolution_m, "lidar.range_resolution_m")
+        positive(self.ranging_accuracy_m, "lidar.ranging_accuracy_m")
+        positive(self.hardware_max_range_m, "lidar.hardware_max_range_m")
+        if self.max_range_m > self.hardware_max_range_m + 1e-9:
+            raise ConfigurationError(
+                "lidar max_range_m cannot exceed hardware_max_range_m"
+            )
 
 
 def lidar_from_config(config: DictConfig) -> LidarConfig | None:

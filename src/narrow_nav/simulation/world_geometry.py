@@ -88,6 +88,34 @@ class Rectangle:
             return self.y_min, self.y_max
         return None
 
+    def ray_distance(self, ox: float, oy: float, dx: float, dy: float) -> float | None:
+        """Exact 2D ray-slab distance from ``(ox, oy)`` along unit ``(dx, dy)``."""
+        if self.contains(ox, oy):
+            return 0.0
+        if abs(dx) <= 1e-12:
+            if ox < self.x_min or ox > self.x_max:
+                return None
+            tx_min, tx_max = float("-inf"), float("inf")
+        else:
+            t1 = (self.x_min - ox) / dx
+            t2 = (self.x_max - ox) / dx
+            tx_min, tx_max = (t1, t2) if t1 <= t2 else (t2, t1)
+
+        if abs(dy) <= 1e-12:
+            if oy < self.y_min or oy > self.y_max:
+                return None
+            ty_min, ty_max = float("-inf"), float("inf")
+        else:
+            t1 = (self.y_min - oy) / dy
+            t2 = (self.y_max - oy) / dy
+            ty_min, ty_max = (t1, t2) if t1 <= t2 else (t2, t1)
+
+        t_enter = max(tx_min, ty_min)
+        t_exit = min(tx_max, ty_max)
+        if t_exit < 0.0 or t_enter > t_exit:
+            return None
+        return max(0.0, t_enter)
+
 
 @dataclass(frozen=True, slots=True)
 class RotatedRectangle:
@@ -117,6 +145,14 @@ class RotatedRectangle:
                 else:
                     ys.append(ay + (by - ay) * (x - ax) / (bx - ax))
         return (min(ys), max(ys)) if ys else None
+
+    def ray_distance(self, ox: float, oy: float, dx: float, dy: float) -> float | None:
+        """Exact 2D ray distance against this oriented rectangle along unit ``(dx, dy)``."""
+        lx, ly = self._local_xy(ox, oy)
+        c, s = cos(self.yaw), sin(self.yaw)
+        ldx = c * dx + s * dy
+        ldy = -s * dx + c * dy
+        return self.local.ray_distance(lx, ly, ldx, ldy)
 
 
 def _box_vertices(box: Rectangle | RotatedRectangle) -> tuple[XY, ...]:
@@ -161,6 +197,21 @@ class Circle:
             return None
         dy = sqrt(max(0.0, self.radius_m**2 - dx**2))
         return self.y - dy, self.y + dy
+
+    def ray_distance(self, ox: float, oy: float, dx: float, dy: float) -> float | None:
+        """Exact 2D ray-circle distance from ``(ox, oy)`` along unit ``(dx, dy)``."""
+        fx = ox - self.x
+        fy = oy - self.y
+        c = fx * fx + fy * fy - self.radius_m * self.radius_m
+        if c <= 0.0:
+            return 0.0
+        b = fx * dx + fy * dy
+        if b >= 0.0:
+            return None
+        disc = b * b - c
+        if disc < 0.0:
+            return None
+        return max(0.0, -b - sqrt(disc))
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +316,32 @@ class WorldCollision:
         if south is None or north is None:
             raise ConfigurationError("width measurement requires walls on both sides")
         return north - south
+
+    def ray_distance(
+        self,
+        origin_xy: XY,
+        dir_xy: XY,
+        *,
+        max_range_m: float = 5.0,
+    ) -> float:
+        """Distance from ``origin_xy`` along ``dir_xy`` to the nearest static wall or obstacle.
+
+        Returns ``max_range_m`` when no static collider is intersected within range,
+        and ``0.0`` when ``dir_xy`` is zero or ``origin_xy`` lies inside a static collider.
+        """
+        ox, oy = finite(origin_xy[0], "origin x"), finite(origin_xy[1], "origin y")
+        dx, dy = finite(dir_xy[0], "dir x"), finite(dir_xy[1], "dir y")
+        cap = positive(max_range_m, "max_range_m")
+        norm = hypot(dx, dy)
+        if norm <= 1e-12:
+            return 0.0
+        ux, uy = dx / norm, dy / norm
+        best = cap
+        for wall in self.walls:
+            hit = wall.ray_distance(ox, oy, ux, uy)
+            if hit is not None and hit < best:
+                best = hit
+        return float(best)
 
 
 def opening_clearance(width_m: float, radius_m: float, *other_radii_m: float) -> float:

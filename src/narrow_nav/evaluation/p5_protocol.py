@@ -1,20 +1,22 @@
-"""TASK 09.10 P5 termination, HRI interaction-state classifier & evaluation protocol.
+"""TASK 09.10 P5 termination & evaluation protocol.
 
 Strictly engine-independent (never imports MuJoCo). Uses GT traces strictly for
 post-execution offline evaluation and QA — NEVER as controller or WM inference inputs.
 
 Researcher-approved updates:
-1. D14 — ``AC`` replaced by ``SC`` (Static Obstacle Collision): ``C = WC + SC + HC``.
-2. D14 — Fixed nominal reference speed ``v_ref`` with Soft Timeout (``alpha = 2.0``)
+1. Goal tolerance — ``epsilon_g = sqrt(L^2 + W^2)`` (circumscribed circle diameter of the
+   verified physical Mecanum footprint polygon: ``L = 0.24164 m``, ``W = 0.22700 m`` ->
+   ``0.33154018 m``, goal satisfied when ``dist(robot, goal) <= epsilon_g``).
+2. Failure & termination cases — Strictly limited to:
+   - Human collision (``HC``),
+   - Wall / static obstacle collision (``WC`` + ``SC``),
+   - Hard Timeout (``time_budget``).
+   All other situations continue collecting without stopping. All prior deadlock
+   termination rules, deadlock failure outcomes, and deadlock-rate metrics are removed.
+3. D14 — ``AC`` replaced by ``SC`` (Static Obstacle Collision): ``C = WC + SC + HC``.
+   Fixed nominal reference speed ``v_ref = 0.35 m/s`` with Soft Timeout (``alpha = 2.0``)
    and Hard Timeout (``alpha = 3.0``), distinguishing ``SUCCESS``, ``DELAYED_SUCCESS``,
    and ``TIMEOUT``.
-3. D15a — Removed literal ``v < 0.05 m/s > 5.0 s -> FP = 1``, removed hard
-   ``max_intentional_wait_s = 12.0 s`` cap and fixed ``4.0 m`` radius. Replaced by
-   capability/conflict/progress state classification distinguishing:
-   ``intentional_wait``, ``temporary_blockage``, ``stagnation``, ``oscillation``, and
-   ``deadlock`` (with ``fp_effective_deadlock`` as primary metric; standing still alone
-   is NEVER sufficient for deadlock; yielding allowed up to Hard Timeout; thresholds
-   validated and calibrated during Pilot Data Collection).
 4. D15b — Unified ``PSC`` and ``DH_min`` for non-circular Mecanum robot:
    - ``PSC``: Adapted from SocNavGym (IEEE RO-MAN 2023) for non-circular polygon footprint
      (fraction of timesteps with Euclidean distance from every human center to the rotated
@@ -34,7 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import pairwise
-from math import atan2, ceil, cos, dist, hypot, isfinite, pi, radians, sin
+from math import ceil, cos, dist, hypot, isfinite, pi, sin
 from pathlib import Path
 from statistics import fmean
 from typing import Any, Literal
@@ -47,8 +49,12 @@ from narrow_nav.core.validation import positive
 from narrow_nav.simulation.world_geometry import WorldCollision, is_static_obstacle_id
 
 from .metrics import contacts_by_kind, distribution, ttc
+from .narrow_space_psc import (
+    NarrowSpacePSCConfig,
+    NarrowSpacePSCEvaluator,
+)
 
-P5_SCHEMA_VERSION = 3
+P5_SCHEMA_VERSION = 4
 
 # Verified conservative physical XY envelope of sim/mujoco/models/robots/mecanum_robot/robot.xml
 # across all 48 mecanum wheel-roller rotation phases (robot_base frame, CCW, metres):
@@ -61,6 +67,9 @@ DEFAULT_MECANUM_FOOTPRINT_XY_M: tuple[tuple[float, float], ...] = (
     (-0.12082, -0.11350),
     (0.12082, -0.11350),
 )
+# Circumscribed circle diameter of verified Mecanum footprint:
+# L = 0.24164 m, W = 0.22700 m -> epsilon_g = sqrt(L^2 + W^2) = 0.331540177957... m.
+DEFAULT_MECANUM_GOAL_TOLERANCE_M: float = hypot(2.0 * 0.12082, 2.0 * 0.11350)
 _PSC_BOUNDARY_EPS_M = 1e-12
 _PASSAGE_TIGHT_EDGE_CLEARANCE_M = 0.45
 
@@ -76,7 +85,6 @@ MissionOutcome = Literal[
     "TASK_SUCCESS",
     "TASK_DELAYED_SUCCESS",
     "POLICY_SAFETY_FAILURE",
-    "POLICY_DEADLOCK_FAILURE",
     "POLICY_TIMEOUT_FAILURE",
     "POLICY_INCOMPLETE",
     "NOT_EVALUABLE_SENSOR_INVALID",
@@ -88,29 +96,10 @@ P5OutcomeLabel = Literal[
     "DELAYED_SUCCESS",
     "TIMEOUT",
     "COLLISION",
-    "DEADLOCK",
     "INCOMPLETE",
     "INVALID_INFRA",
     "INVALID_SENSOR",
 ]
-
-InteractionState = Literal[
-    "moving_progress",
-    "intentional_wait",
-    "temporary_blockage",
-    "stagnation",
-    "oscillation",
-    "deadlock",
-]
-
-ALL_INTERACTION_STATES: tuple[InteractionState, ...] = (
-    "moving_progress",
-    "intentional_wait",
-    "temporary_blockage",
-    "stagnation",
-    "oscillation",
-    "deadlock",
-)
 
 DataValidityStatus = Literal[
     "VALID_KEEP_FOR_DATASET",
@@ -120,10 +109,6 @@ DataValidityStatus = Literal[
     "QUARANTINE_INFRA_CRASH",
 ]
 
-_PROBE_ANGLE_OFFSETS_RAD: tuple[float, ...] = tuple(
-    radians(deg) for deg in (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0)
-)
-
 
 @dataclass(frozen=True, slots=True)
 class P5ProtocolConfig:
@@ -132,6 +117,8 @@ class P5ProtocolConfig:
     profile_id: str
     config_sha256: str
     provisional_pending_researcher_approval: bool
+    goal_tolerance_mode: str
+    goal_tolerance_formula: str
     goal_tolerance_m: float
     goal_comparison: Literal["strict_lt", "le"]
     terminate_on_contact: bool
@@ -141,26 +128,9 @@ class P5ProtocolConfig:
     soft_timeout_factor: float
     hard_timeout_factor: float
     terminate_on_deadlock: bool
-    calibration_status: str
+    allowed_failure_end_reasons: tuple[str, ...]
     observed_stall_speed_mps: float
     legacy_stall_speed_mps: float
-    human_moving_speed_mps: float
-    safe_action_probe_speed_mps: float
-    safe_action_lookahead_s: float
-    safe_action_margin_m: float
-    conflict_ttc_horizon_s: float
-    path_conflict_margin_m: float
-    immediate_block_clearance_m: float
-    progress_window_s: float
-    progress_eps_m: float
-    oscillation_min_path_m: float
-    oscillation_max_net_progress_m: float
-    oscillation_max_efficiency_ratio: float
-    oscillation_min_reversals: int
-    temporary_blockage_escalation_s: float
-    mutual_standoff_escalation_s: float
-    stagnation_escalation_s: float
-    oscillation_escalation_s: float
     sc_definition_status: str
     near_miss_edge_clearance_m: float
     near_miss_ttc_s: float
@@ -174,9 +144,22 @@ class P5ProtocolConfig:
     robot_footprint_source: str
     robot_footprint_frame: str
     robot_footprint_polygon_xy_m: tuple[tuple[float, float], ...]
+    narrow_space_psc: NarrowSpacePSCConfig
     spl_quality_grade_threshold: float
     plr_formula: str
     stl_status: str
+
+
+def compute_footprint_circumscribed_diameter_m(
+    polygon_local_xy: Sequence[Sequence[float]],
+) -> float:
+    """Compute goal tolerance ``epsilon_g = sqrt(L^2 + W^2)`` (footprint circumscribed diameter)."""
+    poly = validate_convex_footprint_polygon(polygon_local_xy)
+    xs = [pt[0] for pt in poly]
+    ys = [pt[1] for pt in poly]
+    length_m = max(xs) - min(xs)
+    width_m = max(ys) - min(ys)
+    return float(hypot(length_m, width_m))
 
 
 def validate_convex_footprint_polygon(
@@ -307,13 +290,17 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
         raise ConfigurationError("p5_protocol config requires schema_version=1")
 
     term = data["termination"]
-    isc = data["interaction_state_classifier"]
+    sd = data["stall_diagnostics"]
     ce = data["contacts_and_events"]
     qm = data["quality_metrics"]
 
     goal_cmp = str(term["goal_comparison"])
     if goal_cmp not in ("strict_lt", "le"):
         raise ConfigurationError(f"unsupported goal_comparison {goal_cmp!r}")
+    if bool(term.get("terminate_on_deadlock", False)):
+        raise ConfigurationError(
+            "deadlock termination is forbidden: only collision (HC, WC/SC) and timeout may fail/stop an episode"
+        )
     psc_cmp = str(qm["psc_compliance_comparison"])
     if psc_cmp != "ge":
         raise ConfigurationError(
@@ -324,10 +311,42 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
             "D15b forbids using PSC as a PASS/FAIL gate (psc_is_pass_fail_gate must be false)"
         )
     footprint_poly = validate_convex_footprint_polygon(qm["robot_footprint_polygon_xy_m"])
+    goal_tol_mode = str(term["goal_tolerance_mode"])
+    goal_tol_formula = str(term["goal_tolerance_formula"])
+    goal_tol_m = positive(float(term["goal_tolerance_m"]), "goal_tolerance_m")
+    if goal_tol_mode == "footprint_circumscribed_diameter":
+        expected_diam = compute_footprint_circumscribed_diameter_m(footprint_poly)
+        if abs(goal_tol_m - expected_diam) > 1e-5:
+            raise ConfigurationError(
+                f"goal_tolerance_m={goal_tol_m} does not match footprint circumscribed diameter "
+                f"sqrt(L^2 + W^2)={expected_diam:.8f} m"
+            )
     soft_f = positive(float(term["soft_timeout_factor"]), "soft_timeout_factor")
     hard_f = positive(float(term["hard_timeout_factor"]), "hard_timeout_factor")
     if hard_f < soft_f:
         raise ConfigurationError("hard_timeout_factor must be >= soft_timeout_factor")
+    allowed_failures = tuple(str(r) for r in term["allowed_failure_end_reasons"])
+    if set(allowed_failures) != {"robot_contact", "time_budget"}:
+        raise ConfigurationError(
+            "allowed_failure_end_reasons must be exactly ['robot_contact', 'time_budget']"
+        )
+    ns_raw = qm.get("narrow_space_psc") or {}
+    narrow_space_psc_cfg = NarrowSpacePSCConfig(
+        sigma_0_m=float(ns_raw.get("sigma_0_m", 0.80)),
+        k_vel_s_per_m=float(ns_raw.get("k_vel_s_per_m", 0.50)),
+        side_ratio=float(ns_raw.get("side_ratio", 2.0 / 3.0)),
+        rear_ratio=float(ns_raw.get("rear_ratio", 0.50)),
+        tau_ps=float(ns_raw.get("tau_ps", 0.50)),
+        d_intimate_m=float(ns_raw.get("d_intimate_m", 0.25)),
+        r_classic_m=float(ns_raw.get("r_classic_m", 1.20)),
+        v_stop_mps=float(ns_raw.get("v_stop_mps", 0.05)),
+        human_heading_min_speed_mps=float(
+            ns_raw.get("human_heading_min_speed_mps", 0.05)
+        ),
+        open_space_wall_clearance_m=float(
+            ns_raw.get("open_space_wall_clearance_m", 5.0)
+        ),
+    )
 
     return P5ProtocolConfig(
         profile_id=str(data["profile_id"]),
@@ -335,7 +354,9 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
         provisional_pending_researcher_approval=bool(
             data["provisional_pending_researcher_approval"]
         ),
-        goal_tolerance_m=positive(float(term["goal_tolerance_m"]), "goal_tolerance_m"),
+        goal_tolerance_mode=goal_tol_mode,
+        goal_tolerance_formula=goal_tol_formula,
+        goal_tolerance_m=goal_tol_m,
         goal_comparison=goal_cmp,  # type: ignore[arg-type]
         terminate_on_contact=bool(term["terminate_on_contact"]),
         contact_precedence_over_goal=bool(term["contact_precedence_over_goal"]),
@@ -345,62 +366,13 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
         timeout_reference_speed_mode=str(term["timeout_reference_speed_mode"]),
         soft_timeout_factor=soft_f,
         hard_timeout_factor=hard_f,
-        terminate_on_deadlock=bool(term["terminate_on_deadlock"]),
-        calibration_status=str(isc["calibration_status"]),
+        terminate_on_deadlock=False,
+        allowed_failure_end_reasons=allowed_failures,
         observed_stall_speed_mps=positive(
-            float(isc["observed_stall_speed_mps"]), "observed_stall_speed_mps"
+            float(sd["observed_stall_speed_mps"]), "observed_stall_speed_mps"
         ),
         legacy_stall_speed_mps=positive(
-            float(isc["legacy_stall_speed_mps"]), "legacy_stall_speed_mps"
-        ),
-        human_moving_speed_mps=positive(
-            float(isc["human_moving_speed_mps"]), "human_moving_speed_mps"
-        ),
-        safe_action_probe_speed_mps=positive(
-            float(isc["safe_action_probe_speed_mps"]), "safe_action_probe_speed_mps"
-        ),
-        safe_action_lookahead_s=positive(
-            float(isc["safe_action_lookahead_s"]), "safe_action_lookahead_s"
-        ),
-        safe_action_margin_m=positive(
-            float(isc["safe_action_margin_m"]), "safe_action_margin_m"
-        ),
-        conflict_ttc_horizon_s=positive(
-            float(isc["conflict_ttc_horizon_s"]), "conflict_ttc_horizon_s"
-        ),
-        path_conflict_margin_m=positive(
-            float(isc["path_conflict_margin_m"]), "path_conflict_margin_m"
-        ),
-        immediate_block_clearance_m=positive(
-            float(isc["immediate_block_clearance_m"]), "immediate_block_clearance_m"
-        ),
-        progress_window_s=positive(float(isc["progress_window_s"]), "progress_window_s"),
-        progress_eps_m=positive(float(isc["progress_eps_m"]), "progress_eps_m"),
-        oscillation_min_path_m=positive(
-            float(isc["oscillation_min_path_m"]), "oscillation_min_path_m"
-        ),
-        oscillation_max_net_progress_m=positive(
-            float(isc["oscillation_max_net_progress_m"]),
-            "oscillation_max_net_progress_m",
-        ),
-        oscillation_max_efficiency_ratio=positive(
-            float(isc["oscillation_max_efficiency_ratio"]),
-            "oscillation_max_efficiency_ratio",
-        ),
-        oscillation_min_reversals=int(isc["oscillation_min_reversals"]),
-        temporary_blockage_escalation_s=positive(
-            float(isc["temporary_blockage_escalation_s"]),
-            "temporary_blockage_escalation_s",
-        ),
-        mutual_standoff_escalation_s=positive(
-            float(isc["mutual_standoff_escalation_s"]),
-            "mutual_standoff_escalation_s",
-        ),
-        stagnation_escalation_s=positive(
-            float(isc["stagnation_escalation_s"]), "stagnation_escalation_s"
-        ),
-        oscillation_escalation_s=positive(
-            float(isc["oscillation_escalation_s"]), "oscillation_escalation_s"
+            float(sd["legacy_stall_speed_mps"]), "legacy_stall_speed_mps"
         ),
         sc_definition_status=str(ce["sc_definition_status"]),
         near_miss_edge_clearance_m=positive(
@@ -420,6 +392,7 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
         robot_footprint_source=str(qm["robot_footprint_source"]),
         robot_footprint_frame=str(qm["robot_footprint_frame"]),
         robot_footprint_polygon_xy_m=footprint_poly,
+        narrow_space_psc=narrow_space_psc_cfg,
         spl_quality_grade_threshold=positive(
             float(qm["spl_quality_grade_threshold"]), "spl_quality_grade_threshold"
         ),
@@ -485,9 +458,9 @@ def goal_distance_satisfied(
     distance_m: float,
     *,
     goal_tolerance_m: float,
-    comparison: Literal["strict_lt", "le"] = "strict_lt",
+    comparison: Literal["strict_lt", "le"] = "le",
 ) -> bool:
-    """Check P5 goal condition (``< 0.30 m`` for P5, or ``<=`` for legacy smoke)."""
+    """Check goal arrival within ``epsilon_g = sqrt(L^2 + W^2)`` (``<=`` by default)."""
     return (
         distance_m < goal_tolerance_m
         if comparison == "strict_lt"
@@ -495,479 +468,46 @@ def goal_distance_satisfied(
     )
 
 
-def _robot_speed(row: dict[str, Any]) -> float:
-    vx, vy = row["robot"]["velocity"]
-    return hypot(float(vx), float(vy))
-
-
-def _human_conflict_context(
-    row: dict[str, Any],
-    *,
-    robot_goal_xy: tuple[float, float],
-    robot_radius_m: float,
-    radii: dict[str, float],
-    cfg: P5ProtocolConfig,
-) -> tuple[bool, bool, bool]:
-    """Evaluate real trajectory/corridor conflict with humans WITHOUT any fixed 4.0 m cutoff.
-
-    Returns ``(human_conflict_active, blocking_humans_moving, blocking_humans_stalled)``.
-    """
-    rx, ry = float(row["robot"]["xy"][0]), float(row["robot"]["xy"][1])
-    rvx, rvy = float(row["robot"]["velocity"][0]), float(row["robot"]["velocity"][1])
-    gx, gy = float(robot_goal_xy[0]), float(robot_goal_xy[1])
-    dg = hypot(gx - rx, gy - ry)
-    ugx, ugy = ((gx - rx) / dg, (gy - ry) / dg) if dg > 1e-6 else (1.0, 0.0)
-
-    conflict_active = False
-    moving_conflict = False
-    stalled_conflict = False
-
-    for pid, human in row["humans"].items():
-        hx, hy = float(human["xy"][0]), float(human["xy"][1])
-        hvx, hvy = float(human["velocity"][0]), float(human["velocity"][1])
-        h_spd = hypot(hvx, hvy)
-        r_h = float(radii.get(pid, 0.25))
-        r_sum = robot_radius_m + r_h
-
-        rel_x, rel_y = hx - rx, hy - ry
-        d_c = hypot(rel_x, rel_y)
-        d_e = d_c - r_sum
-
-        # 1. Corridor-segment geometric interference (works at any doorway/corridor distance).
-        s_along = rel_x * ugx + rel_y * ugy
-        s_perp = abs(-rel_x * ugy + rel_y * ugx)
-        in_corridor_strip = (
-            -0.30 <= s_along <= dg + 0.50
-            and s_perp <= r_sum + cfg.path_conflict_margin_m
-        )
-
-        # 2. Predicted TTC or approaching corridor crossing within conflict_ttc_horizon_s.
-        rel_vel = (hvx - rvx, hvy - rvy)
-        h_ttc = ttc((rel_x, rel_y), rel_vel, r_sum + 0.25)
-        ttc_conflict = h_ttc is not None and h_ttc <= cfg.conflict_ttc_horizon_s
-
-        approaching_corridor = False
-        if h_spd >= cfg.human_moving_speed_mps:
-            # Check if human trajectory enters the robot->goal corridor strip within horizon.
-            for t_probe in (1.0, 2.5, 4.5, min(6.5, cfg.conflict_ttc_horizon_s)):
-                px = hx + hvx * t_probe - rx
-                py = hy + hvy * t_probe - ry
-                pa = px * ugx + py * ugy
-                pp = abs(-px * ugy + py * ugx)
-                if -0.30 <= pa <= dg + 0.50 and pp <= r_sum + cfg.path_conflict_margin_m:
-                    approaching_corridor = True
-                    break
-
-        # 3. Immediate physical proximity blocking.
-        immediate_block = d_e <= cfg.immediate_block_clearance_m
-
-        if in_corridor_strip or ttc_conflict or approaching_corridor or immediate_block:
-            conflict_active = True
-            if h_spd >= cfg.human_moving_speed_mps:
-                moving_conflict = True
-            else:
-                stalled_conflict = True
-
-    return conflict_active, moving_conflict, stalled_conflict
-
-
-def _safe_progress_action_available(
-    row: dict[str, Any],
-    *,
-    robot_goal_xy: tuple[float, float],
-    robot_radius_m: float,
-    radii: dict[str, float],
-    cfg: P5ProtocolConfig,
-    collision: WorldCollision | None = None,
-) -> bool:
-    """Check whether a safe forward/avoiding local motion toward goal exists right now."""
-    explicit = row.get("safe_action_available")
-    if explicit is not None:
-        return bool(explicit)
-    if row.get("safety_override_reason") == "infeasible_all_candidates_blocked":
-        return False
-
-    rx, ry = float(row["robot"]["xy"][0]), float(row["robot"]["xy"][1])
-    gx, gy = float(robot_goal_xy[0]), float(robot_goal_xy[1])
-    dg = hypot(gx - rx, gy - ry)
-    if dg <= cfg.goal_tolerance_m:
-        return True
-
-    theta_goal = atan2(gy - ry, gx - rx)
-    wall_req = robot_radius_m + cfg.safe_action_margin_m
-    probe_times = (
-        0.25 * cfg.safe_action_lookahead_s,
-        0.60 * cfg.safe_action_lookahead_s,
-        cfg.safe_action_lookahead_s,
-    )
-
-    for offset in _PROBE_ANGLE_OFFSETS_RAD:
-        ang = theta_goal + offset
-        vx = cfg.safe_action_probe_speed_mps * cos(ang)
-        vy = cfg.safe_action_probe_speed_mps * sin(ang)
-        ok = True
-        for t_p in probe_times:
-            step_scale = min(1.0, dg / max(cfg.safe_action_probe_speed_mps * t_p, 1e-6))
-            dt_eff = t_p * step_scale
-            px = rx + vx * dt_eff
-            py = ry + vy * dt_eff
-            if collision is not None and not collision.contains(px, py, wall_req):
-                ok = False
-                break
-            for pid, human in row["humans"].items():
-                hx = float(human["xy"][0]) + float(human["velocity"][0]) * dt_eff
-                hy = float(human["xy"][1]) + float(human["velocity"][1]) * dt_eff
-                r_req = robot_radius_m + float(radii.get(pid, 0.25)) + cfg.safe_action_margin_m
-                if hypot(px - hx, py - hy) < r_req:
-                    ok = False
-                    break
-            if not ok:
-                break
-        if ok:
-            return True
-    return False
-
-
-def analyze_wait_and_deadlock(
+def _compute_stall_diagnostics(
     rows: Sequence[dict[str, Any]],
     *,
-    robot_goal_xy: tuple[float, float],
     dt_s: float,
     config: P5ProtocolConfig,
-    radii: dict[str, float] | None = None,
-    collision: WorldCollision | None = None,
-    resolved_goal_safely: bool = False,
 ) -> dict[str, Any]:
-    """D15a capability/conflict/progress state classifier (Pilot-calibratable).
+    """Compute purely kinematic low-speed duration statistics (ST).
 
-    Distinguishes 5 HRI interaction/failure states + normal progress:
-      - ``moving_progress``
-      - ``intentional_wait`` (NO hard 12 s cap, NO 4.0 m radius cap; allowed up to Hard Timeout)
-      - ``temporary_blockage`` (transient blocked passage before deadlock persistence)
-      - ``stagnation`` (safe action exists, no human conflict, yet zero net goal progress)
-      - ``oscillation`` (active motion with reversals/low efficiency and negligible net progress)
-      - ``deadlock`` (confirmed unresolvable mutual standoff / persistent blockage /
-        stagnation / oscillation — NEVER concluded from standing-still duration alone)
+    NEVER terminates an episode and NEVER classifies deadlock or failure.
     """
-    empty_durations = {st: 0.0 for st in ALL_INTERACTION_STATES}
-    empty_counts = {st: 0 for st in ALL_INTERACTION_STATES}
     if len(rows) <= 1:
         return {
-            "fp_effective_deadlock": 0,
-            "is_deadlock": False,
-            "deadlock_type": None,
-            "first_effective_deadlock_ns": None,
             "observed_stall_s": 0.0,
             "observed_stall_legacy_v002_s": 0.0,
-            "intentional_wait_s": 0.0,
-            "temporary_blockage_s": 0.0,
-            "stagnation_s": 0.0,
-            "oscillation_s": 0.0,
-            "deadlock_s": 0.0,
-            "moving_progress_s": 0.0,
-            "state_durations_s": empty_durations,
-            "state_tick_counts": empty_counts,
             "longest_low_speed_streak_s": 0.0,
-            "longest_progress_freeze_s": 0.0,
-            "wait_events": [],
-            "state_events": [],
-            "per_tick_states": [],
             "measured_duration_s": 0.0,
-            "calibration_status": config.calibration_status,
-            "standing_still_sufficient_for_deadlock": False,
         }
 
-    eff_radii = radii or {"robot": 0.18}
-    robot_radius_m = float(eff_radii.get("robot", 0.18))
-    win_ticks = max(2, round(config.progress_window_s / dt_s))
-
-    low_speed_streak = 0
-    longest_low_speed = 0
     observed_stall_ticks = 0
     legacy_stall_ticks = 0
-
-    best_goal_dist = dist(rows[0]["robot"]["xy"], robot_goal_xy)
-    progress_freeze_streak = 0
-    longest_progress_freeze = 0
-
-    temp_blockage_streak = 0
-    mutual_standoff_streak = 0
-    stagnation_streak = 0
-    oscillation_streak = 0
-
-    fp_effective = 0
-    first_effective_ns: int | None = None
-    deadlock_type: str | None = None
-
-    state_counts: dict[str, int] = {st: 0 for st in ALL_INTERACTION_STATES}
-    per_tick_states: list[dict[str, Any]] = []
-    state_events: list[dict[str, Any]] = []
-
-    xy_history: list[tuple[float, float]] = [
-        (float(rows[0]["robot"]["xy"][0]), float(rows[0]["robot"]["xy"][1]))
-    ]
-    vel_history: list[tuple[float, float]] = [
-        (float(rows[0]["robot"]["velocity"][0]), float(rows[0]["robot"]["velocity"][1]))
-    ]
-    goal_dist_history: list[float] = [best_goal_dist]
-
-    cur_event_state: str | None = None
-    cur_event_start_ns = 0
-    cur_event_ticks = 0
-
-    def _close_state_event(end_ns: int, resumed: bool) -> None:
-        nonlocal cur_event_state, cur_event_ticks
-        if cur_event_state is None or cur_event_ticks == 0:
-            return
-        state_events.append(
-            {
-                "state": cur_event_state,
-                "start_ns": cur_event_start_ns,
-                "end_ns": end_ns,
-                "duration_s": round(cur_event_ticks * dt_s, 6),
-                "resumed_progress": resumed,
-            }
-        )
-        cur_event_state = None
-        cur_event_ticks = 0
+    low_speed_streak = 0
+    longest_low_speed = 0
 
     for row in rows[1:]:
-        t_ns = int(row["time_ns"])
-        rx, ry = float(row["robot"]["xy"][0]), float(row["robot"]["xy"][1])
         rvx, rvy = float(row["robot"]["velocity"][0]), float(row["robot"]["velocity"][1])
         spd = hypot(rvx, rvy)
-        rem = hypot(rx - robot_goal_xy[0], ry - robot_goal_xy[1])
-
-        xy_history.append((rx, ry))
-        vel_history.append((rvx, rvy))
-        goal_dist_history.append(rem)
-
-        if (best_goal_dist - rem) > config.progress_eps_m:
-            best_goal_dist = rem
-            progress_freeze_streak = 0
-        else:
-            progress_freeze_streak += 1
-            longest_progress_freeze = max(longest_progress_freeze, progress_freeze_streak)
-
         if spd < config.legacy_stall_speed_mps:
             legacy_stall_ticks += 1
-        is_low_speed = spd < config.observed_stall_speed_mps
-        if is_low_speed:
+        if spd < config.observed_stall_speed_mps:
             observed_stall_ticks += 1
             low_speed_streak += 1
             longest_low_speed = max(longest_low_speed, low_speed_streak)
         else:
             low_speed_streak = 0
 
-        # Rolling window progress & oscillation diagnostics
-        w_start = max(0, len(xy_history) - 1 - win_ticks)
-        window_xy = xy_history[w_start:]
-        window_vel = vel_history[w_start:]
-        window_path_m = sum(dist(a, b) for a, b in pairwise(window_xy))
-        net_disp_m = dist(window_xy[0], window_xy[-1])
-        net_goal_progress_m = goal_dist_history[w_start] - rem
-
-        reversals = 0
-        prev_nz: tuple[float, float] | None = None
-        for vx_i, vy_i in window_vel:
-            if hypot(vx_i, vy_i) >= config.observed_stall_speed_mps:
-                if prev_nz is not None and (vx_i * prev_nz[0] + vy_i * prev_nz[1]) < -1e-4:
-                    reversals += 1
-                prev_nz = (vx_i, vy_i)
-
-        efficiency = (net_disp_m / window_path_m) if window_path_m > 1e-6 else 1.0
-        oscillation_detected = (
-            window_path_m >= config.oscillation_min_path_m
-            and net_goal_progress_m < config.oscillation_max_net_progress_m
-            and (
-                reversals >= config.oscillation_min_reversals
-                or efficiency < config.oscillation_max_efficiency_ratio
-            )
-        )
-
-        # Core D15a physical criteria: safe action existence & real human conflict
-        safe_action_avail = _safe_progress_action_available(
-            row,
-            robot_goal_xy=robot_goal_xy,
-            robot_radius_m=robot_radius_m,
-            radii=eff_radii,
-            cfg=config,
-            collision=collision,
-        )
-        human_conflict, humans_moving, humans_stalled = _human_conflict_context(
-            row,
-            robot_goal_xy=robot_goal_xy,
-            robot_radius_m=robot_radius_m,
-            radii=eff_radii,
-            cfg=config,
-        )
-        policy_yield_signal = bool(row.get("intentional_wait", False)) or (
-            row.get("safety_override_reason")
-            in (
-                "human_proximity_shield",
-                "lidar_proximity_shield",
-                "infeasible_all_candidates_blocked",
-            )
-        )
-
-        making_progress = (
-            not is_low_speed
-            and not oscillation_detected
-            and (
-                net_goal_progress_m >= config.progress_eps_m
-                or len(xy_history) <= 4
-                or progress_freeze_streak < win_ticks // 2
-            )
-        )
-
-        tick_state: InteractionState
-        if making_progress:
-            tick_state = "moving_progress"
-            temp_blockage_streak = 0
-            mutual_standoff_streak = 0
-            stagnation_streak = 0
-            oscillation_streak = 0
-        elif oscillation_detected:
-            oscillation_streak += 1
-            temp_blockage_streak = 0
-            mutual_standoff_streak = 0
-            stagnation_streak = 0
-            if (
-                not resolved_goal_safely
-                and oscillation_streak * dt_s >= config.oscillation_escalation_s - 1e-12
-            ):
-                tick_state = "deadlock"
-                fp_effective = 1
-                if first_effective_ns is None:
-                    first_effective_ns = t_ns
-                if deadlock_type is None:
-                    deadlock_type = "oscillation_deadlock"
-            else:
-                tick_state = "oscillation"
-        elif human_conflict and humans_moving:
-            # Real human conflict with actively moving/clearing human(s):
-            # Intentional wait is NEVER capped at 12 s and NEVER restricted to 4.0 m!
-            tick_state = "intentional_wait"
-            temp_blockage_streak = 0
-            mutual_standoff_streak = 0
-            stagnation_streak = 0
-            oscillation_streak = 0
-        elif (human_conflict and humans_stalled and not humans_moving) or not safe_action_avail:
-            # Passage is blocked and conflicting human(s) are NOT moving/clearing.
-            # Transiently -> temporary_blockage; persistent without resolution -> deadlock.
-            temp_blockage_streak += 1
-            if human_conflict and humans_stalled:
-                mutual_standoff_streak += 1
-            else:
-                mutual_standoff_streak = 0
-            stagnation_streak = 0
-            oscillation_streak = 0
-            if (
-                not resolved_goal_safely
-                and mutual_standoff_streak * dt_s
-                >= config.mutual_standoff_escalation_s - 1e-12
-            ):
-                tick_state = "deadlock"
-                fp_effective = 1
-                if first_effective_ns is None:
-                    first_effective_ns = t_ns
-                if deadlock_type is None:
-                    deadlock_type = "mutual_standoff_deadlock"
-            elif (
-                not resolved_goal_safely
-                and temp_blockage_streak * dt_s
-                >= config.temporary_blockage_escalation_s - 1e-12
-            ):
-                tick_state = "deadlock"
-                fp_effective = 1
-                if first_effective_ns is None:
-                    first_effective_ns = t_ns
-                if deadlock_type is None:
-                    deadlock_type = "persistent_blockage_deadlock"
-            else:
-                tick_state = "temporary_blockage"
-        elif policy_yield_signal and human_conflict:
-            # Policy actively yielding for a detected conflict even before velocity threshold.
-            tick_state = "intentional_wait"
-            stagnation_streak = 0
-            oscillation_streak = 0
-        else:
-            # Safe action EXISTS and NO human conflict blocks the robot, yet zero goal progress.
-            stagnation_streak += 1
-            temp_blockage_streak = 0
-            mutual_standoff_streak = 0
-            oscillation_streak = 0
-            if (
-                not resolved_goal_safely
-                and stagnation_streak * dt_s >= config.stagnation_escalation_s - 1e-12
-            ):
-                tick_state = "deadlock"
-                fp_effective = 1
-                if first_effective_ns is None:
-                    first_effective_ns = t_ns
-                if deadlock_type is None:
-                    deadlock_type = "stagnation_deadlock"
-            else:
-                tick_state = "stagnation"
-
-        state_counts[tick_state] += 1
-        if tick_state != cur_event_state:
-            _close_state_event(t_ns, resumed=(tick_state == "moving_progress"))
-            cur_event_state = tick_state
-            cur_event_start_ns = t_ns
-            cur_event_ticks = 1
-        else:
-            cur_event_ticks += 1
-
-        per_tick_states.append(
-            {
-                "time_ns": t_ns,
-                "speed_mps": round(spd, 6),
-                "state": tick_state,
-                "is_deadlock": bool(tick_state == "deadlock"),
-                "safe_action_available": safe_action_avail,
-                "human_conflict_active": human_conflict,
-                "blocking_humans_moving": humans_moving,
-                "net_goal_progress_m": round(net_goal_progress_m, 6),
-                "oscillation_detected": oscillation_detected,
-                "low_speed_streak_s": round(low_speed_streak * dt_s, 6),
-            }
-        )
-
-    _close_state_event(int(rows[-1]["time_ns"]), resumed=resolved_goal_safely)
-
-    state_durations = {
-        st: round(state_counts[st] * dt_s, 6) for st in ALL_INTERACTION_STATES
-    }
-    wait_events = [
-        ev
-        for ev in state_events
-        if ev["state"] in ("intentional_wait", "temporary_blockage", "stagnation", "oscillation", "deadlock")
-    ]
-
     return {
-        "fp_effective_deadlock": fp_effective,
-        "is_deadlock": bool(fp_effective),
-        "deadlock_type": deadlock_type,
-        "first_effective_deadlock_ns": first_effective_ns,
         "observed_stall_s": round(observed_stall_ticks * dt_s, 6),
         "observed_stall_legacy_v002_s": round(legacy_stall_ticks * dt_s, 6),
-        "intentional_wait_s": state_durations["intentional_wait"],
-        "temporary_blockage_s": state_durations["temporary_blockage"],
-        "stagnation_s": state_durations["stagnation"],
-        "oscillation_s": state_durations["oscillation"],
-        "deadlock_s": state_durations["deadlock"],
-        "moving_progress_s": state_durations["moving_progress"],
-        "state_durations_s": state_durations,
-        "state_tick_counts": state_counts,
         "longest_low_speed_streak_s": round(longest_low_speed * dt_s, 6),
-        "longest_progress_freeze_s": round(longest_progress_freeze * dt_s, 6),
-        "wait_events": wait_events,
-        "state_events": state_events,
-        "per_tick_states": per_tick_states,
         "measured_duration_s": round((len(rows) - 1) * dt_s, 6),
-        "calibration_status": config.calibration_status,
-        "standing_still_sufficient_for_deadlock": False,
     }
 
 
@@ -1326,7 +866,7 @@ def evaluate_p5_episode(
     robot_footprint_xy_m: Sequence[Sequence[float]] | None = None,
     scenario_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Full TASK 09.10 P5 episode evaluation (D14 SC/Soft-Hard, D15a 5-state, D15b PSC/DH_min)."""
+    """Full TASK 09.10 P5 episode evaluation (collision HC/WC/SC, Soft/Hard Timeout, D15b PSC/DH_min, Kirby+Vega narrow-space PSC)."""
     dt_ns = int(timing["robot_control_dt_ns"])
     phys_dt_ns = int(timing["physics_dt_ns"])
     dt_s = dt_ns / NS_PER_SECOND
@@ -1458,19 +998,10 @@ def evaluate_p5_episode(
         and not robot_overlap
         and not human_overlap
         and not hard_timeout_hit
-        and end_reason != "deadlock_freezing"
     )
 
-    # 4. Run D15a 5-state interaction classifier, motion stats, and social metrics.
-    wait_analysis = analyze_wait_and_deadlock(
-        rows,
-        robot_goal_xy=robot_goal,
-        dt_s=dt_s,
-        config=protocol,
-        radii=radii,
-        collision=collision,
-        resolved_goal_safely=resolved_goal_safely,
-    )
+    # 4. Run kinematic stall stats, motion stats, D15b social metrics, and Kirby+Vega narrow-space PSC.
+    stall_stats = _compute_stall_diagnostics(rows, dt_s=dt_s, config=protocol)
     motion = _vector_motion_stats(rows, dt_s)
     social = _social_and_interaction_events(
         rows,
@@ -1480,8 +1011,29 @@ def evaluate_p5_episode(
         robot_contact_ticks_ns=robot_contact_ticks_ns,
         robot_footprint_xy_m=robot_footprint_xy_m,
     )
+    ns_evaluator = NarrowSpacePSCEvaluator(
+        collision=collision,
+        robot_radius_m=float(radii.get("robot", 0.18)),
+        human_radius_m=float(
+            next(
+                (val for key, val in radii.items() if key != "robot"),
+                0.25,
+            )
+        ),
+        dt_s=dt_s,
+        config=protocol.narrow_space_psc,
+    )
+    for row in rows[1:]:
+        ns_evaluator.step(
+            row["robot"]["xy"],
+            row["robot"]["velocity"],
+            row["humans"],
+            radii=radii,
+        )
+    narrow_space_psc = ns_evaluator.summarize()
+    social["narrow_space_psc"] = narrow_space_psc
 
-    # 5. Outcome classification (SUCCESS vs DELAYED_SUCCESS vs TIMEOUT vs COLLISION vs DEADLOCK).
+    # 5. Outcome classification: ONLY collision (HC, WC/SC) and Hard Timeout count as failure cases.
     soft_timeout_exceeded = bool(
         eff_soft_ns is not None and simulated_duration_ns > eff_soft_ns
     )
@@ -1491,7 +1043,6 @@ def evaluate_p5_episode(
         delayed_s: int | None = None
         hard_c: int | None = None
         hard_to: int | None = None
-        hard_fp_eff: int | None = None
         mission_outcome: MissionOutcome = "NOT_EVALUABLE_RUNTIME_FAILED"
         p5_outcome_label: P5OutcomeLabel = "INVALID_INFRA"
         timeout_tier = "invalid_infra"
@@ -1502,7 +1053,6 @@ def evaluate_p5_episode(
         delayed_s = None
         hard_c = c_total
         hard_to = int(hard_timeout_hit)
-        hard_fp_eff = int(wait_analysis["fp_effective_deadlock"])
         mission_outcome = "NOT_EVALUABLE_SENSOR_INVALID"
         p5_outcome_label = "INVALID_SENSOR"
         timeout_tier = "invalid_sensor"
@@ -1510,15 +1060,7 @@ def evaluate_p5_episode(
     else:
         hard_c = c_total
         hard_to = int(hard_timeout_hit)
-        hard_fp_eff = int(
-            0
-            if resolved_goal_safely
-            else (
-                wait_analysis["fp_effective_deadlock"]
-                or end_reason == "deadlock_freezing"
-            )
-        )
-        goal_safe = resolved_goal_safely and hard_fp_eff == 0
+        goal_safe = resolved_goal_safely
         hard_s = 1 if goal_safe else 0
         if has_robot_contact or robot_overlap or end_reason == "robot_contact":
             standard_s = 0
@@ -1526,13 +1068,6 @@ def evaluate_p5_episode(
             mission_outcome = "POLICY_SAFETY_FAILURE"
             p5_outcome_label = "COLLISION"
             timeout_tier = "terminated_by_collision"
-            result_label = "FAIL"
-        elif hard_fp_eff == 1:
-            standard_s = 0
-            delayed_s = 0
-            mission_outcome = "POLICY_DEADLOCK_FAILURE"
-            p5_outcome_label = "DEADLOCK"
-            timeout_tier = "terminated_by_deadlock"
             result_label = "FAIL"
         elif hard_to == 1:
             standard_s = 0
@@ -1635,7 +1170,7 @@ def evaluate_p5_episode(
         "valid_prefix_ticks": valid_prefix_ticks,
         "post_terminal_states_fabricated": False,
         "window_policy_note": (
-            "Valid collision/deadlock/timeout episodes keep all causal prefix ticks up to terminal; "
+            "Valid collision/timeout episodes keep all causal prefix ticks up to terminal; "
             "quarantined episodes are excluded from clean training shards."
         ),
     }
@@ -1659,7 +1194,7 @@ def evaluate_p5_episode(
         "data_validity_status": data_validity,
         "quarantine_reasons": quarantine_reasons,
         "valid_window_eligibility": valid_window_eligibility,
-        # P5 canonical evaluation_summary block (D14, D15a, D15b)
+        # P5 canonical evaluation_summary block (only HC, WC/SC, TIMEOUT count as failed)
         "evaluation_summary": {
             "success": hard_s,
             "standard_success": standard_s,
@@ -1671,19 +1206,20 @@ def evaluate_p5_episode(
             "human_collisions_hc": hc_episodes,
             "timeout": hard_to,
             "soft_timeout_exceeded": int(soft_timeout_exceeded) if hard_s is not None else None,
-            "deadlock_fp_effective": hard_fp_eff,
-            "stalled_time_st_s": wait_analysis["observed_stall_s"],
-            "intentional_wait_s": wait_analysis["intentional_wait_s"],
-            "temporary_blockage_s": wait_analysis["temporary_blockage_s"],
-            "stagnation_s": wait_analysis["stagnation_s"],
-            "oscillation_s": wait_analysis["oscillation_s"],
-            "deadlock_s": wait_analysis["deadlock_s"],
+            "stalled_time_st_s": stall_stats["observed_stall_s"],
             "stl_value": None,
             "stl_status": protocol.stl_status,
             "path_length_m": pl_m,
             "spl": spl_block["value"],
             "plr": plr_block["value"],
             "personal_space_compliance_psc": psc_value,
+            "intimate_space_compliance_isc": narrow_space_psc["ISC"],
+            "psc_adapt": narrow_space_psc["PSC_adapt"],
+            "psc_active": narrow_space_psc["PSC_active"],
+            "psc_classic_1_2m": narrow_space_psc["PSC_classic_1.2m"],
+            "pii_s": narrow_space_psc["PII_sec"],
+            "min_surf_dist_m": narrow_space_psc["Min_Surf_Dist_m"],
+            "passing_speed_mps": narrow_space_psc["Passing_Speed_mps"],
             "dh_min_m": social["dh_min"]["value_m"],
             "min_human_center_distance_m": social["dh_min"]["min_center_distance_m"],
             "min_human_edge_clearance_m": social["dh_min"]["min_edge_clearance_m"],
@@ -1699,6 +1235,8 @@ def evaluate_p5_episode(
         # Detailed provenance, precedence, Soft/Hard timeouts, units & denominators
         "termination": {
             "end_reason": end_reason,
+            "goal_tolerance_mode": protocol.goal_tolerance_mode,
+            "goal_tolerance_formula": protocol.goal_tolerance_formula,
             "goal_tolerance_m": protocol.goal_tolerance_m,
             "goal_comparison": protocol.goal_comparison,
             "final_goal_distance_m": final_goal_dist_m,
@@ -1717,6 +1255,7 @@ def evaluate_p5_episode(
             "hard_timeout_s": round(eff_hard_ns / NS_PER_SECOND, 6) if eff_hard_ns is not None else None,
             "timeout_tier": timeout_tier,
             "timeout_budgets": budgets,
+            "allowed_failure_end_reasons": list(protocol.allowed_failure_end_reasons),
         },
         "contacts": {
             "substep_samples": {
@@ -1740,7 +1279,7 @@ def evaluate_p5_episode(
             "human_physics_valid": human_physics_valid,
             "robot_physical_overlap": robot_overlap,
         },
-        "wait_and_deadlock": wait_analysis,
+        "stall_diagnostics": stall_stats,
         "quality_metrics": {
             "spl": spl_block,
             "plr": plr_block,
@@ -1750,10 +1289,5 @@ def evaluate_p5_episode(
         "interaction_events": {
             "near_miss_events": social["near_miss_events"],
             "passage_opening_events": social["passage_opening_events"],
-            "wait_events": wait_analysis["wait_events"],
-            "state_events": wait_analysis["state_events"],
-            "state_durations_s": wait_analysis["state_durations_s"],
-            "deadlock_detected": bool(hard_fp_eff),
-            "deadlock_type": wait_analysis["deadlock_type"] if hard_fp_eff else None,
         },
     }

@@ -242,12 +242,15 @@ def test_motion_formula_and_unavailable_values():
 def test_safety_timeout_and_valid_intentional_wait():
     rows = [row(i, 0, wait=i <= 20) for i in range(122)]
     result = metrics(rows, end_reason="time_budget")
-    assert result["hard"] == {"S": False, "C": 0, "TO": True, "FP": 1}
+    assert result["hard"] == {"S": False, "C": 0, "TO": True}
     assert result["outcome"] == "TIMEOUT" and result["episode_task_pass"] is False
     assert result["quality"]["longest_robot_progress_freeze_s"] == pytest.approx(5.05)
-    assert metrics(rows[:120], end_reason="time_budget")["hard"]["FP"] == 0
+    # Reaching goal safely after standing still > 5 s STILL passes (no deadlock/FP failure).
+    reached = metrics([*rows, row(122, 2.0, speed=0.4)], end_reason="goal_reached")
+    assert reached["hard"] == {"S": True, "C": 0, "TO": False}
+    assert reached["episode_task_pass"] is True and reached["outcome"] == "TASK_SUCCESS"
     bad = metrics([], end_reason=None, infra_valid=False)
-    assert bad["hard"] == dict.fromkeys(("S", "C", "TO", "FP"))
+    assert bad["hard"] == dict.fromkeys(("S", "C", "TO"))
     assert bad["outcome"] == "INVALID_INFRA" and bad["quality"] is None
     near = metrics(
         [row(0, 0, human=0.49), row(1, 0, human=0.48), row(2, 1, human=0.48)]

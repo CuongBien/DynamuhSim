@@ -91,7 +91,7 @@ def _compose_nav_config(
         f"simulation.observation_sensors={sensors_list}",
         "simulation.human_visuals=proxy",
         f"experiments.duration_ns={duration_ns}",
-        "experiments.goal_tolerance_m=0.30",
+        "experiments.goal_tolerance_m=0.33154018",
         "experiments.terminate_on_contact=true",
     ]
     if not include_depth:

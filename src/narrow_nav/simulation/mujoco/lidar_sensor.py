@@ -30,20 +30,32 @@ class Lidar2DCapture:
             (np.cos(angles), np.sin(angles), np.zeros_like(angles))
         )
         # Group 0: floor, Group 1: static walls/obstacles, Group 3: physical human colliders.
-        # Group 2 (robot collision/housing) is excluded when exclude_robot_self_geoms=True so
-        # rays originate cleanly inside the scanner housing without hitting the mount shell.
+        # Always exclude the scanner's own body (`base_scan`) so rays originate cleanly inside
+        # the LiDAR housing. When `exclude_robot_self_geoms=False`, Group 2 is enabled so robot
+        # structural pillars (e.g. the four 4 mm camera mast rods crossing the scan plane) cast
+        # physically accurate blind zones; with `mask_robot_self_hits=True`, those blocked rays
+        # are masked to invalid/no-return (0.0, valid=False) like ROS laser_filters.
+        self._lidar_body_id = int(model.site_bodyid[self._site_id])
+        self._robot_root_body_id = int(model.body_rootid[self._lidar_body_id])
+        self._robot_self_geom_ids = np.array(
+            [
+                geom_id
+                for geom_id in range(model.ngeom)
+                if int(model.body_rootid[int(model.geom_bodyid[geom_id])])
+                == self._robot_root_body_id
+                and int(model.geom_bodyid[geom_id]) != self._lidar_body_id
+            ],
+            dtype=np.int32,
+        )
         self._geomgroup = np.array(
             [1, 1, 0 if profile.exclude_robot_self_geoms else 1, 1, 0, 0],
             dtype=np.uint8,
         )
-        self._body_exclude = (
-            int(model.site_bodyid[self._site_id])
-            if profile.exclude_robot_self_geoms
-            else -1
-        )
+        self._body_exclude = self._lidar_body_id
         self._geomid = np.empty(profile.num_rays, dtype=np.int32)
         self._dist = np.empty(profile.num_rays, dtype=np.float64)
         self.last_hit_geom_ids: tuple[int, ...] = ()
+        self.last_self_occluded_ray_indices: tuple[int, ...] = ()
 
     def capture(
         self, model: mujoco.MjModel, data: mujoco.MjData, time_ns: int
@@ -67,8 +79,17 @@ class Lidar2DCapture:
             self.profile.max_range_m,
         )
         self.last_hit_geom_ids = tuple(int(g) for g in self._geomid)
+        if not self.profile.exclude_robot_self_geoms and self._robot_self_geom_ids.size:
+            self_hit_mask = np.isin(self._geomid, self._robot_self_geom_ids)
+        else:
+            self_hit_mask = np.zeros(self.profile.num_rays, dtype=bool)
+        self.last_self_occluded_ray_indices = tuple(
+            int(i) for i in np.flatnonzero(self_hit_mask)
+        )
 
         raw = np.where(self._geomid >= 0, self._dist, -1.0)
+        if self.profile.mask_robot_self_hits and self_hit_mask.any():
+            raw = np.where(self_hit_mask, -1.0, raw)
         clean_ranges, clean_valid = self.noise.clean(raw)
         measured_ranges, measured_valid = self.noise.apply(clean_ranges)
         index = time_ns // self.profile.period_ns

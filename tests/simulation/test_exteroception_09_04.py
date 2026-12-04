@@ -2,7 +2,7 @@
 
 import json
 import os
-from math import hypot
+from math import cos, hypot, radians
 from pathlib import Path
 from time import perf_counter
 
@@ -106,16 +106,16 @@ def test_t01_depth_128x160_shape_and_transformed_intrinsics():
 
 
 def test_t02_known_plane_depth_and_range_clipping(egl):
-    """T02: Optical depth matches a known flat wall at Z=2.0 m and clips <0.30 m / >6.0 m."""
-    # corridor_090 east_end wall sits at x = +15.0 m. Camera optical centre is at robot_x - 0.042 + 0.015 = robot_x - 0.027 m.
-    # Place robot at x = 13.027 m facing +X (yaw=0) so camera-to-wall optical Z = 2.000 m!
+    """T02: Optical depth matches a known flat wall at dx=2.0 m (+5 deg pitch) and clips <0.30 m / >6.0 m."""
+    # corridor_090 east_end wall sits at x = +15.0 m. Camera optical centre is centered at (robot_x, robot_y, 0.50 m)
+    # with +5 deg upward pitch, so at robot_x = 13.0 m the principal ray optical Z to x = 15.0 m is 2.0 / cos(5 deg).
     # Move human far behind robot so the front plane is completely unobstructed.
     cfg = compose_config(
         overrides=(
             *_P22_SCENE,
             "sensors.depth.noise.enabled=false",
             "sensors.depth.latency_ns=0",
-            "scenarios.robot.initial_pose=[13.027,0.0,0.0]",
+            "scenarios.robot.initial_pose=[13.0,0.0,0.0]",
             "scenarios.robot.goal=[10.0,0.0]",
             "scenarios.humans.0.initial_pose=[5.0,0.0,0.0]",
             "scenarios.humans.0.goal=[-5.0,0.0]",
@@ -131,10 +131,11 @@ def test_t02_known_plane_depth_and_range_clipping(egl):
         mask = np.array(depth_sample.payload.valid_mask, dtype=bool).reshape(128, 160)
         clean_arr = np.array(clean_frame.payload.values, dtype=np.float32).reshape(128, 160)
 
+        expected_center_z = 2.0 / cos(radians(5.0))
         center_z = float(arr[64, 80])
         assert mask[64, 80]
-        assert center_z == pytest.approx(2.0, abs=0.01)
-        assert float(clean_arr[64, 80]) == pytest.approx(2.0, abs=0.01)
+        assert center_z == pytest.approx(expected_center_z, abs=0.01)
+        assert float(clean_arr[64, 80]) == pytest.approx(expected_center_z, abs=0.01)
     finally:
         engine.close()
 
@@ -144,7 +145,7 @@ def test_t02_known_plane_depth_and_range_clipping(egl):
             *_P22_SCENE,
             "sensors.depth.noise.enabled=false",
             "sensors.depth.latency_ns=0",
-            "scenarios.robot.initial_pose=[14.78,0.0,0.0]",  # Z = 0.247 m < 0.30 m -> clipped!
+            "scenarios.robot.initial_pose=[14.75,0.0,0.0]",  # Z ~ 0.251 m < 0.30 m -> clipped!
             "scenarios.robot.goal=[10.0,0.0]",
             "scenarios.humans.0.initial_pose=[5.0,0.0,0.0]",
             "scenarios.humans.0.goal=[-5.0,0.0]",
@@ -165,9 +166,9 @@ def test_t02_known_plane_depth_and_range_clipping(egl):
     _emit(
         "t02_known_plane_z",
         {
-            "expected_plane_z_m": 2.0,
+            "expected_plane_z_m": expected_center_z,
             "measured_center_z_m": center_z,
-            "abs_error_m": abs(center_z - 2.0),
+            "abs_error_m": abs(center_z - expected_center_z),
             "sub_min_z_clipped_to_zero": True,
         },
     )
@@ -232,12 +233,18 @@ def test_t04_disparity_and_lidar_noise_dropout_statistics():
         rms_by_z[str(z)] = float(np.sqrt(np.mean((noisy[mask] - z) ** 2)))
     assert rms_by_z["4.0"] > 10.0 * rms_by_z["1.0"]
 
-    # LiDAR statistical check over 500 scans of a 3.0 m ring (180,000 rays)
+    # LiDAR statistical check over 500 scans of a 3.0 m ring (250,000 rays for RPLIDAR C1M1)
+    assert lidar_cfg.id == "rplidar_c1m1"
+    assert lidar_cfg.hardware_reference == "slamtec_rplidar_c1m1_dtof_8m"
+    assert lidar_cfg.num_rays == 500
+    assert lidar_cfg.min_range_m == pytest.approx(0.05)
+    assert lidar_cfg.max_range_m == pytest.approx(8.0)
+    assert lidar_cfg.noise.range_sigma_m == pytest.approx(0.015)
     l_model = LidarNoiseModel(lidar_cfg)
     l_model.reset(90404)
-    clean_ring = np.full((360,), 3.0, dtype=np.float32)
+    clean_ring = np.full((lidar_cfg.num_rays,), 3.0, dtype=np.float32)
     errors, valid_counts = [], 0
-    total_rays = 500 * 360
+    total_rays = 500 * lidar_cfg.num_rays
     for _ in range(500):
         meas, mask = l_model.apply(clean_ring)
         assert np.all(meas[~mask] == 0.0)
@@ -248,6 +255,18 @@ def test_t04_disparity_and_lidar_noise_dropout_statistics():
     emp_dropout = 1.0 - valid_counts / total_rays
     assert emp_sigma == pytest.approx(lidar_cfg.noise.range_sigma_m, abs=0.001)
     assert emp_dropout == pytest.approx(lidar_cfg.noise.dropout_probability, abs=0.003)
+
+    # Verify 0.05 m blind zone and 8.0 m max-range cap strictly clip out-of-range readings.
+    probe = np.full((lidar_cfg.num_rays,), 4.0, dtype=np.float32)
+    probe[0] = 0.04   # inside 0.05 m blind zone -> invalid
+    probe[1] = 0.06   # just beyond 0.05 m blind zone -> valid
+    probe[2] = 7.90   # within 8.0 m cap -> valid
+    probe[3] = 8.50   # beyond 8.0 m cap (even though hardware white max is 12 m) -> invalid!
+    clean_probe, clean_mask = l_model.clean(probe)
+    assert not clean_mask[0] and clean_probe[0] == 0.0
+    assert clean_mask[1] and clean_probe[1] == pytest.approx(0.06)
+    assert clean_mask[2] and clean_probe[2] == pytest.approx(7.90)
+    assert not clean_mask[3] and clean_probe[3] == 0.0
 
     _emit(
         "t04_noise_statistics",
@@ -262,7 +281,7 @@ def test_t04_disparity_and_lidar_noise_dropout_statistics():
 
 
 def test_t05_lidar_360_angle_range_and_rotation_fixtures(egl):
-    """T05: Native MuJoCo 360-ray LiDAR measures exact walls at 0/90/180/270 deg and rotates cleanly."""
+    """T05: Native MuJoCo RPLIDAR C1M1 (500 rays, 0.72 deg, 8 m cap) measures walls at 0/90/180/270 deg."""
     cfg = compose_config(
         overrides=(
             *_P22_SCENE,
@@ -280,22 +299,83 @@ def test_t05_lidar_360_angle_range_and_rotation_fixtures(egl):
         scan = _slot(obs, "lidar").sample
         clean = engine.get_clean_lidar()[0]
         assert scan.frame_id == clean.frame_id == "base_scan"
-        assert scan.payload.shape == (360,)
+        assert scan.payload.shape == (500,)
         ranges = np.array(scan.payload.values, dtype=np.float32)
         valid = np.array(scan.payload.valid_mask, dtype=bool)
-        # base_scan_origin sits at (-13.0 + 0.065, 0.0, 0.20) = (-12.935, 0.0, 0.20)
-        # ray 0 (+X): east wall at +15 m -> 27.935 m > 12 m -> no-return (0.0, valid=False)
+        # base_scan_origin sits at (-13.0 + 0.070, 0.0, 0.20) = (-12.930, 0.0, 0.20)
+        # ray 0 (0 deg, +X): east wall at +15 m -> 27.930 m > 8.0 m cap -> no-return (0.0, valid=False)
         assert not valid[0] and ranges[0] == 0.0
-        # ray 90 (+Y): north wall at y=+0.45 m
-        assert valid[90] and ranges[90] == pytest.approx(0.45, abs=0.005)
-        # ray 270 (-Y): south wall at y=-0.45 m
-        assert valid[270] and ranges[270] == pytest.approx(0.45, abs=0.005)
-        # ray 180 (-X): west wall at x=-15.0 m -> 2.065 m
-        assert valid[180] and ranges[180] == pytest.approx(2.065, abs=0.005)
+        # ray 125 (90 deg, +Y): north wall at y=+0.45 m
+        assert valid[125] and ranges[125] == pytest.approx(0.45, abs=0.005)
+        # ray 375 (270 deg, -Y): south wall at y=-0.45 m
+        assert valid[375] and ranges[375] == pytest.approx(0.45, abs=0.005)
+        # ray 250 (180 deg, -X): west wall at x=-15.0 m -> 2.070 m
+        assert valid[250] and ranges[250] == pytest.approx(2.070, abs=0.005)
+        # Verify the 4 camera mast rods (d=4 mm, x=+/-0.010 m, y=+/-0.085 m) cast exact
+        # blind zones (12/500 rays) masked to 0.0 / valid=False like ROS laser_filters,
+        # while the 5.96 deg window between the two rods on each side stays clear!
+        expected_blind_rays = (
+            173, 174, 175,  # front-left rod:  [124.12, 126.32] deg
+            184, 185, 186,  # rear-left rod:   [132.28, 134.25] deg
+            314, 315, 316,  # rear-right rod:  [225.75, 227.72] deg
+            325, 326, 327,  # front-right rod: [233.68, 235.88] deg
+        )
+        for ray_idx in expected_blind_rays:
+            assert not valid[ray_idx] and ranges[ray_idx] == 0.0
+            assert not clean.payload.valid_mask[ray_idx] and clean.payload.values[ray_idx] == 0.0
+        for clear_between_idx in (177, 179, 181, 319, 321, 323):
+            assert valid[clear_between_idx] and ranges[clear_between_idx] > 0.5
     finally:
         engine.close()
 
-    # Rotate robot yaw = +pi/2: west wall (-X world) is now to robot's RIGHT (ray 270 in base_scan)!
+    # Verify disabling mask_robot_self_hits exposes raw physical hit ranges to the 4 rods (~0.102 m and ~0.115 m)
+    cfg_raw_rods = compose_config(
+        overrides=(
+            *_P22_SCENE,
+            "sensors.lidar.noise.enabled=false",
+            "sensors.lidar.mask_robot_self_hits=false",
+            "scenarios.robot.initial_pose=[-13.0,0.0,0.0]",
+            "scenarios.robot.goal=[12.0,0.0]",
+            "scenarios.humans.0.initial_pose=[13.0,0.0,-3.141592653589793]",
+            "scenarios.humans.0.goal=[-12.0,0.0]",
+        )
+    )
+    engine_raw = MuJoCoEngine()
+    try:
+        engine_raw.load(cfg_raw_rods)
+        obs_raw = engine_raw.reset(seed=90405)
+        raw_scan = _slot(obs_raw, "lidar").sample
+        # Center ray hitting front-left rod (d=0.1040 m - r=0.002 m = 0.1020 m)
+        assert raw_scan.payload.valid_mask[174]
+        assert float(raw_scan.payload.values[174]) == pytest.approx(0.1020, abs=0.003)
+        # Center ray hitting rear-left rod (d=0.1167 m - r=0.002 m = 0.1147 m)
+        assert raw_scan.payload.valid_mask[185]
+        assert float(raw_scan.payload.values[185]) == pytest.approx(0.1147, abs=0.003)
+    finally:
+        engine_raw.close()
+
+    # Verify 8.0 m max-range cap on MuJoCo native: west wall at 9.065 m is clipped, while 7.065 m is valid!
+    cfg_cap = compose_config(
+        overrides=(
+            *_P22_SCENE,
+            "sensors.lidar.noise.enabled=false",
+            "scenarios.robot.initial_pose=[-6.0,0.0,0.0]",
+            "scenarios.robot.goal=[12.0,0.0]",
+            "scenarios.humans.0.initial_pose=[13.0,0.0,-3.141592653589793]",
+            "scenarios.humans.0.goal=[-12.0,0.0]",
+        )
+    )
+    engine_cap = MuJoCoEngine()
+    try:
+        engine_cap.load(cfg_cap)
+        obs_cap = engine_cap.reset(seed=90405)
+        cap_scan = _slot(obs_cap, "lidar").sample
+        # West wall at x=-15.0 m -> distance 9.065 m > 8.0 m cap -> invalid!
+        assert not cap_scan.payload.valid_mask[250] and cap_scan.payload.values[250] == 0.0
+    finally:
+        engine_cap.close()
+
+    # Rotate robot yaw = +pi/2: west wall (-X world) is now to robot's LEFT (ray 125 in base_scan)!
     cfg_rot = compose_config(
         overrides=(
             *_P22_SCENE,
@@ -311,24 +391,26 @@ def test_t05_lidar_360_angle_range_and_rotation_fixtures(egl):
         engine_rot.load(cfg_rot)
         obs_rot = engine_rot.reset(seed=90405)
         r_rot = np.array(_slot(obs_rot, "lidar").sample.payload.values, dtype=np.float32)
-        # Robot facing +Y: front (ray 0) hits north wall at 0.45 - 0.065 = 0.385 m;
-        # back (ray 180) hits south wall at 0.45 + 0.065 = 0.515 m; left (ray 90) hits west wall at 2.000 m!
-        assert r_rot[0] == pytest.approx(0.385, abs=0.005)
-        assert r_rot[180] == pytest.approx(0.515, abs=0.005)
-        assert r_rot[90] == pytest.approx(2.000, abs=0.005)
+        # Robot facing +Y: front (ray 0) hits north wall at 0.45 - 0.070 = 0.380 m;
+        # back (ray 250) hits south wall at 0.45 + 0.070 = 0.520 m; left (ray 125) hits west wall at 2.000 m!
+        assert r_rot[0] == pytest.approx(0.380, abs=0.005)
+        assert r_rot[250] == pytest.approx(0.520, abs=0.005)
+        assert r_rot[125] == pytest.approx(2.000, abs=0.005)
     finally:
         engine_rot.close()
 
     _emit(
         "t05_lidar_angle_range",
         {
+            "num_rays": 500,
+            "max_range_m": 8.0,
             "yaw0_ray0_valid": bool(valid[0]),
-            "yaw0_ray90_m": float(ranges[90]),
-            "yaw0_ray180_m": float(ranges[180]),
-            "yaw0_ray270_m": float(ranges[270]),
-            "yaw90_ray0_m": float(r_rot[0]),
-            "yaw90_ray90_m": float(r_rot[90]),
-            "yaw90_ray180_m": float(r_rot[180]),
+            "yaw0_ray90deg_m": float(ranges[125]),
+            "yaw0_ray180deg_m": float(ranges[250]),
+            "yaw0_ray270deg_m": float(ranges[375]),
+            "yaw90_ray0deg_m": float(r_rot[0]),
+            "yaw90_ray90deg_m": float(r_rot[125]),
+            "yaw90_ray180deg_m": float(r_rot[250]),
         },
     )
 
@@ -353,8 +435,8 @@ def test_t06_lidar_dynamic_person_ray_hit_and_gt_clean_ref_integration(egl):
         engine.load(cfg)
         obs = engine.reset(seed=90406)
         r0 = float(_slot(obs, "lidar").sample.payload.values[0])
-        # Expected distance at t=0: (2.0 - (-2.0 + 0.065)) - 0.25 = 3.685 m
-        assert r0 == pytest.approx(3.685, abs=0.01)
+        # Expected distance at t=0: (2.0 - (-2.0 + 0.070)) - 0.25 = 3.680 m
+        assert r0 == pytest.approx(3.680, abs=0.01)
 
         # Advance 10 ticks (0.5 s) with robot stationary while ORCA human walks toward robot
         for _ in range(10):
@@ -363,7 +445,7 @@ def test_t06_lidar_dynamic_person_ray_hit_and_gt_clean_ref_integration(egl):
         r1 = float(_slot(obs, "lidar").sample.payload.values[0])
         h_pose = step.ground_truth.humans[0].pose
         r_pose = step.ground_truth.robot.pose
-        expected_r1 = hypot(h_pose.x - (r_pose.x + 0.065), h_pose.y - r_pose.y) - 0.25
+        expected_r1 = hypot(h_pose.x - (r_pose.x + 0.070), h_pose.y - r_pose.y) - 0.25
         assert r1 < r0 - 0.20
         assert r1 == pytest.approx(expected_r1, abs=0.02)
 

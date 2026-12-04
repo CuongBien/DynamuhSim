@@ -127,8 +127,8 @@ def _build_branch_sim_cfg(
             "wheel_encoder",
             "odometry",
         ]
-    raw["experiments"]["goal_tolerance_m"] = 0.30
-    raw["experiments"]["goal_strict_inequality"] = True
+    raw["experiments"]["goal_tolerance_m"] = 0.33154018
+    raw["experiments"]["goal_strict_inequality"] = False
     raw["experiments"]["terminate_on_contact"] = True
     if goal_override_xy is not None:
         raw["scenarios"]["robot"]["goal"] = goal_override_xy

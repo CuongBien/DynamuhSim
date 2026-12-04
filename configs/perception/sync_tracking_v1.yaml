@@ -49,16 +49,16 @@ extrinsics:
   depth_optical:
     parent_frame: robot_base
     child_frame: depth_optical
-    translation_m: [-0.027, 0.0, 0.50]
-    # Columns are +X_opt (right=-Y_base), +Y_opt (down=-Z_base), +Z_opt (forward=+X_base).
+    translation_m: [0.0, 0.0, 0.50]
+    # Columns are +X_opt (right=-Y_base), +Y_opt (down), +Z_opt (forward tilted +5 deg upward).
     rotation_matrix:
-      - [0.0, 0.0, 1.0]
+      - [0.0, 0.08715574274765817, 0.9961946980917455]
       - [-1.0, 0.0, 0.0]
-      - [0.0, -1.0, 0.0]
+      - [0.0, -0.9961946980917455, 0.08715574274765817]
   base_scan:
     parent_frame: robot_base
     child_frame: base_scan
-    translation_m: [0.065, 0.0, 0.20]
+    translation_m: [0.070, 0.0, 0.20]
     rotation_matrix:
       - [1.0, 0.0, 0.0]
       - [0.0, 1.0, 0.0]

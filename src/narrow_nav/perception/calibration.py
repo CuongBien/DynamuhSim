@@ -18,6 +18,7 @@ from narrow_nav.core.observations import SensorObservation
 from narrow_nav.core.types import ROBOT_BASE_FRAME, Pose2D
 from narrow_nav.core.validation import finite, identifier, integer, positive
 from narrow_nav.simulation.depth_config import (
+    DEFAULT_DEPTH_UPWARD_PITCH_DEG,
     DEPTH_FRAME_ID,
     DEPTH_OPTICAL_OFFSET_XY_M,
     DEPTH_SENSOR_ID,
@@ -47,12 +48,14 @@ DEFAULT_DEPTH_OPTICAL_TRANSLATION_M: tuple[float, float, float] = (
     *DEPTH_OPTICAL_OFFSET_XY_M,
     0.50,
 )
-DEFAULT_BASE_SCAN_TRANSLATION_M: tuple[float, float, float] = (0.065, 0.0, 0.20)
+DEFAULT_BASE_SCAN_TRANSLATION_M: tuple[float, float, float] = (0.070, 0.0, 0.20)
 DEFAULT_IMU_LINK_TRANSLATION_M: tuple[float, float, float] = (0.0, 0.0, 0.10)
 
 # Rotation mapping vectors from ROS/RealSense depth_optical (+X right, +Y down, +Z forward)
-# into robot_base (+X forward, +Y left, +Z up).
-DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION = depth_optical_rotation(0.0)
+# into robot_base (+X forward, +Y left, +Z up) at the default +5 deg upward mount pitch.
+DEPTH_OPTICAL_TO_ROBOT_BASE_ROTATION = depth_optical_rotation(
+    DEFAULT_DEPTH_UPWARD_PITCH_DEG
+)
 
 IDENTITY_ROTATION_3X3: tuple[tuple[float, float, float], ...] = (
     (1.0, 0.0, 0.0),
@@ -330,7 +333,11 @@ def build_mecanum_calibration(
         base_to_base_scan=ExtrinsicSE3(
             ROBOT_BASE_FRAME,
             LIDAR_FRAME_ID,
-            (0.065, 0.0, float(lidar_height_m)),
+            (
+                DEFAULT_BASE_SCAN_TRANSLATION_M[0],
+                DEFAULT_BASE_SCAN_TRANSLATION_M[1],
+                float(lidar_height_m),
+            ),
             IDENTITY_ROTATION_3X3,
         ),
         base_to_imu_link=ExtrinsicSE3(

@@ -489,8 +489,8 @@ def test_t04_calibration_transforms_projection_and_pointgoal_roundtrip() -> None
         hx_base = c * dx + s * dy
         hy_base = -s * dx + c * dy
         r_visual = 0.8 * 0.25
-        dist_h = hypot(hx_base - (-0.027), hy_base)
-        front_x = hx_base - r_visual * (hx_base - (-0.027)) / dist_h
+        dist_h = hypot(hx_base, hy_base)
+        front_x = hx_base - r_visual * hx_base / dist_h
         front_y = hy_base - r_visual * hy_base / dist_h
         u_h, v_h, z_h = robot_base_to_depth_pixel(
             np.array([front_x, front_y, 0.85], dtype=np.float64), bundle
@@ -518,10 +518,10 @@ def test_t04_calibration_transforms_projection_and_pointgoal_roundtrip() -> None
             np.asarray(clean_lidar0.payload.valid_mask, dtype=bool),
             bundle,
         )
-        assert l_pts.shape == (360, 2)
-        assert int(np.sum(l_mask)) > 300
-        # Ray 0 points straight along +X from base_scan_origin (x=+0.065).
-        assert abs(l_pts[0, 0] - (clean_lidar0.payload.values[0] + 0.065)) < 1e-12
+        assert l_pts.shape == (500, 2)
+        assert int(np.sum(l_mask)) > 400
+        # Ray 0 points straight along +X from base_scan_origin (x=+0.070).
+        assert abs(l_pts[0, 0] - (clean_lidar0.payload.values[0] + 0.070)) < 1e-12
         assert abs(l_pts[0, 1]) < 1e-12
 
         # Odom <-> robot_base roundtrip

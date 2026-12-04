@@ -1,25 +1,37 @@
 schema_version: 1
 profile_id: p5_protocol_v1
-# Versioned TASK 09.10 P5 termination, interaction-state & evaluation protocol.
-# Researcher-approved updates applied for:
-# - D14 (AC->SC, fixed v_ref, Soft/Hard Timeout)
-# - D15a (removal of literal v<0.05>5s->FP=1, 12s cap & 4.0m radius; replaced by
-#   5-state capability/conflict/progress classifier calibrated in Pilot Data Collection)
+# Versioned TASK 09.10 P5 termination & evaluation protocol.
+# Researcher-approved updates applied:
+# - Goal arrival tolerance: epsilon_g = sqrt(L^2 + W^2) (circumscribed circle diameter of the
+#   verified physical Mecanum footprint polygon: L = 0.24164 m, W = 0.22700 m -> 0.33154018 m,
+#   d <= epsilon_g).
+# - Failure & termination cases strictly limited to:
+#     (1) Human collision (HC),
+#     (2) Wall / static obstacle collision (WC + SC),
+#     (3) Hard Timeout (time_budget).
+#   All other situations continue collecting without early termination; all prior deadlock
+#   termination and deadlock evaluation/rate rules are removed.
+# - D14 (AC->SC, fixed v_ref, Soft alpha=2.0 / Hard alpha=3.0 Timeout)
 # - D15b (SocNavGym-adapted non-circular polygon-footprint PSC >= 0.45 m in [0,1],
 #   higher is better, not a PASS/FAIL gate or hard constraint; center-to-center DH_min
 #   with separate physical min_human_edge_clearance_m)
 # D15c (STL/PLR/jerk) remains pending researcher sign-off.
 provisional_pending_researcher_approval: true
 approval_status:
+  d03_goal_tolerance_footprint_diameter: approved_by_researcher
   d14_sc_and_soft_hard_timeout: approved_by_researcher
-  d15a_interaction_state_mechanism: approved_pending_pilot_calibration
+  d15a_deadlock_removed: approved_by_researcher
   d15b_psc_and_dh_min: approved_by_researcher
   d15c_stl_plr_jerk: pending_researcher_decision
 
 termination:
-  # D03 (RESOLVED_BY_SPEC): PBL6 P5 main condition dist(robot, goal) < 0.30 m.
-  goal_tolerance_m: 0.30
-  goal_comparison: strict_lt  # strict_lt (<) per PBL6 P5; legacy smoke uses <= 0.10 m
+  # Goal arrival: dist(robot, goal) <= epsilon_g = sqrt(L^2 + W^2), where L and W are
+  # the length and width of the verified physical Mecanum footprint polygon.
+  # L = 0.24164 m, W = 0.22700 m -> sqrt(0.24164^2 + 0.22700^2) = 0.331540177957... m.
+  goal_tolerance_mode: footprint_circumscribed_diameter
+  goal_tolerance_formula: sqrt(L^2 + W^2)
+  goal_tolerance_m: 0.33154018
+  goal_comparison: le  # dist(robot, goal) <= epsilon_g
   # Collision (WC, SC, or HC at any 2 ms substep) ALWAYS takes precedence over goal in same tick.
   terminate_on_contact: true
   contact_precedence_over_goal: true
@@ -29,43 +41,15 @@ termination:
   soft_timeout_factor: 2.0
   hard_timeout_factor: 3.0
   allowed_timeout_factors: [2.0, 3.0]
-  # D15a (APPROVED): Online deadlock termination uses capability/conflict/progress state classifier
-  # (NEVER literal v<0.05>5s alone, NEVER hard 12s cap on intentional_wait).
-  terminate_on_deadlock: true
+  # Deadlock termination & evaluation are strictly disabled: ONLY collision (HC, WC/SC) and
+  # Hard Timeout count as failure cases; all other states keep collecting without stopping.
+  terminate_on_deadlock: false
+  allowed_failure_end_reasons: [robot_contact, time_budget]
 
-interaction_state_classifier:
-  # D15a: Replaces literal (v<0.05 > 5s -> FP=1), max_intentional_wait_s=12.0s, and 4.0m radius.
-  # Thresholds below are initial engineering parameters to be validated & calibrated during
-  # Pilot Data Collection (especially ND doorway & MG multi-human) before schema lock.
-  calibration_status: pilot_calibration_required_before_schema_lock
-  primary_deadlock_metric: fp_effective_deadlock
-  standing_still_sufficient_for_deadlock: false
-  allow_intentional_wait_up_to_hard_timeout: true
-  # Speed thresholds for reporting ST and distinguishing low-speed/active human motion.
+stall_diagnostics:
+  # Purely kinematic low-speed duration logging (ST). NEVER terminates or fails an episode.
   observed_stall_speed_mps: 0.05
   legacy_stall_speed_mps: 0.02
-  human_moving_speed_mps: 0.05
-  # Safe-action existence check (offline GT / simulator-internal, NEVER exposed to policy).
-  safe_action_probe_speed_mps: 0.35
-  safe_action_lookahead_s: 0.85
-  safe_action_margin_m: 0.05
-  # Trajectory/corridor human conflict criteria (NO fixed 4.0 m radius cap).
-  conflict_ttc_horizon_s: 8.0
-  path_conflict_margin_m: 0.60
-  immediate_block_clearance_m: 0.60
-  # Rolling goal-progress & oscillation criteria.
-  progress_window_s: 3.0
-  progress_eps_m: 0.05
-  oscillation_min_path_m: 0.30
-  oscillation_max_net_progress_m: 0.08
-  oscillation_max_efficiency_ratio: 0.35
-  oscillation_min_reversals: 2
-  # Persistence windows for escalating non-resolving failure states into effective deadlock.
-  # Note: intentional_wait NEVER escalates to deadlock; if resolved within Hard Timeout -> SUCCESS/DELAYED_SUCCESS.
-  temporary_blockage_escalation_s: 5.0
-  mutual_standoff_escalation_s: 5.0
-  stagnation_escalation_s: 5.0
-  oscillation_escalation_s: 5.0
 
 contacts_and_events:
   # D14 (APPROVED): AC replaced by SC (Static Obstacle Collision); C = WC + SC + HC.
@@ -106,13 +90,27 @@ quality_metrics:
     - [-0.12082, 0.11350]
     - [-0.12082, -0.11350]
     - [0.12082, -0.11350]
+  # Narrow-space social navigation metrics: Kirby (2010) asymmetric Gaussian +
+  # Vega et al. (WAF 2018 / Sensors 2019) wall-adaptive variance contraction.
+  # Descriptive quality metrics ONLY (NEVER a PASS/FAIL gate or termination rule).
+  narrow_space_psc:
+    sigma_0_m: 0.80
+    k_vel_s_per_m: 0.50
+    side_ratio: 0.6666666666666666
+    rear_ratio: 0.50
+    tau_ps: 0.50
+    d_intimate_m: 0.25
+    r_classic_m: 1.20
+    v_stop_mps: 0.05
+    human_heading_min_speed_mps: 0.05
+    open_space_wall_clearance_m: 5.0
   # D15c (PENDING_RESEARCHER_DECISION — preserved intact without premature changes).
   spl_quality_grade_threshold: 0.75
   plr_formula: path_length_over_shortest_feasible_path
   stl_status: undefined_in_pbl6_spec_separate_from_st
 
 data_validity:
-  # Valid task failures (real collision, deadlock, timeout) are KEPT for dataset supervision.
+  # Valid task failures (real collision: HC/WC/SC, or timeout) are KEPT for dataset supervision.
   keep_valid_policy_failures: true
   quarantine_on_infra_crash: true
   quarantine_on_physics_anomaly: true

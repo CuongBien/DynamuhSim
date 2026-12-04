@@ -3,8 +3,7 @@
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from importlib.metadata import version
-from itertools import pairwise
-from math import atan2, cos, hypot, radians, sin
+from math import hypot
 from pathlib import Path
 from platform import python_version
 from subprocess import CalledProcessError, check_output
@@ -21,7 +20,6 @@ from narrow_nav.core.actions import (
     validate_human_requests,
 )
 from narrow_nav.core.errors import ConfigurationError, ContractError
-from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.metadata import EpisodeConfig, EpisodeMetadata
 from narrow_nav.core.observations import Observation, SensorObservation, SensorSlot
 from narrow_nav.core.protocols import (
@@ -93,9 +91,6 @@ _UNAVAILABLE_SENSORS = ("depth", "imu", "lidar", "odometry")
 _KNOWN_SENSORS = ("depth", "imu", "lidar", "odometry", "wheel_encoder")
 _STOP = Twist2D(0, 0, 0)
 _HUMAN_STOP = Velocity2D(0, 0)
-_DEADLOCK_PROBE_ANGLES_RAD: tuple[float, ...] = tuple(
-    radians(deg) for deg in (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0)
-)
 
 
 class RuntimeAdapter(SimulatorAdapter[BuiltWorld], Protocol):
@@ -120,14 +115,6 @@ class _Loaded:
     human_limits: HumanMotionLimits
     human_obstacles: tuple[Obstacle, ...]
     goal_strict_inequality: bool = False
-    terminate_on_deadlock: bool = False
-    deadlock_progress_window_ns: int = 3_000_000_000
-    deadlock_progress_eps_m: float = 0.05
-    deadlock_escalation_ns: int = 5_000_000_000
-    human_moving_speed_mps: float = 0.05
-    conflict_ttc_horizon_s: float = 8.0
-    path_conflict_margin_m: float = 0.60
-    immediate_block_clearance_m: float = 0.60
 
 
 def _git_provenance(repo: Path) -> tuple[str, bool]:
@@ -179,16 +166,6 @@ class SimulationLifecycle:
         self._human_commands: tuple[
             tuple[HumanMotion, ...], tuple[HumanMotion, ...]
         ] = ((), ())
-        # Internal simulator-only D15a interaction/deadlock state (NEVER exposed to Observation).
-        self._deadlock_xy_history: list[tuple[float, float]] = []
-        self._deadlock_vel_history: list[tuple[float, float]] = []
-        self._deadlock_goal_dist_history: list[float] = []
-        self._deadlock_best_goal_dist_m: float = float("inf")
-        self._deadlock_progress_freeze_ticks: int = 0
-        self._deadlock_temp_blockage_ns: int = 0
-        self._deadlock_mutual_standoff_ns: int = 0
-        self._deadlock_stagnation_ns: int = 0
-        self._deadlock_oscillation_ns: int = 0
 
     def _require_loaded(self) -> _Loaded:
         if self._closed:
@@ -242,59 +219,6 @@ class SimulationLifecycle:
                 resolved, "experiments.goal_strict_inequality", default=False
             )
         )
-        terminate_deadlock = bool(
-            OmegaConf.select(
-                resolved, "experiments.terminate_on_deadlock", default=False
-            )
-        )
-        progress_win_ns = round(
-            positive(
-                OmegaConf.select(
-                    resolved, "experiments.deadlock_progress_window_s", default=3.0
-                ),
-                "deadlock_progress_window_s",
-            )
-            * NS_PER_SECOND
-        )
-        progress_eps_m = positive(
-            OmegaConf.select(
-                resolved, "experiments.deadlock_progress_eps_m", default=0.05
-            ),
-            "deadlock_progress_eps_m",
-        )
-        escalation_ns = round(
-            positive(
-                OmegaConf.select(
-                    resolved, "experiments.deadlock_escalation_s", default=5.0
-                ),
-                "deadlock_escalation_s",
-            )
-            * NS_PER_SECOND
-        )
-        human_moving_speed = positive(
-            OmegaConf.select(
-                resolved, "experiments.human_moving_speed_mps", default=0.05
-            ),
-            "human_moving_speed_mps",
-        )
-        conflict_ttc_s = positive(
-            OmegaConf.select(
-                resolved, "experiments.conflict_ttc_horizon_s", default=8.0
-            ),
-            "conflict_ttc_horizon_s",
-        )
-        path_conflict_m = positive(
-            OmegaConf.select(
-                resolved, "experiments.path_conflict_margin_m", default=0.60
-            ),
-            "path_conflict_margin_m",
-        )
-        immediate_block_m = positive(
-            OmegaConf.select(
-                resolved, "experiments.immediate_block_clearance_m", default=0.60
-            ),
-            "immediate_block_clearance_m",
-        )
         collision = self._adapter.load(built, drive)
         obstacles = collision.obstacles() if self._human_backend is not None else ()
         OmegaConf.set_readonly(resolved, True)
@@ -310,14 +234,6 @@ class SimulationLifecycle:
             human_limits,
             obstacles,
             goal_strict_inequality=goal_strict,
-            terminate_on_deadlock=terminate_deadlock,
-            deadlock_progress_window_ns=progress_win_ns,
-            deadlock_progress_eps_m=progress_eps_m,
-            deadlock_escalation_ns=escalation_ns,
-            human_moving_speed_mps=human_moving_speed,
-            conflict_ttc_horizon_s=conflict_ttc_s,
-            path_conflict_margin_m=path_conflict_m,
-            immediate_block_clearance_m=immediate_block_m,
         )
         self._metadata = self._truth = self._observation = None
         self._captured_depth = ()
@@ -330,7 +246,6 @@ class SimulationLifecycle:
         self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
-        self._reset_deadlock_monitor()
 
     def reset(
         self, seed: int | None = None, scenario: str | None = None
@@ -490,7 +405,6 @@ class SimulationLifecycle:
         self._latest_published = {}
         self._last_limited = _STOP
         self._human_commands = ((), ())
-        self._reset_deadlock_monitor()
         try:
             seeds_list = []
             if depth_stream is not None:
@@ -548,7 +462,6 @@ class SimulationLifecycle:
                 and hasattr(self._adapter, "set_human_pose_controls")
             ):
                 self._adapter.set_human_pose_controls(yaw_offsets_rad={})
-        self._seed_deadlock_monitor(loaded, truth)
         self._human_commands = (zero, zero)
         self._truth, self._observation = truth, observation
         self._captured_depth = tuple(
@@ -862,236 +775,6 @@ class SimulationLifecycle:
             return distance < loaded.goal_tolerance_m
         return distance <= loaded.goal_tolerance_m
 
-    def _reset_deadlock_monitor(self) -> None:
-        self._deadlock_xy_history = []
-        self._deadlock_vel_history = []
-        self._deadlock_goal_dist_history = []
-        self._deadlock_best_goal_dist_m = float("inf")
-        self._deadlock_progress_freeze_ticks = 0
-        self._deadlock_temp_blockage_ns = 0
-        self._deadlock_mutual_standoff_ns = 0
-        self._deadlock_stagnation_ns = 0
-        self._deadlock_oscillation_ns = 0
-
-    def _seed_deadlock_monitor(
-        self, loaded: _Loaded, truth: GroundTruthState
-    ) -> None:
-        self._reset_deadlock_monitor()
-        rx, ry = truth.robot.pose.x, truth.robot.pose.y
-        gx, gy = loaded.world.scene.robot.goal.x, loaded.world.scene.robot.goal.y
-        d0 = hypot(gx - rx, gy - ry)
-        self._deadlock_xy_history = [(rx, ry)]
-        self._deadlock_vel_history = [(0.0, 0.0)]
-        self._deadlock_goal_dist_history = [d0]
-        self._deadlock_best_goal_dist_m = d0
-
-    @staticmethod
-    def _ttc_to_disk(
-        rel_x: float, rel_y: float, rvx: float, rvy: float, combined_radius_m: float
-    ) -> float | None:
-        c = rel_x * rel_x + rel_y * rel_y - combined_radius_m * combined_radius_m
-        if c <= 0.0:
-            return 0.0
-        a = rvx * rvx + rvy * rvy
-        if a <= 1e-12:
-            return None
-        b = rel_x * rvx + rel_y * rvy
-        if b >= 0.0:
-            return None
-        disc = b * b - a * c
-        if disc < 0.0:
-            return None
-        tau = (-b - disc**0.5) / a
-        return tau if tau >= 0.0 else None
-
-    def _update_deadlock_monitor(
-        self, loaded: _Loaded, truth: GroundTruthState
-    ) -> bool:
-        """Simulator-internal D15a interaction-state & deadlock monitor (never exposed to Observation).
-
-        Standing still alone NEVER triggers deadlock. Intentional waits while a conflicting
-        human is actively moving/clearing are allowed indefinitely up to Hard Timeout.
-        """
-        dt_ns = loaded.timing.robot_control_dt_ns
-        win_ticks = max(2, round(loaded.deadlock_progress_window_ns / dt_ns))
-        rx, ry = truth.robot.pose.x, truth.robot.pose.y
-        r_vel_w = body_velocity_to_world(truth.robot.velocity, truth.robot.pose)
-        rvx, rvy = r_vel_w.linear_x, r_vel_w.linear_y
-        spd = hypot(rvx, rvy)
-        gx, gy = loaded.world.scene.robot.goal.x, loaded.world.scene.robot.goal.y
-        rem = hypot(gx - rx, gy - ry)
-
-        if not self._deadlock_xy_history:
-            self._seed_deadlock_monitor(loaded, truth)
-        self._deadlock_xy_history.append((rx, ry))
-        self._deadlock_vel_history.append((rvx, rvy))
-        self._deadlock_goal_dist_history.append(rem)
-        max_keep = win_ticks + 1
-        if len(self._deadlock_xy_history) > max_keep:
-            self._deadlock_xy_history = self._deadlock_xy_history[-max_keep:]
-            self._deadlock_vel_history = self._deadlock_vel_history[-max_keep:]
-            self._deadlock_goal_dist_history = self._deadlock_goal_dist_history[-max_keep:]
-
-        if (self._deadlock_best_goal_dist_m - rem) > loaded.deadlock_progress_eps_m:
-            self._deadlock_best_goal_dist_m = rem
-            self._deadlock_progress_freeze_ticks = 0
-        else:
-            self._deadlock_progress_freeze_ticks += 1
-
-        window_path_m = sum(
-            hypot(b[0] - a[0], b[1] - a[1])
-            for a, b in pairwise(self._deadlock_xy_history)
-        )
-        net_disp_m = hypot(
-            self._deadlock_xy_history[-1][0] - self._deadlock_xy_history[0][0],
-            self._deadlock_xy_history[-1][1] - self._deadlock_xy_history[0][1],
-        )
-        net_goal_progress_m = self._deadlock_goal_dist_history[0] - rem
-
-        reversals = 0
-        prev_nz: tuple[float, float] | None = None
-        for vx_i, vy_i in self._deadlock_vel_history:
-            if hypot(vx_i, vy_i) >= 0.05:
-                if prev_nz is not None and (vx_i * prev_nz[0] + vy_i * prev_nz[1]) < -1e-4:
-                    reversals += 1
-                prev_nz = (vx_i, vy_i)
-        efficiency = (net_disp_m / window_path_m) if window_path_m > 1e-6 else 1.0
-        oscillation_detected = (
-            window_path_m >= 0.30
-            and net_goal_progress_m < 0.08
-            and (reversals >= 2 or efficiency < 0.35)
-        )
-
-        # Evaluate corridor/TTC human conflict (NO 4.0 m fixed cutoff).
-        ugx, ugy = ((gx - rx) / rem, (gy - ry) / rem) if rem > 1e-6 else (1.0, 0.0)
-        r_robot = float(loaded.world.scene.robot.radius_m)
-        r_human = float(loaded.config.scenarios.human_profile.radius_m)
-        r_sum = r_robot + r_human
-
-        human_conflict = False
-        moving_conflict = False
-        stalled_conflict = False
-        for human in truth.humans:
-            hx, hy = human.pose.x, human.pose.y
-            hvx, hvy = human.velocity.linear_x, human.velocity.linear_y
-            h_spd = hypot(hvx, hvy)
-            rel_x, rel_y = hx - rx, hy - ry
-            d_e = hypot(rel_x, rel_y) - r_sum
-
-            s_along = rel_x * ugx + rel_y * ugy
-            s_perp = abs(-rel_x * ugy + rel_y * ugx)
-            in_corridor_strip = (
-                -0.30 <= s_along <= rem + 0.50
-                and s_perp <= r_sum + loaded.path_conflict_margin_m
-            )
-            tau = self._ttc_to_disk(rel_x, rel_y, hvx - rvx, hvy - rvy, r_sum + 0.25)
-            ttc_conflict = tau is not None and tau <= loaded.conflict_ttc_horizon_s
-            approaching_corridor = False
-            if h_spd >= loaded.human_moving_speed_mps:
-                for t_probe in (1.0, 2.5, 4.5, min(6.5, loaded.conflict_ttc_horizon_s)):
-                    px = hx + hvx * t_probe - rx
-                    py = hy + hvy * t_probe - ry
-                    pa = px * ugx + py * ugy
-                    pp = abs(-px * ugy + py * ugx)
-                    if (
-                        -0.30 <= pa <= rem + 0.50
-                        and pp <= r_sum + loaded.path_conflict_margin_m
-                    ):
-                        approaching_corridor = True
-                        break
-            immediate_block = d_e <= loaded.immediate_block_clearance_m
-
-            if in_corridor_strip or ttc_conflict or approaching_corridor or immediate_block:
-                human_conflict = True
-                if h_spd >= loaded.human_moving_speed_mps:
-                    moving_conflict = True
-                else:
-                    stalled_conflict = True
-
-        # Check whether at least one local safe forward/avoiding motion exists.
-        safe_action_avail = False
-        if rem <= loaded.goal_tolerance_m:
-            safe_action_avail = True
-        else:
-            theta_goal = atan2(gy - ry, gx - rx)
-            wall_req = r_robot + 0.05
-            for offset in _DEADLOCK_PROBE_ANGLES_RAD:
-                ang = theta_goal + offset
-                vx_p, vy_p = 0.30 * cos(ang), 0.30 * sin(ang)
-                ok = True
-                for t_p in (0.25, 0.60, 1.0):
-                    step_scale = min(1.0, rem / max(0.30 * t_p, 1e-6))
-                    dt_eff = t_p * step_scale
-                    px, py = rx + vx_p * dt_eff, ry + vy_p * dt_eff
-                    if not loaded.collision.contains(px, py, wall_req):
-                        ok = False
-                        break
-                    for human in truth.humans:
-                        hx_p = human.pose.x + human.velocity.linear_x * dt_eff
-                        hy_p = human.pose.y + human.velocity.linear_y * dt_eff
-                        if hypot(px - hx_p, py - hy_p) < r_sum + 0.05:
-                            ok = False
-                            break
-                    if not ok:
-                        break
-                if ok:
-                    safe_action_avail = True
-                    break
-
-        is_low_speed = spd < 0.05
-        making_progress = (
-            not is_low_speed
-            and not oscillation_detected
-            and (
-                net_goal_progress_m >= loaded.deadlock_progress_eps_m
-                or len(self._deadlock_xy_history) <= 4
-                or self._deadlock_progress_freeze_ticks < win_ticks // 2
-            )
-        )
-
-        if making_progress:
-            self._deadlock_temp_blockage_ns = 0
-            self._deadlock_mutual_standoff_ns = 0
-            self._deadlock_stagnation_ns = 0
-            self._deadlock_oscillation_ns = 0
-            return False
-
-        if oscillation_detected:
-            self._deadlock_oscillation_ns += dt_ns
-            self._deadlock_temp_blockage_ns = 0
-            self._deadlock_mutual_standoff_ns = 0
-            self._deadlock_stagnation_ns = 0
-            return self._deadlock_oscillation_ns >= loaded.deadlock_escalation_ns
-
-        if human_conflict and moving_conflict:
-            # Intentional wait while conflicting human(s) are moving/clearing:
-            # NEVER terminated online as deadlock (allowed up to Hard Timeout).
-            self._deadlock_temp_blockage_ns = 0
-            self._deadlock_mutual_standoff_ns = 0
-            self._deadlock_stagnation_ns = 0
-            self._deadlock_oscillation_ns = 0
-            return False
-
-        if (human_conflict and stalled_conflict and not moving_conflict) or not safe_action_avail:
-            self._deadlock_temp_blockage_ns += dt_ns
-            if human_conflict and stalled_conflict:
-                self._deadlock_mutual_standoff_ns += dt_ns
-            else:
-                self._deadlock_mutual_standoff_ns = 0
-            self._deadlock_stagnation_ns = 0
-            self._deadlock_oscillation_ns = 0
-            return (
-                self._deadlock_mutual_standoff_ns >= loaded.deadlock_escalation_ns
-                or self._deadlock_temp_blockage_ns >= round(loaded.deadlock_escalation_ns * 1.6)
-            )
-
-        # Open safe path + no human conflict + zero progress -> stagnation -> deadlock.
-        self._deadlock_stagnation_ns += dt_ns
-        self._deadlock_temp_blockage_ns = 0
-        self._deadlock_mutual_standoff_ns = 0
-        self._deadlock_oscillation_ns = 0
-        return self._deadlock_stagnation_ns >= loaded.deadlock_escalation_ns
-
     def _fail(self, reason: str, tick: int, error: Exception) -> None:
         self._metadata = replace(
             self.get_metadata(),
@@ -1220,11 +903,6 @@ class SimulationLifecycle:
             observation, published_samples = self._make_observation(
                 loaded, advance.snapshot, start.stamp.timestamp.time_ns
             )
-            deadlock_triggered = (
-                self._update_deadlock_monitor(loaded, truth)
-                if loaded.terminate_on_deadlock
-                else False
-            )
             reason = None
             if loaded.config.experiments.terminate_on_contact and any(
                 event.kind in ("robot_wall", "robot_human")
@@ -1233,8 +911,6 @@ class SimulationLifecycle:
                 reason = "robot_contact"
             elif self._goal_reached(loaded, truth):
                 reason = "goal_reached"
-            elif deadlock_triggered:
-                reason = "deadlock_freezing"
             elif tick == metadata.episode.config.max_ticks:
                 reason = "time_budget"
             result = SimulationStepResult(
@@ -1245,7 +921,7 @@ class SimulationLifecycle:
                 truth,
                 sensor_samples=published_samples,
                 contacts=advance.contacts,
-                terminated=reason in ("robot_contact", "goal_reached", "deadlock_freezing"),
+                terminated=reason in ("robot_contact", "goal_reached"),
                 truncated=reason == "time_budget",
                 end_reason=reason,
                 clearance=clearance,

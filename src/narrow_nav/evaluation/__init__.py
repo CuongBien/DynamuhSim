@@ -1,16 +1,20 @@
 """Offline evaluation and benchmark records over public simulation contracts."""
 
+from .narrow_space_psc import (
+    NarrowSpacePSCConfig,
+    NarrowSpacePSCEvaluator,
+    compute_kirby_vega_intrusion,
+)
 from .p5_protocol import (
-    ALL_INTERACTION_STATES,
     DEFAULT_MECANUM_FOOTPRINT_XY_M,
+    DEFAULT_MECANUM_GOAL_TOLERANCE_M,
     P5_SCHEMA_VERSION,
     DataValidityStatus,
-    InteractionState,
     MissionOutcome,
     P5OutcomeLabel,
     P5ProtocolConfig,
     SceneFeasibilityStatus,
-    analyze_wait_and_deadlock,
+    compute_footprint_circumscribed_diameter_m,
     compute_p5_timeout_budget_ns,
     compute_p5_timeout_budgets_ns,
     evaluate_p5_episode,
@@ -23,16 +27,18 @@ from .p5_protocol import (
 )
 
 __all__ = [
-    "ALL_INTERACTION_STATES",
     "DEFAULT_MECANUM_FOOTPRINT_XY_M",
+    "DEFAULT_MECANUM_GOAL_TOLERANCE_M",
     "P5_SCHEMA_VERSION",
     "DataValidityStatus",
-    "InteractionState",
     "MissionOutcome",
+    "NarrowSpacePSCConfig",
+    "NarrowSpacePSCEvaluator",
     "P5OutcomeLabel",
     "P5ProtocolConfig",
     "SceneFeasibilityStatus",
-    "analyze_wait_and_deadlock",
+    "compute_footprint_circumscribed_diameter_m",
+    "compute_kirby_vega_intrusion",
     "compute_p5_timeout_budget_ns",
     "compute_p5_timeout_budgets_ns",
     "evaluate_p5_episode",

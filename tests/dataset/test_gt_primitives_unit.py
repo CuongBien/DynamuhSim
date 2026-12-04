@@ -222,8 +222,9 @@ def test_padding_pending_statuses_and_no_gt_export_guard():
     assert gt["humans"]["human_desired_motion"]["status"] == "unavailable"
     assert gt["visibility"]["human_visibility_mask"] is None
     assert gt["visibility"]["visibility_status"] == "pending_sensor_calibration_09_06"
-    assert gt["gt_interaction_events"]["is_deadlock"] is None
-    assert gt["gt_interaction_events"]["deadlock_status"] == "deferred_to_task_09_10"
+    assert "is_deadlock" not in gt["gt_interaction_events"]
+    assert "deadlock_status" not in gt["gt_interaction_events"]
+    assert "deadlock_type" not in gt["gt_interaction_events"]
     assert gt["sensor_clean_reference"]["lidar"]["status"] == "not_configured_in_profile"
     assert gt["sensor_clean_reference"]["imu"]["status"] == "not_configured_in_profile"
     assert gt["sensor_clean_reference"]["encoder"]["status"] == "not_configured_in_profile"

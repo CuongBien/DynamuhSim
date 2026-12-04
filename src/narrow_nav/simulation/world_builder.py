@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
-from math import cos, hypot, sin
+from math import cos, hypot, radians, sin
 from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
@@ -257,23 +257,40 @@ def _configure_mecanum_mounts(
         + float(housing.get("pos").split()[-1])
         - float(housing.get("size").split()[-1])
     )
-    bracket = camera.find("geom[@name='camera_bracket']")
-    bracket_center = camera_z + float(bracket.get("pos").split()[-1])
+    crossbar = camera.find("geom[@name='camera_crossbar']")
+    crossbar_bottom = (
+        camera_z
+        + float(crossbar.get("pos").split()[-1])
+        - float(crossbar.get("size").split()[-1])
+    )
     imu = body.find("body[@name='imu_link']")
     mounts_mass = sum(
-        float(link.find("inertial").get("mass")) for link in (imu, lidar, camera)
+        float(inertial.get("mass"))
+        for link in (imu, lidar, camera)
+        for inertial in link.findall(".//inertial")
     )
-    for mount_name, post_name, top in (
-        ("lidar_pedestal", "lidar_pedestal_post", lidar_bottom),
-        ("camera_mast", "camera_mast_post", bracket_center),
+    for mount_name, post_names, top in (
+        ("lidar_pedestal", ("lidar_pedestal_post",), lidar_bottom),
+        (
+            "camera_mast",
+            (
+                "camera_mast_post_front_left",
+                "camera_mast_post_rear_left",
+                "camera_mast_post_front_right",
+                "camera_mast_post_rear_right",
+            ),
+            crossbar_bottom,
+        ),
     ):
         mount = body.find(f"body[@name='{mount_name}']")
         deck = float(mount.get("pos").split()[-1])
         half_height = positive((top - deck) / 2, f"{mount_name} half-height")
-        post = mount.find(f"geom[@name='{post_name}']")
-        *cross_section, _ = map(float, post.get("size").split())
-        post.set("size", _numbers(*cross_section, half_height))
-        post.set("pos", _numbers(0, 0, half_height))
+        for post_name in post_names:
+            post = mount.find(f"geom[@name='{post_name}']")
+            *cross_section, _ = map(float, post.get("size").split())
+            px, py, _ = map(float, post.get("pos").split())
+            post.set("size", _numbers(*cross_section, half_height))
+            post.set("pos", _numbers(px, py, half_height))
         mounts_mass += sum(float(geom.get("mass")) for geom in mount.findall("geom"))
     return mounts_mass
 
@@ -463,8 +480,14 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
                 raise ConfigurationError("D435i camera is missing from the robot MJCF")
             camera = camera_body.find(f"camera[@name='{camera_name}']")
             rotation = np.asarray(depth_optical_rotation(depth.upward_pitch_deg))
-            if depth.upward_pitch_deg:
-                camera.set("xyaxes", _numbers(*rotation[:, 0], *-rotation[:, 1]))
+            camera.set("xyaxes", _numbers(*rotation[:, 0], *-rotation[:, 1]))
+            camera_module = camera_body.find(
+                f"body[@name='{scene.robot.entity_id}/camera_module']"
+            )
+            if camera_module is not None:
+                camera_module.set(
+                    "euler", _numbers(0.0, -radians(depth.upward_pitch_deg), 0.0)
+                )
             _set_camera_intrinsics(camera, calibration)
             camera.set("ipd", _numbers(calibration.baseline_m))
             width, height = calibration.width, calibration.height

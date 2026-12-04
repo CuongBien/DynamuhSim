@@ -1,6 +1,6 @@
 schema_version: 1
 id: full_p22
-# Complete provisional P2.2 onboard sensor suite: Depth 128x160 + LiDAR 360 + IMU + Wheel Encoders + Odometry.
+# Complete provisional P2.2 onboard sensor suite: Depth 128x160 + RPLIDAR C1M1 (500 rays, 8 m cap) + IMU + Wheel Encoders + Odometry.
 # No RGB modality is included. Raw proprioception streams remain separate from optional D=6/D=16 model features.
 depth:
   schema_version: 1
@@ -8,6 +8,7 @@ depth:
   period_ns: 50000000
   latency_ns: 40000000
   stale_after_ns: 200000000
+  upward_pitch_deg: 5.0
   calibration:
     source: https://github.com/realsenseai/realsense-ros/issues/2788
     width: 424
@@ -37,20 +38,29 @@ depth:
     temporal_correlation: 0.75
 lidar:
   schema_version: 1
-  id: lidar_2d_p22
-  hardware_reference: pbl6_p2_2_provisional_2d_lidar_sim_profile
-  num_rays: 360
+  id: rplidar_c1m1
+  # SLAMTEC RPLIDAR C1 (Model: C1M1) DTOF 360-deg 2D LiDAR (5 kHz @ 10 Hz -> 500 rays, 0.72 deg/ray,
+  # 0.05 m blind zone, +/-30 mm accuracy -> sigma=0.015 m, max range capped at 8.0 m against map drift).
+  hardware_reference: slamtec_rplidar_c1m1_dtof_8m
+  num_rays: 500
   angle_min_rad: 0.0
-  angle_increment_rad: 0.017453292519943295
-  min_range_m: 0.15
-  max_range_m: 12.0
+  angle_increment_rad: 0.012566370614359173
+  min_range_m: 0.05
+  max_range_m: 8.0
+  hardware_max_range_m: 12.0
+  sample_rate_hz: 5000
+  range_resolution_m: 0.015
+  ranging_accuracy_m: 0.030
   period_ns: 100000000
   latency_ns: 0
   stale_after_ns: 250000000
-  exclude_robot_self_geoms: true
+  # Physical self-occlusion by the four 4 mm camera mast rods (8.33 deg total, 12/500 rays = 2.40%),
+  # masked to range=0.0 / valid=False like ROS laser_filters.
+  exclude_robot_self_geoms: false
+  mask_robot_self_hits: true
   noise:
     enabled: true
-    range_sigma_m: 0.01
+    range_sigma_m: 0.015
     dropout_probability: 0.015
 imu:
   schema_version: 1

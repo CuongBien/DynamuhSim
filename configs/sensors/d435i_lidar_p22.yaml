@@ -1,6 +1,6 @@
 schema_version: 1
 id: d435i_lidar_p22
-# Provisional P2.2 exteroception profile (Depth D435i 128x160 + 2D LiDAR 360 rays).
+# Provisional P2.2 exteroception profile (Depth D435i 128x160 + SLAMTEC RPLIDAR C1M1 2D LiDAR, 8 m cap).
 # Preserves legacy configs/sensors/d435i.yaml (424x240) untouched for backward compatibility.
 # No RGB modality is included (pending researcher approval per TASK 09.04).
 depth:
@@ -9,6 +9,7 @@ depth:
   period_ns: 50000000
   latency_ns: 40000000
   stale_after_ns: 200000000
+  upward_pitch_deg: 5.0
   calibration:
     # Rectified native D435i calibration (rs-enumerate-devices -c); cropped/scaled deterministically to 128x160.
     source: https://github.com/realsenseai/realsense-ros/issues/2788
@@ -39,20 +40,37 @@ depth:
     temporal_correlation: 0.75
 lidar:
   schema_version: 1
-  id: lidar_2d_p22
-  # Distinguishes this simulated PBL6 P2.2 profile (0.15-12 m, 360 rays, +/-2 cm @ 2*sigma, 1.5% dropout)
-  # from physical YDLIDAR X3 (8 m nominal) and RPLIDAR A2 (12 m nominal) hardware datasheets.
-  hardware_reference: pbl6_p2_2_provisional_2d_lidar_sim_profile
-  num_rays: 360
+  id: rplidar_c1m1
+  # SLAMTEC RPLIDAR C1 (Model: C1M1) DTOF 360-deg 2D LiDAR datasheet specifications:
+  # - Scan rate: 10 Hz typical (8-12 Hz, 600 rpm); sample rate: 5,000 Hz -> 500 rays/scan (0.72 deg/ray)
+  # - Blind zone / min range: 0.05 m (50 mm)
+  # - Hardware max range: 12.0 m (70% white) / 6.0 m (10% black); capped at 8.0 m to preserve map
+  #   accuracy and prevent localization/map drift in indoor narrow spaces.
+  # - Ranging accuracy: +/-30 mm (modeled as range_sigma_m=0.015 m, i.e. 2*sigma = 30 mm);
+  #   ranging resolution: 15 mm (0.015 m).
+  hardware_reference: slamtec_rplidar_c1m1_dtof_8m
+  num_rays: 500
   angle_min_rad: 0.0
-  angle_increment_rad: 0.017453292519943295
-  min_range_m: 0.15
-  max_range_m: 12.0
+  angle_increment_rad: 0.012566370614359173
+  min_range_m: 0.05
+  max_range_m: 8.0
+  hardware_max_range_m: 12.0
+  sample_rate_hz: 5000
+  range_resolution_m: 0.015
+  ranging_accuracy_m: 0.030
   period_ns: 100000000
   latency_ns: 0
   stale_after_ns: 250000000
-  exclude_robot_self_geoms: true
+  # Physical self-occlusion by the four 4 mm camera mast rods at (x=+/-0.010, y=+/-0.085 m)
+  # relative to base_scan_origin at (x=+0.070, y=0.0 m):
+  #   - Front-left  (d=0.1040 m): [124.12 deg, 126.32 deg] (2.20 deg, rays 173..175)
+  #   - Rear-left   (d=0.1167 m): [132.28 deg, 134.25 deg] (1.96 deg, rays 184..186)
+  #   - Rear-right  (d=0.1167 m): [225.75 deg, 227.72 deg] (1.96 deg, rays 314..316)
+  #   - Front-right (d=0.1040 m): [233.68 deg, 235.88 deg] (2.20 deg, rays 325..327)
+  # Total geometric blind span: 8.33 deg (12/500 rays = 2.40%), masked to range=0.0, valid=False.
+  exclude_robot_self_geoms: false
+  mask_robot_self_hits: true
   noise:
     enabled: true
-    range_sigma_m: 0.01
+    range_sigma_m: 0.015
     dropout_probability: 0.015

@@ -75,7 +75,7 @@ def test_calibration_matches_the_rendered_optical_projection(sensors):
     np.testing.assert_allclose(
         optical_to_base, bundle.base_to_depth_optical.rotation_matrix, atol=1e-9
     )
-    pitch = radians(5.0 if sensors == "d435i_vga" else 0.0)
+    pitch = radians(5.0)
     np.testing.assert_allclose(
         optical_to_base[:, 2], (cos(pitch), 0, sin(pitch)), atol=1e-9
     )
@@ -144,7 +144,7 @@ def test_vga_recorder_keeps_delayed_samples_at_native_resolution(
     manifest = loads((run / "manifest.json").read_text())
     stream = manifest["depth_stream"]
     assert stream["profile"]["capture_fps"] == 30
-    assert stream["translation_in_base_m"] == [-0.027, 0.0, 0.50]
+    assert stream["translation_in_base_m"] == [0.0, 0.0, 0.50]
     assert stream["rotation_optical_to_base"][2][2] == pytest.approx(sin(radians(5.0)))
     assert manifest["rgb_stream"]["encoding"] == "rgb8"
     assert (

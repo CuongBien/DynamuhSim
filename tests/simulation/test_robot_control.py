@@ -1,4 +1,4 @@
-from math import hypot
+from math import cos, hypot, radians, sin
 
 import mujoco
 import pytest
@@ -109,12 +109,18 @@ def test_mecanum_sensor_heights_and_mounts(overrides, lidar_height, camera_heigh
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     ground = data.site("robot/base_footprint").xpos[2]
+    base_xy = data.site("robot/base_footprint").xpos[:2]
     lidar = data.site("robot/base_scan_origin").xpos
     camera = data.camera("robot/depth_camera")
     assert ground == pytest.approx(0)
+    assert lidar[:2] == pytest.approx((base_xy[0] + 0.070, base_xy[1]))
     assert lidar[2] - ground == pytest.approx(lidar_height)
+    assert camera.xpos[:2] == pytest.approx(base_xy)
     assert camera.xpos[2] - ground == pytest.approx(camera_height)
-    assert tuple(-camera.xmat.reshape(3, 3)[:, 2]) == pytest.approx((1, 0, 0))
+    pitch = radians(5.0)
+    assert tuple(-camera.xmat.reshape(3, 3)[:, 2]) == pytest.approx(
+        (cos(pitch), 0.0, sin(pitch))
+    )
     assert model.body_subtreemass[model.body("robot").id] == pytest.approx(4.7)
 
     def limits(name):
@@ -129,10 +135,29 @@ def test_mecanum_sensor_heights_and_mounts(overrides, lidar_height, camera_heigh
     assert limits("lidar_pedestal_post") == pytest.approx(
         (deck, limits("lidar_collision")[0])
     )
-    mast_bottom, mast_top = limits("camera_mast_post")
-    assert mast_bottom == pytest.approx(deck)
-    assert mast_top == pytest.approx(data.geom("robot/camera_bracket").xpos[2])
-    assert limits("camera_bracket")[1] == pytest.approx(limits("camera_housing")[0])
+    crossbar_bottom, crossbar_top = limits("camera_crossbar")
+    for post_name, expected_x, expected_y in (
+        ("camera_mast_post_front_left", 0.010, 0.085),
+        ("camera_mast_post_rear_left", -0.010, 0.085),
+        ("camera_mast_post_front_right", 0.010, -0.085),
+        ("camera_mast_post_rear_right", -0.010, -0.085),
+    ):
+        post_geom = model.geom(f"robot/{post_name}")
+        assert post_geom.type.item() == mujoco.mjtGeom.mjGEOM_CYLINDER
+        assert post_geom.size[0] == pytest.approx(0.002)  # 4 mm diameter rod
+        assert data.geom(post_geom.id).xpos[0] == pytest.approx(
+            base_xy[0] + expected_x
+        )
+        assert data.geom(post_geom.id).xpos[1] == pytest.approx(
+            base_xy[1] + expected_y
+        )
+        assert limits(post_name) == pytest.approx((deck, crossbar_bottom))
+    # Verify exact 2.0 cm center-to-center spacing between the two rods on each side.
+    for side in ("left", "right"):
+        front_x = data.geom(model.geom(f"robot/camera_mast_post_front_{side}").id).xpos[0]
+        rear_x = data.geom(model.geom(f"robot/camera_mast_post_rear_{side}").id).xpos[0]
+        assert front_x - rear_x == pytest.approx(0.020)
+    assert crossbar_top == pytest.approx(limits("camera_bracket")[0])
 
 
 def test_mecanum_rejects_a_sensor_mount_below_the_deck():
