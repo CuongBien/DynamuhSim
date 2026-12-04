@@ -29,7 +29,12 @@ from narrow_nav.perception.calibration import (
     build_mecanum_calibration,
 )
 
-from .configuration import SceneGeometry, compose_config, mecanum_sensor_heights
+from .configuration import (
+    SceneGeometry,
+    compose_config,
+    mecanum_sensor_heights,
+    prediction_horizon_from_config,
+)
 from .depth_config import DEPTH_SENSOR_ID, RGB_FRAME_ID, depth_from_config
 from .depth_report import write_depth_report
 from .lidar_config import LIDAR_SENSOR_ID
@@ -357,6 +362,9 @@ def record_depth_episode(
                 )
                 + "\n"
             )
+            horizon_steps, horizon_dt_ns = prediction_horizon_from_config(
+                config, episode.config
+            )
             manifest = asdict(metadata)
             manifest.pop("resolved_config")
             manifest.update(
@@ -367,6 +375,12 @@ def record_depth_episode(
                 episode_seed=episode.config.episode_seed,
                 scenario_id=episode.config.scenario_id,
                 resolved_config_path="resolved.yaml",
+                prediction_horizon={
+                    "horizon_steps": horizon_steps,
+                    "dt_ns": horizon_dt_ns,
+                    "dt_s": horizon_dt_ns / 1_000_000_000,
+                    "duration_s": (horizon_steps * horizon_dt_ns) / 1_000_000_000,
+                },
                 storage_format=RGBD_STORAGE_FORMAT,
                 raw_episode_schema_version=1,
                 scene_path=scene_path,

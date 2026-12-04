@@ -793,7 +793,7 @@ def test_t05_safety_override_and_fallback_traces(tmp_path: Path) -> None:
             "worlds.width_m=0.72",
             "scenarios.robot.initial_pose=[-3.0,0.0,0.0]",
             "scenarios.robot.goal=[3.0,0.0]",
-            "scenarios.humans.0.initial_pose=[-2.42,0.0,-3.14159265]",
+            "scenarios.humans.0.initial_pose=[-2.50,0.0,-3.14159265]",
             "scenarios.humans.0.goal=[-3.0,0.0]",
         ],
     )

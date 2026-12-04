@@ -14,8 +14,9 @@ timing:
 conditioning:
   # Tolerance for applied_limited_10hz vs proposed_candidate_10hz L2 match mask (m/s or rad/s).
   applied_match_tolerance_l2: 0.05
-  # Policy for extending H=20 (2.0 s) anchor MPPI selected_control_sequence to 30 (3.0 s) steps.
-  mppi_candidate_extension_policy: hold_zero_beyond_mppi_horizon
+  # Unified 3.0 s horizon (H=30, dt=0.10 s) between MPPI and World Model: no sequence extension allowed.
+  allow_mppi_candidate_extension: false
+  mppi_candidate_extension_policy: none_exact_horizon_match
   require_known_before_anchor: true
   forbid_unexecuted_candidate_labels: true
   forbid_post_terminal_fabrication: true

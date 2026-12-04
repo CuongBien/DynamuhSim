@@ -19,6 +19,7 @@ from narrow_nav.simulation.configuration import compose_config, validate_scene_c
 from narrow_nav.simulation.geometry_inspector import inspect_actors, inspect_world
 from narrow_nav.simulation.world_builder import build_world
 
+from .cooperation import NONCOOPERATIVE_CLASS, NONCOOPERATIVE_ENGINE
 from .geometry import (
     BUFFER_GUARD_M,
     TOLERANCE_M,
@@ -424,13 +425,17 @@ def _compile_case(repo, settings, card, binding_id, binding, interaction, width)
     runtime = OmegaConf.to_container(base, resolve=True, throw_on_missing=True)
     # Lock runtime backend defaults once, independent of batch size or host.
     backend_configs = {}
-    for backend in settings["backends"]:
+    control = settings.get("noncooperative")
+    for backend in (*settings["backends"], *([control["backend"]] if control else [])):
         backend_config = OmegaConf.to_container(
             OmegaConf.load(repo / "configs/humans" / f"{backend}.yaml"), resolve=True
         )
-        backend_config["speed_mps" if backend == "orca" else "desired_speed"] = (
-            human_speed
+        speed_key = (
+            "speed_mps"
+            if backend in ("orca", NONCOOPERATIVE_ENGINE)
+            else "desired_speed"
         )
+        backend_config[speed_key] = human_speed
         if backend_config["backend"] != backend:
             raise ValueError(f"inconsistent human backend config {backend}")
         backend_configs[backend] = backend_config
@@ -588,6 +593,17 @@ def compile_catalog(repo: Path, profile: Path):
     ):
         raise ValueError(
             "P1 catalog must preserve the research Card, width and engine rosters"
+        )
+    control = settings.get("noncooperative")
+    if control is not None and (
+        control.get("backend") != NONCOOPERATIVE_ENGINE
+        or control.get("candidate_class") != NONCOOPERATIVE_CLASS
+        or not isinstance(control.get("assignment_slots"), int)
+        or control["assignment_slots"] < 1
+    ):
+        raise ValueError(
+            "noncooperative control needs backend scripted_noncoop, class NC "
+            "and a positive assignment_slots"
         )
     for field in ("planning_margin_m", "spawn_jitter_m"):
         if finite(settings[field], field) < 0:

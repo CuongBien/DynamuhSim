@@ -33,10 +33,10 @@ class MPPIBaselineConfig:
     profile_id: str = "mppi_baseline_v1"
     config_sha256: str = ""
 
-    # Horizon & timing (explicitly separated from WM 30 steps and control_dt).
+    # Horizon & timing (unified with World Model 30 steps @ 0.10 s = 3.0 s; no extension).
     control_dt_s: float = 0.05
     model_dt_s: float = 0.10
-    horizon_steps: int = 20
+    horizon_steps: int = 30
     num_samples: int = 128
     num_iterations: int = 1
     temperature: float = 0.55
@@ -174,7 +174,12 @@ class MPPIBaselineConfig:
         )
 
     def horizon_interface_dict(self) -> dict[str, Any]:
-        """Explicit horizon contract separating MPPI H/model_dt from control_dt and WM 30."""
+        """Explicit horizon contract unified between MPPI and World Model (3.0 s, H=30, dt=0.10 s)."""
+        unified = (
+            self.horizon_steps == 30
+            and abs(self.model_dt_s - 0.10) <= 1e-9
+            and abs(self.horizon_duration_s - 3.0) <= 1e-9
+        )
         return {
             "control_dt_s": self.control_dt_s,
             "model_dt_s": self.model_dt_s,
@@ -187,9 +192,12 @@ class MPPIBaselineConfig:
             "critic_names": list(CRITIC_NAMES),
             "local_reference_points_L": self.local_num_points,
             "local_costmap_shape": [self.costmap_grid_height, self.costmap_grid_width],
+            "unified_with_world_model": unified,
+            "action_sequence_extension_enabled": False,
             "wm_horizon_independent_note": (
-                "MPPI H=20 at model_dt=0.10s (2.0s) is distinct from WM 30 steps at 10 Hz (3.0s) "
-                "and native robot control_dt=0.05s (20 Hz)."
+                "MPPI and World Model share a unified 3.0 s prediction horizon "
+                "(H=30 at model_dt=0.10 s, 10 Hz) with no action-sequence extension; "
+                "native robot control_dt=0.05 s (20 Hz)."
             ),
             "scope_policy": {
                 "frame_id": ROBOT_BASE_FRAME,

@@ -8,9 +8,11 @@ from .backends.jupedsim_csm import CsmHumanBackend
 from .backends.jupedsim_sfm import SfmHumanBackend
 from .backends.orca import OrcaHumanBackend
 from .scripted import ScriptedHumanBackend
+from .scripted_noncoop import ScriptedNonCooperativeHumanBackend
 
 _BACKENDS = {
     ScriptedHumanBackend.backend_id: ScriptedHumanBackend,
+    ScriptedNonCooperativeHumanBackend.backend_id: ScriptedNonCooperativeHumanBackend,
     OrcaHumanBackend.backend_id: OrcaHumanBackend,
     SfmHumanBackend.backend_id: SfmHumanBackend,
     AvmHumanBackend.backend_id: AvmHumanBackend,

@@ -19,6 +19,7 @@ from narrow_nav.core.types import Point2D, Pose2D
 from narrow_nav.core.validation import (
     finite,
     identifier,
+    integer,
     ordered_ids,
     positive,
     require_type,
@@ -69,6 +70,29 @@ def timing_from_config(config: DictConfig, episode: EpisodeConfig) -> Timing:
             config, "simulation.observation_dt_ns", default=episode.control_dt_ns
         ),
     )
+
+
+def prediction_horizon_from_config(
+    config: DictConfig, episode: EpisodeConfig
+) -> tuple[int, int]:
+    """Resolve and validate the unified prediction horizon ``(steps, dt_ns)``."""
+    steps = integer(
+        OmegaConf.select(config, "simulation.prediction_horizon_steps", default=30),
+        "simulation.prediction_horizon_steps",
+        minimum=1,
+    )
+    dt_ns = integer(
+        OmegaConf.select(
+            config, "simulation.prediction_horizon_dt_ns", default=100_000_000
+        ),
+        "simulation.prediction_horizon_dt_ns",
+        minimum=1,
+    )
+    if dt_ns % episode.physics_dt_ns != 0:
+        raise ConfigurationError(
+            "simulation.prediction_horizon_dt_ns must be divisible by physics_dt_ns"
+        )
+    return steps, dt_ns
 
 
 def drive_from_config(config: DictConfig) -> DriveProfile:
@@ -375,6 +399,7 @@ def validate_scene_config(
             schema_version=_required_as(config, "schema_version", int),
         )
         timing_from_config(config, episode)
+        prediction_horizon_from_config(config, episode)
         if _required(config, "simulation.engine") != "mujoco":
             raise ConfigurationError("simulation.engine must be mujoco")
         if OmegaConf.select(
@@ -408,7 +433,7 @@ def validate_scene_config(
         for group in ("robots", "humans", "experiments"):
             identifier(_required(config, f"{group}.id"), f"{group}.id")
         backend = identifier(_required(config, "humans.backend"), "humans.backend")
-        if backend == "scripted":
+        if backend in ("scripted", "scripted_noncoop"):
             if finite(_required(config, "humans.speed_mps"), "humans.speed_mps") < 0:
                 raise ConfigurationError("humans.speed_mps must be nonnegative")
             positive(

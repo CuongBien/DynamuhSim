@@ -24,6 +24,7 @@ roster:
   ordering: lexicographical_entity_id
 feasibility:
   planning_margin_m: 0.05
+  horizon_steps: 30
   horizon_dt_s: 0.1
   integration_substeps: 4
   mode: static_snapshot_gt

@@ -39,6 +39,7 @@ from narrow_nav.core.errors import ConfigurationError, ContractError
 from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.types import ROBOT_BASE_FRAME, Twist2D
 from narrow_nav.core.validation import identifier, integer, positive
+from narrow_nav.dataset.ground_truth import load_gt_primitives_config
 from narrow_nav.evaluation.p5_protocol import (
     P5ProtocolConfig,
     SceneFeasibilityStatus,
@@ -51,6 +52,8 @@ from narrow_nav.navigation import (
     MPPIPlanResult,
     MPPITraceRecorder,
     MPPITraceStorageProfile,
+    load_mppi_baseline_config,
+    load_mppi_trace_profile,
 )
 from narrow_nav.perception import (
     ActionSubtick,
@@ -92,6 +95,7 @@ class ActionBranchingConfig:
     branch_horizon_ns: int
     command_hold_convention: str
     applied_match_tolerance_l2: float
+    allow_mppi_candidate_extension: bool
     mppi_candidate_extension_policy: str
     safety_shield_active_on_interventions: bool
     stress_test_safety_disabled: bool
@@ -144,6 +148,19 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
             )
         profiles[pname] = segs
 
+    allow_ext = bool(c.get("allow_mppi_candidate_extension", False))
+    ext_policy = str(c["mppi_candidate_extension_policy"])
+    if allow_ext:
+        raise ConfigurationError(
+            "allow_mppi_candidate_extension=true is forbidden; MPPI and World Model "
+            "must share the exact unified prediction horizon (H=30, dt=0.10 s)"
+        )
+    if ext_policy != "none_exact_horizon_match":
+        raise ConfigurationError(
+            f"action-sequence extension policy {ext_policy!r} is forbidden; "
+            "expected 'none_exact_horizon_match' with unified H=30, dt=0.10 s"
+        )
+
     return ActionBranchingConfig(
         profile_id=str(data["profile_id"]),
         config_sha256=digest,
@@ -158,7 +175,8 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
         applied_match_tolerance_l2=positive(
             float(c["applied_match_tolerance_l2"]), "applied_match_tolerance_l2"
         ),
-        mppi_candidate_extension_policy=str(c["mppi_candidate_extension_policy"]),
+        allow_mppi_candidate_extension=allow_ext,
+        mppi_candidate_extension_policy=ext_policy,
         safety_shield_active_on_interventions=bool(
             c["safety_shield_active_on_interventions"]
         ),
@@ -246,25 +264,26 @@ def make_mppi_selected_candidate_plan(
     *,
     branch_name: str = "mppi_selected_open_loop",
 ) -> BranchCandidatePlan:
-    """Freeze the single executed anchor MPPI ``selected_control_sequence`` extended to 30 steps."""
+    """Freeze the single executed anchor MPPI ``selected_control_sequence`` without extension."""
     n_iv = config.future_intervals_10hz
+    expected_dt_s = config.dataset_grid_dt_ns / 1e9
+    if config.allow_mppi_candidate_extension or (
+        config.mppi_candidate_extension_policy != "none_exact_horizon_match"
+    ):
+        raise ConfigurationError(
+            "action-sequence extension is forbidden; MPPI and World Model must share exact H=30"
+        )
+    if abs(anchor_plan.model_dt_s - expected_dt_s) > 1e-9:
+        raise ContractError(
+            f"anchor_plan.model_dt_s={anchor_plan.model_dt_s} != dataset grid dt {expected_dt_s}"
+        )
     sel = np.asarray(anchor_plan.selected_control_sequence, dtype=np.float64)
-    if sel.ndim != 2 or sel.shape[1] != 3:
-        raise ContractError("anchor_plan.selected_control_sequence must have shape (H, 3)")
-    h = sel.shape[0]
-    seq = np.zeros((n_iv, 3), dtype=np.float64)
-    copy_n = min(h, n_iv)
-    seq[:copy_n] = sel[:copy_n]
-    if copy_n < n_iv:
-        if config.mppi_candidate_extension_policy == "hold_last_beyond_mppi_horizon":
-            seq[copy_n:] = sel[-1]
-        elif config.mppi_candidate_extension_policy == "hold_zero_beyond_mppi_horizon":
-            seq[copy_n:] = 0.0
-        else:
-            raise ConfigurationError(
-                f"unsupported mppi_candidate_extension_policy "
-                f"{config.mppi_candidate_extension_policy!r}"
-            )
+    if sel.ndim != 2 or sel.shape != (n_iv, 3):
+        raise ContractError(
+            f"anchor_plan.selected_control_sequence must have exact unified shape ({n_iv}, 3), "
+            f"got {tuple(sel.shape)} (action-sequence extension is disabled)"
+        )
+    seq = sel.copy()
     waits = tuple(
         bool(hypot(float(seq[k, 0]), float(seq[k, 1])) < 0.05 and abs(float(seq[k, 2])) < 0.05)
         for k in range(n_iv)
@@ -283,6 +302,212 @@ def make_mppi_selected_candidate_plan(
         extension_policy=config.mppi_candidate_extension_policy,
         source_anchor_plan_id=anchor_plan.plan_id,
     )
+
+
+def validate_pre_collection_horizon_consistency(
+    *,
+    repo_root: Path | None = None,
+    expected_horizon_steps: int = 30,
+    expected_dt_s: float = 0.10,
+) -> dict[str, Any]:
+    """Verify Simulation, MPPI, MPPI Recorder, Action Branching, Sync & GT share exact horizon.
+
+    Must pass before dataset collection so every recorded tensor and World Model window
+    uses the exact unified 3.0 s horizon (H=30, dt=0.10 s) with zero sequence extension.
+    """
+    root = (repo_root or Path(__file__).resolve().parents[3]).resolve()
+    configs_dir = root / "configs"
+    expected_dt_ns = round(expected_dt_s * 1_000_000_000)
+    expected_duration_s = expected_horizon_steps * expected_dt_s
+    expected_duration_ns = expected_horizon_steps * expected_dt_ns
+
+    sim_data = OmegaConf.to_container(
+        OmegaConf.load(configs_dir / "simulation" / "mujoco.yaml"),
+        resolve=True,
+        throw_on_missing=True,
+    )
+    mppi_cfg = load_mppi_baseline_config(configs_dir / "navigation" / "mppi_baseline_v1.yaml")
+    trace_profile, trace_sha = load_mppi_trace_profile(
+        configs_dir / "navigation" / "mppi_trace_v1.yaml"
+    )
+    branch_cfg = load_action_branching_config(
+        configs_dir / "dataset" / "action_branching_v1.yaml"
+    )
+    sync_data = OmegaConf.to_container(
+        OmegaConf.load(configs_dir / "perception" / "sync_tracking_v1.yaml"),
+        resolve=True,
+        throw_on_missing=True,
+    )
+    gt_data = load_gt_primitives_config(configs_dir / "dataset" / "gt_primitives_v1.yaml")
+
+    errors: list[str] = []
+
+    # 1. Simulation config
+    sim_steps = int(sim_data.get("prediction_horizon_steps", -1))
+    sim_dt_ns = int(sim_data.get("prediction_horizon_dt_ns", -1))
+    sim_ctrl_ns = int(sim_data["control_dt_ns"])
+    sim_human_ns = int(sim_data["human_control_dt_ns"])
+    sim_phys_ns = int(sim_data["physics_dt_ns"])
+    if sim_steps != expected_horizon_steps:
+        errors.append(
+            f"simulation.prediction_horizon_steps={sim_steps} != {expected_horizon_steps}"
+        )
+    if sim_dt_ns != expected_dt_ns:
+        errors.append(
+            f"simulation.prediction_horizon_dt_ns={sim_dt_ns} != {expected_dt_ns}"
+        )
+    if sim_dt_ns % sim_ctrl_ns != 0 or sim_dt_ns % sim_phys_ns != 0:
+        errors.append(
+            f"simulation.prediction_horizon_dt_ns={sim_dt_ns} must be divisible by "
+            f"control_dt_ns={sim_ctrl_ns} and physics_dt_ns={sim_phys_ns}"
+        )
+    if sim_human_ns != expected_dt_ns:
+        errors.append(
+            f"simulation.human_control_dt_ns={sim_human_ns} != {expected_dt_ns}"
+        )
+
+    # 2. MPPI baseline config
+    if mppi_cfg.horizon_steps != expected_horizon_steps:
+        errors.append(f"mppi.horizon_steps={mppi_cfg.horizon_steps} != {expected_horizon_steps}")
+    if abs(mppi_cfg.model_dt_s - expected_dt_s) > 1e-9:
+        errors.append(f"mppi.model_dt_s={mppi_cfg.model_dt_s} != {expected_dt_s}")
+    if abs(mppi_cfg.horizon_duration_s - expected_duration_s) > 1e-9:
+        errors.append(
+            f"mppi.horizon_duration_s={mppi_cfg.horizon_duration_s} != {expected_duration_s}"
+        )
+    if abs(mppi_cfg.control_dt_s - sim_ctrl_ns / 1e9) > 1e-9:
+        errors.append(
+            f"mppi.control_dt_s={mppi_cfg.control_dt_s} != simulation.control_dt_ns={sim_ctrl_ns}"
+        )
+
+    # 3. MPPI Trace Recorder contract
+    if trace_profile.expected_horizon_steps != expected_horizon_steps:
+        errors.append(
+            f"mppi_trace.expected_horizon_steps={trace_profile.expected_horizon_steps} "
+            f"!= {expected_horizon_steps}"
+        )
+    if (
+        trace_profile.expected_model_dt_s is None
+        or abs(trace_profile.expected_model_dt_s - expected_dt_s) > 1e-9
+    ):
+        errors.append(
+            f"mppi_trace.expected_model_dt_s={trace_profile.expected_model_dt_s} != {expected_dt_s}"
+        )
+    if not trace_profile.forbid_action_sequence_extension:
+        errors.append("mppi_trace must forbid action-sequence extension")
+
+    # 4. Action branching / World Model horizon config
+    if branch_cfg.dataset_grid_dt_ns != expected_dt_ns:
+        errors.append(
+            f"action_branching.dataset_grid_dt_ns={branch_cfg.dataset_grid_dt_ns} != {expected_dt_ns}"
+        )
+    if branch_cfg.branch_horizon_ns != expected_duration_ns:
+        errors.append(
+            f"action_branching.branch_horizon_ns={branch_cfg.branch_horizon_ns} != {expected_duration_ns}"
+        )
+    if branch_cfg.future_intervals_10hz != expected_horizon_steps:
+        errors.append(
+            f"action_branching.future_intervals_10hz={branch_cfg.future_intervals_10hz} "
+            f"!= {expected_horizon_steps}"
+        )
+    if branch_cfg.native_control_dt_ns != sim_ctrl_ns:
+        errors.append(
+            f"action_branching.native_control_dt_ns={branch_cfg.native_control_dt_ns} "
+            f"!= simulation.control_dt_ns={sim_ctrl_ns}"
+        )
+    if branch_cfg.allow_mppi_candidate_extension or (
+        branch_cfg.mppi_candidate_extension_policy != "none_exact_horizon_match"
+    ):
+        errors.append("action_branching must disable MPPI action-sequence extension")
+
+    # 5. Sync / tracking dataset grid
+    grid = sync_data["dataset_grid"]
+    if int(grid["dt_ns"]) != expected_dt_ns:
+        errors.append(f"sync_tracking.dataset_grid.dt_ns={grid['dt_ns']} != {expected_dt_ns}")
+    if int(grid["future_intervals"]) != expected_horizon_steps:
+        errors.append(
+            f"sync_tracking.dataset_grid.future_intervals={grid['future_intervals']} "
+            f"!= {expected_horizon_steps}"
+        )
+    if int(grid["future_states"]) != expected_horizon_steps:
+        errors.append(
+            f"sync_tracking.dataset_grid.future_states={grid['future_states']} "
+            f"!= {expected_horizon_steps}"
+        )
+
+    # 6. GT primitives feasibility horizon
+    feas = gt_data["feasibility"]
+    if abs(float(feas["horizon_dt_s"]) - expected_dt_s) > 1e-9:
+        errors.append(f"gt_primitives.feasibility.horizon_dt_s={feas['horizon_dt_s']} != {expected_dt_s}")
+    if int(feas.get("horizon_steps", expected_horizon_steps)) != expected_horizon_steps:
+        errors.append(
+            f"gt_primitives.feasibility.horizon_steps={feas.get('horizon_steps')} "
+            f"!= {expected_horizon_steps}"
+        )
+
+    # 7. Clean simulation policy: zero synthetic sensor noise during data collection.
+    sensor_profiles_checked: list[str] = []
+    for sensor_yaml in sorted((configs_dir / "sensors").glob("*.yaml")):
+        sdata = OmegaConf.to_container(
+            OmegaConf.load(sensor_yaml), resolve=False, throw_on_missing=False
+        )
+        if not isinstance(sdata, dict):
+            continue
+        sensor_profiles_checked.append(sensor_yaml.name)
+        top_noise = sdata.get("noise")
+        if isinstance(top_noise, dict) and bool(top_noise.get("enabled", False)):
+            errors.append(
+                f"sensors/{sensor_yaml.name}: noise.enabled=true is forbidden during simulation capture"
+            )
+        for sub_key in ("depth", "lidar", "imu", "wheel_encoder"):
+            sub = sdata.get(sub_key)
+            if isinstance(sub, dict):
+                sub_noise = sub.get("noise")
+                if isinstance(sub_noise, dict) and bool(sub_noise.get("enabled", False)):
+                    errors.append(
+                        f"sensors/{sensor_yaml.name}:{sub_key}.noise.enabled=true is forbidden "
+                        "during simulation capture"
+                    )
+
+    # 8. D03 goal tolerance alignment in p5_dataset.yaml.
+    p5_exp_path = configs_dir / "experiments" / "p5_dataset.yaml"
+    p5_exp = OmegaConf.to_container(
+        OmegaConf.load(p5_exp_path), resolve=True, throw_on_missing=True
+    )
+    if not isinstance(p5_exp, dict) or abs(float(p5_exp.get("goal_tolerance_m", -1.0)) - 0.33154018) > 1e-6:
+        errors.append(
+            f"experiments/p5_dataset.yaml goal_tolerance_m={p5_exp.get('goal_tolerance_m') if isinstance(p5_exp, dict) else None} "
+            "!= 0.33154018 (D03)"
+        )
+
+    if errors:
+        raise ConfigurationError(
+            "Pre-collection unified horizon consistency check failed:\n- "
+            + "\n- ".join(errors)
+        )
+
+    return {
+        "consistent": True,
+        "unified_horizon_steps": expected_horizon_steps,
+        "unified_dt_s": expected_dt_s,
+        "unified_dt_ns": expected_dt_ns,
+        "unified_duration_s": expected_duration_s,
+        "native_control_dt_ns": sim_ctrl_ns,
+        "action_sequence_extension_enabled": False,
+        "extension_policy": branch_cfg.mppi_candidate_extension_policy,
+        "simulation_sensor_noise_enabled": False,
+        "d03_goal_tolerance_m": float(p5_exp["goal_tolerance_m"]),
+        "sensor_profiles_checked": sensor_profiles_checked,
+        "configs_checked": {
+            "simulation": "configs/simulation/mujoco.yaml",
+            "mppi_baseline": mppi_cfg.config_sha256,
+            "mppi_trace": trace_sha,
+            "action_branching": branch_cfg.config_sha256,
+            "sync_tracking": "configs/perception/sync_tracking_v1.yaml",
+            "gt_primitives": gt_data["config_sha256"],
+            "p5_dataset": "configs/experiments/p5_dataset.yaml",
+        },
+    }
 
 
 def _hash_canonical(obj: Any) -> str:
@@ -313,6 +538,10 @@ def _extract_exogenous_human_schedule(backend: Any) -> dict[str, Any]:
     """Extract deterministic exogenous human pause/turn schedule & actor policy metadata."""
     coop = getattr(backend, "behavior", None) or getattr(backend, "_cooperation", None)
     if coop is None:
+        # Non-cooperative control (scripted_noncoop): no cooperation controller, but
+        # each human still carries its ground-truth class so the label lives in the episode.
+        if getattr(backend, "reaction_class_gt", None) is not None:
+            return {"cooperation_active": False, "actors": backend.actor_summary()}
         return {"cooperation_active": False, "actors": {}}
     actors_raw = getattr(coop, "_actors", {})
     summary = {}
@@ -535,6 +764,33 @@ def _execute_single_branch_from_reset(
         )
     if anchor_time_ns % branch_cfg.dataset_grid_dt_ns != 0:
         raise ContractError("anchor_time_ns must align to dataset_grid_dt_ns (100 ms)")
+    if mppi_cfg.horizon_steps != branch_cfg.future_intervals_10hz:
+        raise ConfigurationError(
+            f"MPPI horizon_steps={mppi_cfg.horizon_steps} must equal "
+            f"branch future_intervals_10hz={branch_cfg.future_intervals_10hz} "
+            "(action-sequence extension is disabled)"
+        )
+    if abs(mppi_cfg.model_dt_s - branch_cfg.dataset_grid_dt_ns / 1e9) > 1e-9:
+        raise ConfigurationError(
+            f"MPPI model_dt_s={mppi_cfg.model_dt_s} must equal "
+            f"branch dataset_grid_dt_ns={branch_cfg.dataset_grid_dt_ns}"
+        )
+    sim_horizon_steps = int(
+        OmegaConf.select(sim_cfg, "simulation.prediction_horizon_steps", default=30)
+    )
+    sim_horizon_dt_ns = int(
+        OmegaConf.select(
+            sim_cfg, "simulation.prediction_horizon_dt_ns", default=100_000_000
+        )
+    )
+    if sim_horizon_steps != mppi_cfg.horizon_steps or (
+        sim_horizon_dt_ns != branch_cfg.dataset_grid_dt_ns
+    ):
+        raise ConfigurationError(
+            f"simulation prediction_horizon ({sim_horizon_steps} @ {sim_horizon_dt_ns} ns) "
+            f"must match unified MPPI/WM horizon ({mppi_cfg.horizon_steps} @ "
+            f"{branch_cfg.dataset_grid_dt_ns} ns)"
+        )
 
     world = build_world(sim_cfg)
     bundle = build_mecanum_calibration(

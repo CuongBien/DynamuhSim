@@ -7,8 +7,8 @@ profile_id: mppi_baseline_v1
 
 horizon:
   control_dt_s: 0.05          # 20 Hz native robot control cadence
-  model_dt_s: 0.10            # 10 Hz internal MPPI rollout step (distinct from control_dt_s)
-  horizon_steps: 20           # H = 20 steps -> 2.0 s horizon (distinct from WM 30 steps / 3.0 s)
+  model_dt_s: 0.10            # 10 Hz internal MPPI rollout step (aligned with World Model 10 Hz grid)
+  horizon_steps: 30           # H = 30 steps -> 3.0 s horizon (unified with World Model; no sequence extension)
   num_samples: 128            # B = 128 sampled control sequences per planning cycle
   num_iterations: 1           # Warm-started receding-horizon updates per control tick
   temperature: 0.55           # Sharp softmax temperature avoids bimodal obstacle averaging

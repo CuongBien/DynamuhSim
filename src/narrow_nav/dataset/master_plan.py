@@ -60,15 +60,35 @@ class MasterEpisodePlan:
         self.cases = self.catalog["cases"]
         profiles = profile["unqualified_cooperation_profiles"]
         backends = profile["backends"]
-        self.assignments = tuple(
+        native = tuple(
             (profiles[(backend_index + phase) % len(profiles)], backend)
             for phase in range(len(profiles))
             for backend_index, backend in enumerate(backends)
         )
+        self.assignments = self._with_noncooperative(native, profile)
         if not self.cases or not self.assignments:
             raise ValueError("plan needs cases, backends and candidate profiles")
         self.plan_id = fingerprint(
             (GENERATOR_VERSION, self.catalog_sha256, self.master_seed)
+        )
+
+    @staticmethod
+    def _with_noncooperative(native, profile):
+        """Spread optional non-cooperative slots evenly among the native assignments.
+
+        Even spacing keeps the class present in short prefixes, including the fixed
+        validation and test families at the start of every snapshot.
+        """
+        extra = profile.get("noncooperative")
+        if extra is None:
+            return native
+        slots = integer(extra["assignment_slots"], "noncooperative slots", minimum=1)
+        total = len(native) + slots
+        positions = {(slot + 1) * total // slots - 1 for slot in range(slots)}
+        control = (extra["candidate_class"], extra["backend"])
+        remaining = iter(native)
+        return tuple(
+            control if index in positions else next(remaining) for index in range(total)
         )
 
     def snapshot_size(self, requested_size):
@@ -313,7 +333,7 @@ class Coverage:
             "out_of_catalog_interaction_width_combinations": sorted(outside),
             "fixed_eval_included": self.size
             >= sum(self.plan.evaluation_families.values()) * len(self.plan.schedules),
-            "cooperation_qualification": "All H1/H2/H3 allocations are candidates until TASK 09.02.",
+            "cooperation_qualification": "All H1/H2/H3 allocations are candidates until TASK 09.02. NC allocations are the scripted_noncoop control.",
         }
 
 

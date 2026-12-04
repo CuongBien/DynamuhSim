@@ -538,7 +538,8 @@ def test_t06_no_fake_unexecuted_mppi_candidates_as_labels() -> None:
     )
     b_mppi = fam["branches"][0]
     assert b_mppi["candidate_source"] == "anchor_mppi_selected_control_sequence"
-    assert b_mppi["extension_policy"] == "hold_zero_beyond_mppi_horizon"
+    assert b_mppi["extension_policy"] == "none_exact_horizon_match"
+    assert b_mppi["future_10hz"]["proposed_candidate_10hz"].shape == (30, 3)
     assert b_mppi["executed_candidate_count"] == 1
     assert b_mppi["unexecuted_mppi_candidates_excluded_from_labels"] == mppi_cfg.num_samples - 1
     assert b_mppi["unexecuted_candidate_human_labels_generated"] is False

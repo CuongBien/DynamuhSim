@@ -27,6 +27,12 @@ from narrow_nav.evaluation.scenario_cards import fingerprint
 
 REACTION_CLASSES = ("H1", "H2", "H3")
 NATIVE_ENGINES = ("orca", "sfm_jupedsim", "avm_jupedsim", "csm_jupedsim")
+# Non-cooperative control: straight-to-goal humans that never read the robot. It is not
+# a native engine and NC is not a configured H1-H3 level, so both stay out of the
+# qualification matrix and are handled by their own provenance builder below.
+NONCOOPERATIVE_ENGINE = "scripted_noncoop"
+NONCOOPERATIVE_CLASS = "NC"
+NONCOOPERATIVE_BEHAVIOR_PROFILE = "scripted_noncoop_v1:NC:straight_to_goal"
 DESIRED_MOTION_CAPABILITY = {
     "orca": {
         "available": True,
@@ -259,6 +265,27 @@ def filter_plan_combinations(
         profile = item["cooperation_profile"]
         variant = item.get("motion_variant", "steady")
         item_collider = item.get("human_collider_mode", human_collider_mode)
+        if engine == NONCOOPERATIVE_ENGINE:
+            # The control has one behaviour and no H1-H3 variants, so it bypasses the
+            # native qualification matrix instead of being excluded as unsupported.
+            if profile == NONCOOPERATIVE_CLASS and variant == "steady":
+                eligible.append(
+                    {
+                        **item,
+                        "human_collider_mode": item_collider,
+                        "release_eligibility": "QUALIFIED_NONCOOPERATIVE_CONTROL",
+                    }
+                )
+            else:
+                excluded.append(
+                    {
+                        **item,
+                        "human_collider_mode": item_collider,
+                        "release_eligibility": "EXCLUDED_UNSUPPORTED",
+                        "exclusion_reason": "noncooperative_control_has_only_nc_steady",
+                    }
+                )
+            continue
         supported, reason = check_combination(
             config,
             engine,
@@ -478,6 +505,59 @@ def resolve_cooperation_settings(
         "actors": runtime_actors,
     }
     return cooperation_block, provenance
+
+
+def resolve_noncooperative_provenance(
+    case: dict[str, Any],
+    *,
+    preferred_speeds_mps: dict[str, float] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Ground-truth provenance of the scripted_noncoop control, one entry per human.
+
+    It uses the channel and field names of ``resolve_cooperation_settings`` so offline
+    labels join on ``reaction_class_gt``. Nothing is injected into the runtime: the
+    backend takes no cooperation block and never reads the robot, so there is no
+    schedule, delay or reaction to record.
+    """
+    engine_defaults = deepcopy(case["backend_configs"][NONCOOPERATIVE_ENGINE])
+    provenance: dict[str, dict[str, Any]] = {}
+    for actor in case["base_runtime_config"]["scenarios"]["humans"]:
+        entity_id = actor["id"]
+        case_actor = case["actors"][entity_id]
+        base_speed = (
+            preferred_speeds_mps[entity_id]
+            if preferred_speeds_mps and entity_id in preferred_speeds_mps
+            else case_actor["preferred_speed_mps"]
+        )
+        provenance[entity_id] = {
+            "entity_id": entity_id,
+            "group_id": case_actor["group_id"],
+            "motion_engine": NONCOOPERATIVE_ENGINE,
+            "behavior_profile": NONCOOPERATIVE_BEHAVIOR_PROFILE,
+            "reaction_class_gt": NONCOOPERATIVE_CLASS,
+            "reaction_class_gt_channel": "ground_truth_only",
+            "inference_feature": False,
+            "variant": "steady",
+            "parameters": {
+                "preferred_speed_mps": float(base_speed),
+                "reaction_delay_s": None,
+                "reaction_delay_status": "not_applicable_nc",
+                "robot_awareness": "none",
+                "engine_parameters": {
+                    k: v
+                    for k, v in engine_defaults.items()
+                    if k not in ("schema_version", "id", "backend")
+                },
+            },
+            "desired_motion_capability": {
+                "available": False,
+                "source": None,
+                "frame_id": "world",
+                "unit": "m/s",
+                "reason": "engine_has_no_separate_desired_velocity",
+            },
+        }
+    return provenance
 
 
 def build_cooperation_runtime_config(

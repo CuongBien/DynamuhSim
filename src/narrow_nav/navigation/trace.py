@@ -80,6 +80,9 @@ class MPPITraceStorageProfile:
     candidate_retention_mode: Literal["all", "top_k_by_cost"] = "all"
     candidate_retention_k: int | None = None
     sampling_policy_version: str = "full_all_candidates_v1"
+    expected_horizon_steps: int | None = 30
+    expected_model_dt_s: float | None = 0.10
+    forbid_action_sequence_extension: bool = True
 
     def __post_init__(self) -> None:
         identifier(self.profile_name, "profile_name")
@@ -95,6 +98,14 @@ class MPPITraceStorageProfile:
                     "candidate_retention_k is required for top_k_by_cost mode"
                 )
             integer(self.candidate_retention_k, "candidate_retention_k", minimum=1)
+        if self.expected_horizon_steps is not None:
+            integer(self.expected_horizon_steps, "expected_horizon_steps", minimum=1)
+        if self.expected_model_dt_s is not None and self.expected_model_dt_s <= 0.0:
+            raise ConfigurationError("expected_model_dt_s must be positive")
+        if not self.forbid_action_sequence_extension:
+            raise ConfigurationError(
+                "action-sequence extension is forbidden under unified 3.0 s horizon"
+            )
 
     @property
     def np_dtype(self) -> Any:
@@ -133,6 +144,9 @@ class MPPITraceStorageProfile:
             "candidate_retention_mode": self.candidate_retention_mode,
             "candidate_retention_k": self.candidate_retention_k,
             "sampling_policy_version": self.sampling_policy_version,
+            "expected_horizon_steps": self.expected_horizon_steps,
+            "expected_model_dt_s": self.expected_model_dt_s,
+            "forbid_action_sequence_extension": self.forbid_action_sequence_extension,
             "unavailable_fields": list(self.unavailable_p23_fields()),
             "all_21_p23_fields_present": len(self.unavailable_p23_fields()) == 0
             and self.candidate_retention_mode == "all",
@@ -155,6 +169,23 @@ def load_mppi_trace_profile(
     if chosen not in profiles:
         raise ConfigurationError(f"unknown MPPI trace storage profile {chosen!r}")
     p = profiles[chosen]
+    hc = data.get("horizon_contract")
+    expected_h: int | None = None
+    expected_dt: float | None = None
+    forbid_ext = True
+    if hc is not None:
+        expected_h = integer(int(hc["horizon_steps"]), "horizon_contract.horizon_steps", minimum=1)
+        expected_dt = float(hc["model_dt_s"])
+        expected_dur = float(hc["horizon_duration_s"])
+        if expected_dt <= 0.0 or abs(expected_h * expected_dt - expected_dur) > 1e-9:
+            raise ConfigurationError(
+                "horizon_contract duration must equal horizon_steps * model_dt_s"
+            )
+        forbid_ext = bool(hc.get("forbid_action_sequence_extension", True))
+        if not forbid_ext:
+            raise ConfigurationError(
+                "mppi_trace horizon_contract must forbid action-sequence extension"
+            )
     return (
         MPPITraceStorageProfile(
             profile_name=chosen,
@@ -177,6 +208,9 @@ def load_mppi_trace_profile(
                 else None
             ),
             sampling_policy_version=str(p["sampling_policy_version"]),
+            expected_horizon_steps=expected_h,
+            expected_model_dt_s=expected_dt,
+            forbid_action_sequence_extension=forbid_ext,
         ),
         digest,
     )
@@ -229,6 +263,22 @@ class MPPITraceRecorder:
             if storage_profile is not None
             else MPPITraceStorageProfile(profile_name="pilot_full_p23")
         )
+        if (
+            self._profile.expected_horizon_steps is not None
+            and mppi_config.horizon_steps != self._profile.expected_horizon_steps
+        ):
+            raise ConfigurationError(
+                f"MPPI horizon_steps={mppi_config.horizon_steps} does not match "
+                f"recorder contract expected_horizon_steps={self._profile.expected_horizon_steps}"
+            )
+        if (
+            self._profile.expected_model_dt_s is not None
+            and abs(mppi_config.model_dt_s - self._profile.expected_model_dt_s) > 1e-9
+        ):
+            raise ConfigurationError(
+                f"MPPI model_dt_s={mppi_config.model_dt_s} does not match "
+                f"recorder contract expected_model_dt_s={self._profile.expected_model_dt_s}"
+            )
         self._trace_config_sha256 = trace_config_sha256
         self._mppi_seed = mppi_seed
 
@@ -288,7 +338,15 @@ class MPPITraceRecorder:
                 f"{plan.planning_timestamp_ns}"
             )
 
-        # Validate exact shape contracts before accepting into buffer.
+        # Validate exact shape and horizon timing contracts before accepting into buffer.
+        if abs(plan.model_dt_s - self._cfg.model_dt_s) > 1e-9:
+            raise ContractError(
+                f"plan.model_dt_s={plan.model_dt_s} does not match config {self._cfg.model_dt_s}"
+            )
+        if abs(plan.control_dt_s - self._cfg.control_dt_s) > 1e-9:
+            raise ContractError(
+                f"plan.control_dt_s={plan.control_dt_s} does not match config {self._cfg.control_dt_s}"
+            )
         h = self._cfg.horizon_steps
         b = self._cfg.num_samples
         c = len(CRITIC_NAMES)
@@ -658,6 +716,7 @@ class MPPITraceRecorder:
                 "trace_config_sha256": self._trace_config_sha256,
                 "mppi_seed": self._mppi_seed,
                 "horizon_interface": self._cfg.horizon_interface_dict(),
+                "action_sequence_extension_used": False,
                 "storage_profile": self._profile.to_dict(),
                 "p23_all_21_fields": list(P23_ALL_21_FIELDS),
                 "unavailable_fields": list(self._profile.unavailable_p23_fields()),
@@ -828,7 +887,35 @@ class MPPITraceReader:
         if len(self._executions) != int(self._manifest["num_executions_joined"]):
             raise ContractError("execution join count does not match manifest")
 
-        # Verify tensor shapes and row_index alignment.
+        # Verify tensor shapes, horizon contract, and row_index alignment.
+        h_iface = self._manifest["horizon_interface"]
+        expected_h = int(h_iface["horizon_steps_H"])
+        expected_dt = float(h_iface["model_dt_s"])
+        expected_dur = float(h_iface["horizon_duration_s"])
+        if abs(expected_h * expected_dt - expected_dur) > 1e-9:
+            raise ContractError(
+                f"inconsistent manifest horizon_interface: {expected_h} * {expected_dt} != {expected_dur}"
+            )
+        if self._manifest.get("action_sequence_extension_used", False) is not False:
+            raise ContractError("MPPI trace must not use action-sequence extension")
+        sp_meta = self._manifest["storage_profile"]
+        if (
+            sp_meta.get("expected_horizon_steps") is not None
+            and int(sp_meta["expected_horizon_steps"]) != expected_h
+        ):
+            raise ContractError(
+                f"manifest horizon_steps_H={expected_h} mismatches storage profile contract "
+                f"{sp_meta['expected_horizon_steps']}"
+            )
+        if (
+            sp_meta.get("expected_model_dt_s") is not None
+            and abs(float(sp_meta["expected_model_dt_s"]) - expected_dt) > 1e-9
+        ):
+            raise ContractError(
+                f"manifest model_dt_s={expected_dt} mismatches storage profile contract "
+                f"{sp_meta['expected_model_dt_s']}"
+            )
+
         for key, expected_shape in self._manifest["tensor_shapes"].items():
             if key not in self._tensors:
                 raise ContractError(f"missing tensor {key!r} declared in manifest")
@@ -838,6 +925,31 @@ class MPPITraceReader:
                 )
             if self._tensors[key].shape[0] != n_plans:
                 raise ContractError(f"tensor {key!r} axis-0 does not match num_plans")
+        for key in ("optimized_controls", "selected_control_sequence"):
+            if self._tensors[key].shape[1:] != (expected_h, 3):
+                raise ContractError(
+                    f"tensor {key!r} horizon shape {self._tensors[key].shape[1:]} != ({expected_h}, 3)"
+                )
+        if self._tensors["predicted_states"].shape[1:] != (expected_h + 1, 3):
+            raise ContractError(
+                f"tensor 'predicted_states' shape {self._tensors['predicted_states'].shape[1:]} "
+                f"!= ({expected_h + 1}, 3)"
+            )
+        if "sampled_controls" in self._tensors and self._tensors["sampled_controls"].shape[2:] != (
+            expected_h,
+            3,
+        ):
+            raise ContractError(
+                f"tensor 'sampled_controls' horizon shape "
+                f"{self._tensors['sampled_controls'].shape[2:]} != ({expected_h}, 3)"
+            )
+        if "sampled_trajectories" in self._tensors and self._tensors[
+            "sampled_trajectories"
+        ].shape[2:] != (expected_h + 1, 3):
+            raise ContractError(
+                f"tensor 'sampled_trajectories' horizon shape "
+                f"{self._tensors['sampled_trajectories'].shape[2:]} != ({expected_h + 1}, 3)"
+            )
 
         seen_ids: set[str] = set()
         plan_map: dict[str, dict[str, Any]] = {}
@@ -848,6 +960,14 @@ class MPPITraceReader:
         for idx, rec in enumerate(self._plans):
             if rec["row_index"] != idx:
                 raise ContractError(f"misaligned row_index at {idx}: {rec['row_index']}")
+            if int(rec["horizon_steps"]) != expected_h:
+                raise ContractError(
+                    f"plan {rec['plan_id']!r} horizon_steps={rec['horizon_steps']} != {expected_h}"
+                )
+            if abs(float(rec["model_dt"]) - expected_dt) > 1e-9:
+                raise ContractError(
+                    f"plan {rec['plan_id']!r} model_dt={rec['model_dt']} != {expected_dt}"
+                )
             pid = rec["plan_id"]
             if pid in seen_ids:
                 raise ContractError(f"duplicate plan_id {pid!r}")
@@ -941,6 +1061,10 @@ class MPPITraceReader:
         return {
             "verified": True,
             "episode_id": self._manifest["episode_id"],
+            "horizon_steps": expected_h,
+            "model_dt_s": expected_dt,
+            "horizon_duration_s": expected_dur,
+            "action_sequence_extension_used": False,
             "storage_profile": self._manifest["storage_profile"]["profile_name"],
             "unavailable_fields": self._manifest["unavailable_fields"],
             "num_plans": n_plans,

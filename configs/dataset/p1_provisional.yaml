@@ -20,6 +20,14 @@ witness_speed_mps:
   following: {robot: 0.40, human: 0.45}
 backends: [orca, sfm_jupedsim, avm_jupedsim, csm_jupedsim]
 unqualified_cooperation_profiles: [H1, H2, H3]
+# Researcher-requested non-cooperative control (2026-12-04): humans walk straight to the
+# goal and never yield, so the world model sees pedestrians who do not interact with the
+# robot. NC is a separate ground-truth class, not one of H1-H3. The slots are spread
+# evenly over the 12 native (profile, backend) slots: 3 / (12 + 3) = 20% of families.
+noncooperative:
+  backend: scripted_noncoop
+  candidate_class: NC
+  assignment_slots: 3
 master_seed: 901
 # Engineering fixture allocation in family units, pending research release approval.
 evaluation_families: {validation: 6, test: 6}

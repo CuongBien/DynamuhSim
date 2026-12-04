@@ -172,11 +172,18 @@ def _run_mppi_episode(
     robot_xs: list[float] = []
     robot_ys: list[float] = []
     human_xs: list[float] = []
+    odom_errs_m: list[float] = []
     min_wall_clear = float("inf")
     min_human_clear = float("inf")
     total_contacts = 0
     end_reason = None
     final_goal_dist_m = float("inf")
+    x0, y0, yaw0 = (
+        world.scene.robot.pose.x,
+        world.scene.robot.pose.y,
+        world.scene.robot.pose.yaw,
+    )
+    c0, s0 = cos(yaw0), sin(yaw0)
 
     try:
         engine.load(cfg)
@@ -227,6 +234,11 @@ def _run_mppi_episode(
                 gt.robot.pose.x - world.scene.robot.goal.x,
                 gt.robot.pose.y - world.scene.robot.goal.y,
             )
+            if view.odom_pose_est is not None:
+                ox, oy, _ = view.odom_pose_est
+                wx = x0 + c0 * ox - s0 * oy
+                wy = y0 + s0 * ox + c0 * oy
+                odom_errs_m.append(hypot(wx - gt.robot.pose.x, wy - gt.robot.pose.y))
             if res.clearance is not None:
                 min_wall_clear = min(min_wall_clear, res.clearance.robot_wall_m)
                 if res.clearance.robot_human_m is not None:
@@ -263,6 +275,11 @@ def _run_mppi_episode(
         "end_reason": end_reason,
         "total_contacts": total_contacts,
         "final_goal_dist_m": final_goal_dist_m,
+        "odom_ate_rmse_m": (
+            float(np.sqrt(np.mean(np.square(odom_errs_m)))) if odom_errs_m else 0.0
+        ),
+        "max_odom_err_m": float(max(odom_errs_m)) if odom_errs_m else 0.0,
+        "final_odom_err_m": float(odom_errs_m[-1]) if odom_errs_m else 0.0,
         "min_wall_clearance_m": min_wall_clear,
         "min_human_clearance_m": (
             min_human_clear if np.isfinite(min_human_clear) else None
@@ -933,12 +950,14 @@ def test_t10_latency_p95_fallback_and_horizon_interface() -> None:
     assert plan_deadline.safety_override_reason == "planning_deadline_exceeded"
     assert plan_deadline.cmd_filtered == Twist2D(0.0, 0.0, 0.0)
 
-    # Verify explicit separation of MPPI horizon (H=20 @ 0.10 s = 2.0 s) vs control_dt (0.05 s) vs WM (30 steps).
+    # Verify unified 3.0 s MPPI/WM horizon (H=30 @ 0.10 s = 3.0 s) vs native control_dt (0.05 s) with no extension.
     h_iface = mppi_cfg.horizon_interface_dict()
-    assert h_iface["horizon_steps_H"] == 20
+    assert h_iface["horizon_steps_H"] == 30
     assert h_iface["model_dt_s"] == 0.10
     assert h_iface["control_dt_s"] == 0.05
-    assert h_iface["horizon_duration_s"] == pytest.approx(2.0)
+    assert h_iface["horizon_duration_s"] == pytest.approx(3.0)
+    assert h_iface["unified_with_world_model"] is True
+    assert h_iface["action_sequence_extension_enabled"] is False
 
     _write_evidence(
         "t10_latency_fallback_profile",
@@ -957,5 +976,119 @@ def test_t10_latency_p95_fallback_and_horizon_interface() -> None:
                 "status": plan_deadline.planning_status,
                 "reason": plan_deadline.safety_override_reason,
             },
+        },
+    )
+
+
+def test_d17_measure_long_route_clean_sensors_and_d03() -> None:
+    """D17-MEASURE: Long-route IN/BC/OT/MG with 100% clean sensors, unified H=30, and D03 (0.33154018 m)."""
+    mppi_cfg = load_mppi_baseline_config(MPPI_CFG_PATH)
+    assert mppi_cfg.horizon_steps == 30
+    assert mppi_cfg.model_dt_s == pytest.approx(0.10)
+
+    cases = (
+        (
+            "IN_crossing",
+            "intersection",
+            "intersection",
+            30_000_000_000,
+            420,
+            90707,
+            107,
+            None,
+        ),
+        (
+            "BC_blind_corner",
+            "blind_corner",
+            "blind_corner",
+            30_000_000_000,
+            420,
+            90708,
+            108,
+            None,
+        ),
+        (
+            "OT_following",
+            "corridor",
+            "head_on",
+            20_000_000_000,
+            320,
+            90709,
+            109,
+            [
+                "worlds.width_m=1.2",
+                "worlds.length_m=12.0",
+                "scenarios.robot.initial_pose=[-4.0,0.0,0.0]",
+                "scenarios.robot.goal=[3.5,0.0]",
+                "scenarios.humans=[{id:human_01,initial_pose:[-1.8,0.0,0.0],goal:[4.5,0.0]}]",
+                "scenarios.human_profile.max_speed_mps=0.45",
+            ],
+        ),
+        (
+            "MG_small_group",
+            "corridor",
+            "head_on",
+            25_000_000_000,
+            360,
+            90710,
+            110,
+            [
+                "worlds.width_m=2.1",
+                "worlds.length_m=12.0",
+                "scenarios.robot.initial_pose=[-4.0,-0.45,0.0]",
+                "scenarios.robot.goal=[3.5,-0.45]",
+                (
+                    "scenarios.humans=["
+                    "{id:human_01,initial_pose:[2.5,0.45,-3.141592653589793],goal:[-4.5,0.45]},"
+                    "{id:human_02,initial_pose:[3.3,0.15,-3.141592653589793],goal:[-4.5,0.15]},"
+                    "{id:human_03,initial_pose:[4.1,0.55,-3.141592653589793],goal:[-4.5,0.55]}]"
+                ),
+            ],
+        ),
+    )
+
+    summary: dict[str, dict[str, Any]] = {}
+    for backend in ("scripted", "scripted_noncoop"):
+        summary[backend] = {}
+        for name, world, scenario, dur_ns, max_ticks, ep_seed, mppi_seed, extra in cases:
+            cfg = _compose_nav_config(
+                world=world,
+                scenario=scenario,
+                humans=backend,
+                include_depth=False,
+                duration_ns=dur_ns,
+                goal_tolerance_m=0.33154018,
+                extra_overrides=extra,
+            )
+            out = _run_mppi_episode(
+                cfg,
+                episode_id=f"d17_{backend}_{name.lower()}",
+                seed=ep_seed,
+                mppi_seed=mppi_seed,
+                human_backend_id=backend,
+                mppi_cfg=mppi_cfg,
+                max_ticks=max_ticks,
+                include_depth=False,
+            )
+            assert out["end_reason"] == "goal_reached", (backend, name, out)
+            assert out["total_contacts"] == 0
+            assert out["final_goal_dist_m"] <= 0.33154018
+            assert out["final_odom_err_m"] < 0.10
+            assert out["min_cmd_vx_mps"] >= -1e-9
+            assert out["planning_time_ms"]["p95"] < mppi_cfg.max_planning_time_ms
+            summary[backend][name] = {
+                k: v for k, v in out.items() if k != "trace_samples"
+            }
+
+    _write_evidence(
+        "d17_measure_clean_h30_d03",
+        {
+            "experiment": "D17-MEASURE",
+            "status": "PASS",
+            "mppi_horizon_steps": mppi_cfg.horizon_steps,
+            "mppi_model_dt_s": mppi_cfg.model_dt_s,
+            "d03_goal_tolerance_m": 0.33154018,
+            "simulation_sensor_noise_enabled": False,
+            "results": summary,
         },
     )
