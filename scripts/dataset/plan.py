@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from narrow_nav.dataset.master_plan import (
@@ -20,7 +21,13 @@ def main(argv=None):
     qualify.add_argument(
         "--profile", type=Path, default=ROOT / "configs/dataset/p1_provisional.yaml"
     )
-    qualify.add_argument("--output", type=Path, required=True)
+    target = qualify.add_mutually_exclusive_group(required=True)
+    target.add_argument("--output", type=Path)
+    target.add_argument(
+        "--release-dir",
+        type=Path,
+        help="immutable catalog release directory, e.g. data/catalogs/p1/v1 (B4)",
+    )
     for name in ("dry-run", "build", "extend", "inspect"):
         command = sub.add_parser(name)
         command.add_argument("--catalog", type=Path, required=True)
@@ -44,7 +51,20 @@ def main(argv=None):
             from narrow_nav.dataset.scenarios import compile_catalog
 
             catalog = compile_catalog(ROOT, args.profile)
-            write_new_jsonlines(args.output, catalog)
+            if args.release_dir is not None:
+                from narrow_nav.dataset.catalog_release import write_catalog_release
+
+                release_dir = args.release_dir.resolve()
+                write_catalog_release(
+                    catalog,
+                    release_dir,
+                    repo=ROOT,
+                    command=" ".join(
+                        ["python -m scripts.dataset.plan", *(argv if argv is not None else sys.argv[1:])]
+                    ),
+                )
+            else:
+                write_new_jsonlines(args.output, catalog)
             result = {
                 "catalog_sha256": catalog["catalog_sha256"],
                 "cases": len(catalog["cases"]),
@@ -52,6 +72,10 @@ def main(argv=None):
                 "qualification": catalog["qualification"],
             }
         else:
+            from narrow_nav.dataset.catalog_release import verify_catalog_release
+
+            # Preflight: a catalog from a release directory must still match its manifest.
+            release = verify_catalog_release(args.catalog.resolve(), repo=ROOT)
             catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
             if args.split_config is None:
                 plan = MasterEpisodePlan(catalog)
@@ -59,6 +83,7 @@ def main(argv=None):
                 from narrow_nav.dataset.splits import load_split_qa_config
 
                 plan = StratifiedMasterPlan(catalog, load_split_qa_config(args.split_config))
+            plan.catalog_release = release
             if args.command == "dry-run":
                 header = plan.header(args.size)
                 coverage = plan.new_coverage(header["record_count"])

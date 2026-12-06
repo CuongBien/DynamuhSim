@@ -1,0 +1,135 @@
+"""Versioned, immutable P1 catalog releases (researcher decision B4, 2026-12-06).
+
+A release lives in ``data/catalogs/p1/v<N>/`` with ``catalog.json`` and ``MANIFEST.json``. The
+manifest pins the catalog fingerprint and the SHA-256 of every input that shaped it: the D13
+articulated-human profile, the P1 profile, the human backend configs and the robot MJCF. A
+directory is written once; qualifying again makes ``v<N+1>``. Plans built from a release record
+its path and file SHA-256, and the preflight refuses a release whose inputs changed since.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+from narrow_nav.evaluation.scenario_cards import fingerprint
+
+from .human_articulation_profile import load_profile
+from .master_plan import canonical_json
+
+MANIFEST_SCHEMA_VERSION = 1
+ROBOT_MJCF = "sim/mujoco/models/robots/mecanum_robot/robot.xml"
+P1_PROFILE = "configs/dataset/p1_provisional.yaml"
+
+
+def _file_sha(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(("git", "-C", str(repo), *args), text=True).strip()
+
+
+def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
+    settings = catalog["profile"]
+    backends = sorted(
+        {*settings["backends"], *([settings["noncooperative"]["backend"]] if settings.get("noncooperative") else [])}
+    )
+    inputs: dict[str, Any] = {
+        "p1_profile": {"path": P1_PROFILE, "sha256": _file_sha(repo / P1_PROFILE)},
+        "robot_mjcf": {"path": ROBOT_MJCF, "sha256": _file_sha(repo / ROBOT_MJCF)},
+        "human_backend_configs": {
+            name: {
+                "path": f"configs/humans/{name}.yaml",
+                "sha256": _file_sha(repo / f"configs/humans/{name}.yaml"),
+            }
+            for name in backends
+        },
+    }
+    profile_path = settings.get("human_articulation_profile")
+    if profile_path:
+        profile = load_profile(repo / profile_path, repo_root=repo)
+        inputs["d13_profile"] = {
+            "path": profile_path,
+            "sha256": _file_sha(repo / profile_path),
+            "profile_id": profile["profile_id"],
+            "profile_version": profile["profile_version"],
+            "profile_sha256": profile["profile_sha256"],
+        }
+    return inputs
+
+
+def write_catalog_release(
+    catalog: dict[str, Any], release_dir: Path, *, repo: Path, command: str
+) -> dict[str, Any]:
+    """Write ``catalog.json`` and ``MANIFEST.json`` into a new, never-existing directory."""
+    if release_dir.exists():
+        raise ValueError(f"{release_dir} exists: releases are immutable, qualify into v<N+1>")
+    if catalog["catalog_sha256"] != fingerprint(
+        {k: v for k, v in catalog.items() if k != "catalog_sha256"}
+    ):
+        raise ValueError("catalog fingerprint mismatch")
+    release_dir.mkdir(parents=True)
+    catalog_path = release_dir / "catalog.json"
+    catalog_path.write_text(canonical_json(catalog) + "\n", encoding="utf-8")
+    manifest = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "release": (
+            release_dir.relative_to(repo).as_posix()
+            if release_dir.is_relative_to(repo)
+            else release_dir.as_posix()
+        ),
+        "catalog_file": "catalog.json",
+        "catalog_file_sha256": _file_sha(catalog_path),
+        "catalog_sha256": catalog["catalog_sha256"],
+        "cases": len(catalog["cases"]),
+        "qualification": catalog["qualification"],
+        "inputs": _inputs(catalog, repo),
+        "git": {
+            "commit": _git(repo, "rev-parse", "HEAD"),
+            "dirty": bool(_git(repo, "status", "--porcelain")),
+        },
+        "command": command,
+    }
+    (release_dir / "MANIFEST.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def verify_catalog_release(catalog_path: Path, *, repo: Path) -> dict[str, Any] | None:
+    """Preflight for a catalog inside a release directory; ``None`` when it has no manifest.
+
+    Refuses when the catalog file, its fingerprint, or any pinned input differs from the
+    manifest (a changed profile, backend config or robot model needs a new release)."""
+    manifest_path = catalog_path.parent / "MANIFEST.json"
+    if not manifest_path.is_file():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    problems = []
+    if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+        problems.append("manifest schema")
+    if catalog_path.name != manifest["catalog_file"]:
+        problems.append("catalog file name")
+    if _file_sha(catalog_path) != manifest["catalog_file_sha256"]:
+        problems.append("catalog.json bytes")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    if catalog.get("catalog_sha256") != manifest["catalog_sha256"]:
+        problems.append("catalog_sha256")
+    current = _inputs(catalog, repo)
+    if current != manifest["inputs"]:
+        changed = sorted(
+            key for key in {*current, *manifest["inputs"]}
+            if current.get(key) != manifest["inputs"].get(key)
+        )
+        problems.append("inputs changed: " + ", ".join(changed))
+    if problems:
+        raise ValueError(f"catalog release {manifest['release']} preflight failed: " + "; ".join(problems))
+    return {
+        "path": manifest["release"] + "/" + manifest["catalog_file"],
+        "catalog_file_sha256": manifest["catalog_file_sha256"],
+        "catalog_sha256": manifest["catalog_sha256"],
+    }

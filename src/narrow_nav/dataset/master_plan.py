@@ -62,6 +62,9 @@ class MasterEpisodePlan:
         if not interventions or len(set(interventions)) != len(interventions):
             raise ValueError("branch schedules must be nonempty and distinct")
         self.cases = self.catalog["cases"]
+        # Set by the CLI preflight when the catalog comes from a release directory
+        # (data/catalogs/p1/v<N>); then every plan header records its path and file SHA-256.
+        self.catalog_release = None
         profiles = profile["unqualified_cooperation_profiles"]
         backends = profile["backends"]
         native = tuple(
@@ -252,6 +255,7 @@ class MasterEpisodePlan:
             "family_size": len(self.schedules),
             "evaluation_families": dict(self.evaluation_families),
             "qualification": "PROVISIONAL_LOCAL",
+            **({"catalog_release": self.catalog_release} if self.catalog_release else {}),
         }
 
     def verify_snapshot(self, path, *, window=None):
@@ -445,6 +449,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             "split_parts": self.allocation.summary(),
             "train_nested_sizes": list(self.allocation.train_nested_sizes),
             "qualification": "PROVISIONAL_LOCAL",
+            **({"catalog_release": self.catalog_release} if self.catalog_release else {}),
         }
 
     def new_coverage(self, size):
