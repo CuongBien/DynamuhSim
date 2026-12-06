@@ -32,11 +32,12 @@ from .geometry import (
     timed_route,
 )
 from .human_articulation_profile import (
+    counterflow_pair_spacing,
     episode_wall_margin,
     human_lane_from_wall,
     load_profile,
 )
-from .human_lanes import case_human_endpoints, check_human_endpoints
+from .human_lanes import case_human_endpoints, check_human_endpoints, check_human_flow
 from .master_plan import GENERATOR_VERSION
 
 PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
@@ -55,7 +56,14 @@ def _actor(entity_id, x, y, goal_x, goal_y, yaw=0.0):
 LEGACY_HUMAN_LANE_FROM_WALL_M = 0.33
 
 
-def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M):
+def _mg_counterflow_too_narrow(width, human_lane_from_wall, flow):
+    """MG puts two lanes at +-lane walking in opposite directions (lane distance 2 * lane)."""
+    return flow is not None and 2 * (width / 2 - human_lane_from_wall) < flow["s_pair_m"]
+
+
+def _roster(
+    code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M, flow=None
+):
     lane = min(0.36, width / 2 - 0.33)
     # D13-PROD lane rule: human lanes keep r + wall margin + 1 mm from the walls; the robot
     # lane is unchanged.
@@ -98,6 +106,24 @@ def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FRO
         count = 3 + PBL6_WIDTHS_M.index(width) % 3
         lane = width / 2 - human_lane_from_wall
         robot = _actor("robot", -4.0, 0, 4.0, 0)
+        if _mg_counterflow_too_narrow(width, human_lane_from_wall, flow):
+            # D13 flow rule (2026-12-06): counter-flow lanes closer than S_pair become
+            # co-directional, in the direction of human_01 (+x), with spawns staggered along
+            # the travel direction by flow["gap_m"]; every human walks the same distance and the
+            # front human keeps the authored furthest goal (4.85 m).
+            gap = flow["gap_m"]
+            spawns = [-2.9 + k * gap for k in range(count)]
+            travel = 4.85 - spawns[-1]
+            return robot, [
+                _actor(
+                    f"human_{k + 1:02d}",
+                    x,
+                    -lane if k < 2 else lane,
+                    x + travel,
+                    -lane if k < 2 else lane,
+                )
+                for k, x in enumerate(spawns)
+            ]
         people = [
             _actor("human_01", -2.9, -lane, 4.0, -lane),
             _actor("human_02", -2.05, -lane, 4.85, -lane),
@@ -126,6 +152,7 @@ def _runtime_config(
     backend,
     human_speed,
     human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M,
+    flow=None,
 ):
     code = card["id"][:2]
     # Reuse the world selection and Card scenario binding only. Historical commands,
@@ -151,7 +178,7 @@ def _runtime_config(
         if code in ("ND", "IN")
         else f"worlds.width_m={width}"
     )
-    robot, people = _roster(code, interaction, width, human_lane_from_wall)
+    robot, people = _roster(code, interaction, width, human_lane_from_wall, flow)
 
     def actor_override(actor):
         fields = ",".join(
@@ -412,7 +439,7 @@ def _compile_case(
     base = _runtime_config(
         repo, card, binding, interaction, width, settings["backends"][0], human_speed
     )
-    lane_rule = None
+    lane_rule = flow_rule = None
     if lane_profile is not None:
         # The lane depends on the human disc and maximum speed of the composed scenario.
         human_profile = base.scenarios.human_profile
@@ -433,6 +460,27 @@ def _compile_case(
             "lane_from_wall_m": lane_from_wall,
             "required_min_wall_distance_m": radius + wall_margin,
         }
+        flow = None
+        flow_settings = settings.get("human_flow_rule")
+        if flow_settings is not None:
+            min_gap = float(flow_settings["co_directional_min_spawn_gap_m"])
+            flow = {
+                "s_pair_m": counterflow_pair_spacing(lane_profile),
+                # Spawn jitter moves each human by up to +-spawn_jitter_m along its route, so
+                # the nominal gap keeps the decided minimum after jitter.
+                "gap_m": min_gap + 2 * float(settings["spawn_jitter_m"]),
+                "min_gap_m": min_gap,
+            }
+            flow_rule = {
+                "s_pair_m": flow["s_pair_m"],
+                "min_spawn_gap_m": min_gap,
+                "nominal_spawn_gap_m": flow["gap_m"],
+                "flow_mode": (
+                    "co_directional_narrow"
+                    if code == "MG" and _mg_counterflow_too_narrow(width, lane_from_wall, flow)
+                    else "as_authored"
+                ),
+            }
         base = _runtime_config(
             repo,
             card,
@@ -442,6 +490,7 @@ def _compile_case(
             settings["backends"][0],
             human_speed,
             lane_from_wall,
+            flow,
         )
     world = build_world(base)
     actors = (world.scene.robot, *world.scene.humans)
@@ -639,6 +688,9 @@ def _compile_case(
             label=case["case_id"],
         )
         case["human_lane_rule"] = lane_rule
+    if flow_rule is not None:
+        check_human_flow(case, flow_rule)
+        case["human_flow_rule"] = flow_rule
     return case, geometry
 
 

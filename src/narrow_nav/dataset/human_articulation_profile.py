@@ -137,6 +137,13 @@ def human_lane_from_wall(
     return float(human_radius_m) + margin + LANE_CLEARANCE_EPS_M
 
 
+def counterflow_pair_spacing(profile: dict[str, Any]) -> float:
+    """S_pair (D13 flow rule 2026-12-06): twice the widest walk half-extent of the profile.
+
+    Two humans walking in opposite directions on lanes closer than this can touch arms."""
+    return 2.0 * float(profile["envelope"]["half_extent_max_m"]["walk"])
+
+
 def release_excluded_variants(profile: dict[str, Any]) -> dict[str, str]:
     return dict(profile.get("cooperation", {}).get("release_excluded_variants", {}))
 
