@@ -297,6 +297,8 @@ def _corridor_job(job: tuple) -> dict[str, Any]:
     # Optional articulated-human profile applied last (twist mode, collider, episode margin
     # for every backend); it supersedes ``margin`` and ``twist_mode``.
     profile_path = job[8] if len(job) > 8 else None
+    # Optional human-backend parameter overrides (B2 wall tuning), applied last.
+    backend_params = dict(job[9]) if len(job) > 9 and job[9] else {}
     from omegaconf import OmegaConf
 
     from narrow_nav.core.actions import RobotAction
@@ -339,6 +341,10 @@ def _corridor_job(job: tuple) -> dict[str, Any]:
         raw = apply_profile(raw, load_profile(ROOT / profile_path))
         margin = float(raw["humans"]["wall_margin_m"])
         twist_mode = raw["simulation"]["human_body_twist_mode"]
+    for name, value in backend_params.items():
+        if name not in raw["humans"]:
+            raise ValueError(f"humans.{name} is not a parameter of {backend}")
+        raw["humans"][name] = value
     config = OmegaConf.create(raw)
     adapter = MuJoCoAdapter(human_motion_enabled=True)
     engine = SimulationLifecycle(adapter, human_backend=create_human_backend(backend))
@@ -372,6 +378,10 @@ def _corridor_job(job: tuple) -> dict[str, Any]:
     finally:
         engine.close()
     ms_per_tick = 1000.0 * (perf_counter() - t0) / max(n, 1)
+    tolerance = float(raw["humans"].get("goal_tolerance_m", 0.1))
+    goal_distance = {
+        h.entity_id: float(np.hypot(h.pose.x - h.goal.x, h.pose.y - h.goal.y)) for h in truth.humans
+    }
     progress = {
         h.entity_id: float(np.hypot(h.pose.x - start_xy[h.entity_id][0], h.pose.y - start_xy[h.entity_id][1]))
         for h in truth.humans
@@ -392,6 +402,9 @@ def _corridor_job(job: tuple) -> dict[str, Any]:
         "blocked_substeps": blocked,
         "min_human_wall_m": None if min_wall == float("inf") else min_wall,
         "human_displacement_m": progress,
+        "human_goal_distance_m": goal_distance,
+        "human_goal_reached": {k: v <= tolerance + 0.05 for k, v in goal_distance.items()},
+        "backend_params": backend_params,
         "ms_per_tick": ms_per_tick,
     }
 
@@ -401,6 +414,7 @@ def _p1_job(job: tuple) -> dict[str, Any]:
     p1_case_id, backend, margin, seed, ticks = job[:5]
     collider_mode = job[5] if len(job) > 5 else "articulated"
     profile_path = job[6] if len(job) > 6 else None
+    backend_params = job[7] if len(job) > 7 else None
     from narrow_nav.simulation.mujoco import human_geometry_diagnostics as hgd
 
     key = f"P1:{p1_case_id}"
@@ -418,7 +432,10 @@ def _p1_job(job: tuple) -> dict[str, Any]:
         ),
     )
     row = _corridor_job(
-        (key, backend, margin, "upper_body", seed, ticks, None, collider_mode, profile_path)
+        (
+            key, backend, margin, "upper_body", seed, ticks, None, collider_mode, profile_path,
+            backend_params,
+        )
     )
     row["case_id"] = p1_case_id
     return row
@@ -430,10 +447,15 @@ def cmd_p1sweep(args: argparse.Namespace) -> dict[str, Any]:
     cases = sorted(c["case_id"] for c in _get_p1_catalog(ROOT)["cases"])
     jobs = []
     mode = args.collider_mode
+    params = tuple(
+        (name, float(value)) for name, value in (item.split("=", 1) for item in args.backend_param)
+    )
     for case in cases:
         for backend in args.backends:
             if args.profile is not None:
-                jobs.append((case, backend, 0.0, args.seed, args.ticks, mode, args.profile))
+                jobs.append(
+                    (case, backend, 0.0, args.seed, args.ticks, mode, args.profile, params)
+                )
                 continue
             jobs.append((case, backend, 0.0, args.seed, args.ticks, mode))
             if backend == "orca":
@@ -444,6 +466,7 @@ def cmd_p1sweep(args: argparse.Namespace) -> dict[str, Any]:
         "margin_m": float(args.margin),
         "collider_mode": mode,
         "profile": args.profile,
+        "backend_params": dict(params),
         "cases": len(cases),
         "rows": rows,
     }
@@ -559,6 +582,64 @@ def cmd_rotate(args: argparse.Namespace) -> dict[str, Any]:
     return {"margin_m": margin, "lane_from_wall_m": lane, "rows": rows}
 
 
+def _tune_score(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    ok = [r for r in rows if r["status"] == "ok"]
+    displacement = [v for r in ok for v in r["human_displacement_m"].values()]
+    return {
+        "runs": len(rows),
+        "failed_runs": len(rows) - len(ok),
+        "blocked_substeps": sum(r["blocked_substeps"] for r in ok),
+        "median_human_displacement_m": float(np.median(displacement)) if displacement else 0.0,
+        "reached": sorted(
+            f"{r['case_id']}/{h}" for r in ok for h, done in r["human_goal_reached"].items() if done
+        ),
+    }
+
+
+def _tune_criteria(candidate: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+    lost = sorted(set(baseline["reached"]) - set(candidate["reached"]))
+    c1 = candidate["blocked_substeps"] <= 0.5 * baseline["blocked_substeps"]
+    c2 = (not lost) and (
+        candidate["median_human_displacement_m"] >= 0.9 * baseline["median_human_displacement_m"]
+    )
+    c3 = candidate["failed_runs"] <= baseline["failed_runs"]
+    return {"c1_blocked_half": c1, "c2_goals_and_progress": c2, "c3_no_new_failures": c3,
+            "lost_goals": lost}
+
+
+def cmd_walltune(args: argparse.Namespace) -> dict[str, Any]:
+    """B2 (2026-12-06): sweep one JuPedSim wall parameter upward from its current value; the
+    first value is the baseline. Stops at the smallest value meeting criteria (1)-(3);
+    criterion (4) (09.02 qualification) is run separately for the chosen value."""
+    count = round((args.stop - args.start) / args.step) + 1
+    values = [round(args.start + i * args.step, 6) for i in range(count)]
+    results = []
+    baseline = None
+    chosen = None
+    for value in values:
+        sweep = argparse.Namespace(
+            margin=0.0, workers=args.workers, ticks=args.ticks, seed=args.seed,
+            collider_mode="articulated", backends=[args.backend], profile=args.profile,
+            backend_param=[f"{args.param}={value}"],
+        )
+        rows = cmd_p1sweep(sweep)["rows"]
+        score = _tune_score(rows)
+        if baseline is None:
+            baseline = score
+        criteria = _tune_criteria(score, baseline)
+        results.append({"value": value, **{k: v for k, v in score.items() if k != "reached"},
+                        "reached_count": len(score["reached"]), **criteria, "rows": rows})
+        print(json.dumps({"value": value, "blocked": score["blocked_substeps"],
+                          "failed": score["failed_runs"], **criteria}), flush=True)
+        if value != values[0] and all(
+            criteria[k] for k in ("c1_blocked_half", "c2_goals_and_progress", "c3_no_new_failures")
+        ):
+            chosen = value
+            break
+    return {"backend": args.backend, "param": args.param, "values": values,
+            "baseline_value": values[0], "chosen_c1_c3": chosen, "results": results}
+
+
 def cmd_corridors(args: argparse.Namespace) -> dict[str, Any]:
     margin = float(args.margin)
     cases = ("V03", "V04", "V05", "V06") if not args.cases else tuple(args.cases)
@@ -611,6 +692,10 @@ def main(argv: list[str] | None = None) -> int:
     sweep.add_argument("--collider-mode", default="articulated")
     sweep.add_argument("--profile", default=None, help="articulated-human profile (repo path)")
     sweep.add_argument(
+        "--backend-param", action="append", default=[], metavar="NAME=VALUE",
+        help="human-backend parameter override (float), applied after the profile",
+    )
+    sweep.add_argument(
         "--backends", nargs="+", default=["orca", "sfm_jupedsim", "avm_jupedsim", "csm_jupedsim"]
     )
     rot = sub.add_parser("rotate")
@@ -618,6 +703,17 @@ def main(argv: list[str] | None = None) -> int:
     rot.add_argument("--margin", type=float, required=True)
     rot.add_argument("--case", default="fa_head_on_w120")
     rot.add_argument("--workers", type=int, default=8)
+    tune = sub.add_parser("walltune")
+    tune.add_argument("--out", type=Path, required=True)
+    tune.add_argument("--backend", required=True)
+    tune.add_argument("--param", required=True)
+    tune.add_argument("--start", type=float, required=True)
+    tune.add_argument("--stop", type=float, required=True)
+    tune.add_argument("--step", type=float, required=True)
+    tune.add_argument("--profile", default="configs/dataset/d13_articulated_v3.yaml")
+    tune.add_argument("--workers", type=int, default=12)
+    tune.add_argument("--ticks", type=int, default=200)
+    tune.add_argument("--seed", type=int, default=90260)
     args = parser.parse_args(argv)
     if args.out.exists():
         raise SystemExit(f"{args.out} exists; refusing to overwrite")
@@ -627,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         "corridors": cmd_corridors,
         "p1sweep": cmd_p1sweep,
         "rotate": cmd_rotate,
+        "walltune": cmd_walltune,
     }
     payload = commands[args.cmd](args)
     payload["provenance"] = {**_git(), "wall_s": round(perf_counter() - started, 1), "argv": sys.argv[1:]}
