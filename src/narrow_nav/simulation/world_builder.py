@@ -413,6 +413,11 @@ def _add_humans(
         worldbody.append(body)
 
 
+# Character of the k-th human (roster order, then props): the D13 profile records this cycle
+# (``character_assignment``) and D-ENV computes each human's walk half-width from it.
+CHARACTER_CYCLE = ("casual_male", "casual_female")
+
+
 def _skin_actors(
     scene: SceneGeometry,
     mjcf_root: Path,
@@ -423,7 +428,7 @@ def _skin_actors(
     characters = {}
     actors = []
     for index, spawn in enumerate((*scene.humans, *scene.human_props)):
-        character_id = ("casual_male", "casual_female")[index % 2]
+        character_id = CHARACTER_CYCLE[index % len(CHARACTER_CYCLE)]
         if character_id not in characters:
             relative = Path("assets/humans") / character_id
             try:

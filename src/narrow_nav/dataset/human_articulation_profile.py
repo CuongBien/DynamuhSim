@@ -98,6 +98,29 @@ def _check_envelope(raw: dict[str, Any], pinned: dict[str, Any]) -> None:
     for name, value in envelope.items():
         if not isinstance(value, (int, float)) or value <= 0:
             raise ConfigurationError(f"envelope half-extent of {name} must be positive")
+    by_character = raw["envelope"].get("half_extent_by_character_m")
+    if by_character is None:
+        return
+    # D-ENV (profile v4): per-character half-widths; their max must be the clip envelope.
+    if set(by_character) != set(pinned):
+        raise ConfigurationError("half_extent_by_character_m must list every pinned character")
+    for name, value in envelope.items():
+        widest = max(float(by_character[c][name]) for c in by_character)
+        if abs(widest - float(value)) > 1e-12:
+            raise ConfigurationError(
+                f"half_extent_max_m[{name}] must equal the max over characters ({widest})"
+            )
+    from narrow_nav.simulation.world_builder import CHARACTER_CYCLE
+
+    assignment = raw.get("character_assignment")
+    if (
+        assignment is None
+        or assignment.get("rule") != "roster_index_mod_cycle"
+        or tuple(assignment.get("cycle", ())) != CHARACTER_CYCLE
+    ):
+        raise ConfigurationError(
+            f"character_assignment must be roster_index_mod_cycle over {CHARACTER_CYCLE}"
+        )
 
 
 def playable_clips(max_speed_mps: float, clip_overrides: tuple[str, ...] = ()) -> tuple[str, ...]:
