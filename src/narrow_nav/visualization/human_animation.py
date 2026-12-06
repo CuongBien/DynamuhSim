@@ -145,6 +145,10 @@ class HumanAnimator:
         }
         self._transition_s = transition_s
 
+    @property
+    def transition_s(self) -> float:
+        return self._transition_s
+
     def update(self, human_id, x, y, heading, speed, animation_state, dt):
         if not all(map(isfinite, (x, y, heading, speed, dt))) or min(speed, dt) < 0:
             raise ValueError(
@@ -200,3 +204,156 @@ class HumanAnimator:
             heading,
         )
         return VisualPose(human_id, origin, heading, p, q)
+
+
+# --- D13-PROD layer 1: upper-body twist over the walk clip ----------------------------------
+
+# Spine then chest, each turned about the world vertical axis through its own joint. The
+# shoulders, arms, neck and head are children of the chest and follow it; the pelvis and legs
+# keep stepping along the travel direction. The split only shapes the skin around the waist:
+# no collider is attached to Abdomen, and the torso box ends up turned by the full angle.
+UPPER_BODY_TWIST_CHAIN = (("Abdomen", 0.5), ("Torso", 0.5))
+# ``none`` (D13-PROD v3, release v1): a body yaw offset is not shown at all; v1 excludes the
+# only variant that sets one (``step_slide_rotate``), so ``none`` makes any leak visible.
+BODY_TWIST_MODES = ("whole_body", "upper_body", "none")
+# HumanVisuals plays ``walk`` above this root speed and ``idle`` below it; ``run`` is never
+# chosen by speed (only by an explicit clip override). The D13 wall margin follows this rule.
+WALK_SPEED_THRESHOLD_MPS = 0.05
+
+
+def _subtree_masks(parents: np.ndarray) -> list[np.ndarray]:
+    n = len(parents)
+    children: list[list[int]] = [[] for _ in range(n)]
+    for index, parent in enumerate(parents):
+        if parent >= 0:
+            children[int(parent)].append(index)
+    masks = []
+    for root in range(n):
+        mask = np.zeros(n, dtype=bool)
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            mask[node] = True
+            stack.extend(children[node])
+        masks.append(mask)
+    return masks
+
+
+class UpperBodyTwist:
+    """Turn the spine/chest subtree of a posed skeleton about the vertical axis.
+
+    Works on world bone poses after forward kinematics, so it overlays any clip and keeps the
+    clip's own playback, blending and root motion untouched. Deterministic and asset-free.
+    """
+
+    def __init__(self, bone_names, parents, chain=UPPER_BODY_TWIST_CHAIN) -> None:
+        names = list(bone_names)
+        masks = _subtree_masks(np.asarray(parents))
+        total = 0.0
+        self._chain = []
+        for bone, weight in chain:
+            if bone not in names:
+                raise ValueError(f"upper-body twist bone {bone!r} is not in the rig")
+            if not isfinite(weight) or weight < 0:
+                raise ValueError("twist weights must be finite and nonnegative")
+            index = names.index(bone)
+            self._chain.append((index, float(weight), masks[index]))
+            total += weight
+        if abs(total - 1.0) > 1e-9:
+            raise ValueError("upper-body twist weights must sum to 1")
+        legs = [names.index(b) for b in ("UpperLeg.L", "UpperLeg.R", "Foot.L", "Foot.R") if b in names]
+        if any(mask[legs].any() for _, _, mask in self._chain):
+            raise ValueError("the twist chain must not contain the legs")
+        self.twisted_mask = np.logical_or.reduce([mask for _, _, mask in self._chain])
+
+    def apply(self, positions: np.ndarray, quaternions: np.ndarray, angle_rad: float):
+        if not isfinite(angle_rad):
+            raise ValueError("twist angle must be finite")
+        if angle_rad == 0.0:
+            return positions, quaternions
+        p = np.array(positions, dtype=np.float64, copy=True)
+        q = np.array(quaternions, dtype=np.float64, copy=True)
+        for index, weight, mask in self._chain:
+            if weight == 0.0:
+                continue
+            half = 0.5 * weight * angle_rad
+            turn = np.array([cos(half), 0.0, 0.0, sin(half)])
+            pivot = p[index].copy()
+            p[mask] = rotate(turn, p[mask] - pivot) + pivot
+            q[mask] = multiply(turn, q[mask])
+        return p, normalize(q)
+
+
+@dataclass
+class TwistState:
+    """Smoothed twist angle: a new target is reached with ``smoothstep`` over ``transition_s``."""
+
+    current: float = 0.0
+    start: float = 0.0
+    target: float = 0.0
+    age: float = 0.0
+
+    def advance(self, target: float, dt: float, transition_s: float) -> float:
+        if target != self.target:
+            self.start, self.target, self.age = self.current, float(target), 0.0
+        self.age += dt
+        if transition_s <= 0.0 or self.age >= transition_s:
+            self.current = self.target
+        else:
+            mix = smoothstep(self.age / transition_s)
+            self.current = self.start + (self.target - self.start) * mix
+        return self.current
+
+    def snapshot(self):
+        return (self.current, self.start, self.target, self.age)
+
+    def restore(self, values) -> None:
+        self.current, self.start, self.target, self.age = values
+
+
+# --- D13-PROD layer 2: sidestep clip selector with hysteresis -------------------------------
+
+
+@dataclass(frozen=True)
+class SidestepThresholds:
+    """Enter sidestep when lateral speed exceeds forward speed by ``enter_ratio`` and the speed
+    is below ``enter_max_speed_mps``; leave it only past the looser exit bounds."""
+
+    enter_ratio: float
+    exit_ratio: float
+    enter_max_speed_mps: float
+    exit_max_speed_mps: float
+
+    def __post_init__(self) -> None:
+        values = (self.enter_ratio, self.exit_ratio, self.enter_max_speed_mps, self.exit_max_speed_mps)
+        if not all(isfinite(v) and v > 0 for v in values):
+            raise ValueError("sidestep thresholds must be finite and positive")
+        if self.exit_ratio > self.enter_ratio or self.exit_max_speed_mps < self.enter_max_speed_mps:
+            raise ValueError("exit bounds must be looser than enter bounds (hysteresis)")
+
+
+class SidestepSelector:
+    """Per-actor ``walk``/``sidestep`` choice from velocity in the actor's facing frame."""
+
+    def __init__(self, thresholds: SidestepThresholds) -> None:
+        self._t = thresholds
+        self._active: dict[str, bool] = {}
+
+    def select(self, actor_id: str, velocity_xy, facing_rad: float) -> str:
+        vx, vy = float(velocity_xy[0]), float(velocity_xy[1])
+        if not all(map(isfinite, (vx, vy, facing_rad))):
+            raise ValueError("velocity and facing must be finite")
+        forward = abs(cos(facing_rad) * vx + sin(facing_rad) * vy)
+        lateral = abs(-sin(facing_rad) * vx + cos(facing_rad) * vy)
+        speed = (vx * vx + vy * vy) ** 0.5
+        active = self._active.get(actor_id, False)
+        if active:
+            active = lateral > self._t.exit_ratio * forward and speed < self._t.exit_max_speed_mps
+        else:
+            active = (
+                speed > 0.0
+                and lateral > self._t.enter_ratio * forward
+                and speed < self._t.enter_max_speed_mps
+            )
+        self._active[actor_id] = active
+        return "sidestep" if active else "walk"

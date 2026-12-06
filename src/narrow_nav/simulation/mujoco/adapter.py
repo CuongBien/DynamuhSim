@@ -163,7 +163,9 @@ class MuJoCoAdapter:
         ).compile()
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
-        visuals = HumanVisuals(model, world.skin_actors)
+        visuals = HumanVisuals(
+            model, world.skin_actors, body_twist_mode=world.human_body_twist_mode
+        )
         scene = world.scene
         walls = tuple(
             model.geom(index).name
@@ -785,9 +787,9 @@ class MuJoCoAdapter:
     ) -> bool:
         """Per-actor pose-dependent motion guard updating articulated bones every 2 ms substep.
 
-        Returns True if any human's commanded motion was blocked at this substep.
+        Returns the IDs of the humans whose commanded motion was blocked at this substep.
         """
-        any_blocked = False
+        blocked_ids: list[str] = []
         for index, (spawn, _) in enumerate(self._humans):
             aid = spawn.entity_id
             mocap_id = self._human_mocap_ids[index]
@@ -839,7 +841,7 @@ class MuJoCoAdapter:
 
                 # Candidate move/pose overlaps wall or another human -> block translation.
                 if actor_moving:
-                    any_blocked = True
+                    blocked_ids.append(aid)
                 data.mocap_pos[mocap_id] = prev_root_pos
                 data.mocap_quat[mocap_id] = prev_root_quat
                 self._visuals.restore_actor_state(aid, prev_anim)
@@ -876,7 +878,7 @@ class MuJoCoAdapter:
                     clip_override=clip_ov,
                     run_kinematics=True,
                 )
-        return any_blocked
+        return tuple(blocked_ids)
 
     def advance(self, limited: MotionBatch) -> AdapterStepResult:
         model, data = self._native()
@@ -935,6 +937,7 @@ class MuJoCoAdapter:
         wheel_encoder = self._wheel_encoder
         odometry = self._odometry
         blocked = 0
+        blocked_by_actor: dict[str, int] = {}
         visual_time_ns = start.time_ns
         visual_xy = initial_xy
         articulated = self._human_collider_mode == "articulated"
@@ -944,10 +947,13 @@ class MuJoCoAdapter:
             time_ns = start.time_ns + offset
             time_s = time_ns / NS_PER_SECOND
             if articulated:
-                if self._step_articulated_humans(
+                held = self._step_articulated_humans(
                     model, data, time_s, physics_dt_s, deltas, target_quat
-                ):
+                )
+                if held:
                     blocked += 1
+                    for actor_id in held:
+                        blocked_by_actor[actor_id] = blocked_by_actor.get(actor_id, 0) + 1
             elif moving:
                 positions = self._expected_human_pos.copy()
                 positions[:, :2] += deltas
@@ -961,7 +967,12 @@ class MuJoCoAdapter:
                     self._expected_human_pos = positions
                     self._expected_human_quat = target_quat
                 else:
+                    # The fixed-cylinder check is joint: every moving human is held back.
                     blocked += 1
+                    for index, (spawn, _) in enumerate(self._humans):
+                        if np.any(deltas[index]):
+                            actor_id = spawn.entity_id
+                            blocked_by_actor[actor_id] = blocked_by_actor.get(actor_id, 0) + 1
             mujoco.mj_step(model, data)
             pairs = self._contact_pairs(data, time_ns=time_ns, details=contact_details)
             mujoco.mj_forward(model, data)
@@ -1091,7 +1102,13 @@ class MuJoCoAdapter:
             if has_sensors
             else AdapterSnapshot(truth)
         )
-        return AdapterStepResult(snapshot, delta_yaw, tuple(contacts), blocked)
+        return AdapterStepResult(
+            snapshot,
+            delta_yaw,
+            tuple(contacts),
+            blocked,
+            tuple(sorted(blocked_by_actor.items())),
+        )
 
     def close(self) -> None:
         if self._depth is not None:

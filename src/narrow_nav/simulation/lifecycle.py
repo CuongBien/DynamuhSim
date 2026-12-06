@@ -914,6 +914,9 @@ class SimulationLifecycle:
                 end_reason=reason,
                 clearance=clearance,
                 human_motion_blocked_substeps=advance.human_motion_blocked_substeps,
+                human_motion_blocked_substeps_by_actor=(
+                    advance.human_motion_blocked_substeps_by_actor
+                ),
             )
         except Exception as exc:
             self._fail("step_failed", tick, exc)

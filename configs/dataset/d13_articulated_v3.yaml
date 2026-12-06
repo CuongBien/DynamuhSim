@@ -1,0 +1,68 @@
+schema_version: 1
+profile_id: d13_articulated
+# Version 3: D13-PROD addendum, researcher decision 2026-12-06 (RESEARCHER_DECISION_REGISTER).
+# v1 = 09.02R articulated (whole-body yaw, no ORCA margin); v2 = upper-body twist + one ORCA
+# margin (verification failed, D13_ARTICULATED_READINESS_REPORT); v3 = release v1 profile.
+profile_version: 3
+researcher_approved_for_production: true
+simulation:
+  human_visuals: quaternius
+  human_collider_mode: articulated
+  # Layer (a) is not used in v1: no body yaw offset is shown. Its code (upper_body) is kept.
+  # A 90 deg upper-body twist with fixed hips is not accepted.
+  human_body_twist_mode: none
+cooperation:
+  # Versioned exclusion: the only variant that sets a body yaw offset waits for the sidestep
+  # clip (track D13-B, release v1.1). Capability matrix 32/48 in every collider mode.
+  release_excluded_variants:
+    step_slide_rotate: requires_sidestep_clip_v1_1
+envelope:
+  # Per clip, max over both characters of the articulated collider lateral half-extent (either
+  # side of the root, body yaw 0); walk from the 240 Hz sweep. Measured by
+  # scripts/diagnostics/d13_articulated_readiness.py envelope (runs/d13_articulated/envelope.json).
+  half_extent_max_m:
+    idle: 0.2919868966978914
+    walk: 0.35539184119800915
+    run: 0.44616853351867025
+  # Episode wall margin = max over the clips the episode can play at its configured maximum
+  # human speed (HumanVisuals: walk above 0.05 m/s, otherwise idle; run only by an explicit
+  # clip override) minus the human disc radius. P1 (max 1.4 m/s, no override): walk ->
+  # 0.10539 m. Run is not covered globally.
+  wall_margin_rule: >-
+    max(half_extent_max_m[clip] for clip playable at scenarios.human_profile.max_speed_mps)
+    - scenarios.human_profile.radius_m
+  # Every human lane, spawn, waypoint and goal keeps this distance from every wall; a plan or
+  # catalog that breaks it is rejected.
+  human_lane_rule: lane_from_wall = human_disc_r + wall_margin_m + 0.001
+orca:
+  # ORCA obstacles are inflated by the episode wall margin (humans.wall_margin_m).
+  wall_margin: episode_wall_margin
+jupedsim:
+  # Approach A (inset the human walkable area) is not possible: the native 04U simulation has
+  # one geometry, and apply_coupled_state checks the robot external actor against it, so an
+  # inset geometry rejects robot poses that are valid in the original geometry ("synchronization
+  # footprint intersects geometry", reproduced 2026-12-06). Approach B: the lane rule only.
+  wall_rule: lane_rule_only
+animation:
+  # Kept for D13-B; must equal narrow_nav.visualization.human_animation.UPPER_BODY_TWIST_CHAIN.
+  upper_body_twist_chain: [[Abdomen, 0.5], [Torso, 0.5]]
+  clip_sha256:
+    casual_male:
+      idle: 5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798
+      run: e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9
+      walk: a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105
+    casual_female:
+      idle: 145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e
+      run: f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a
+      walk: 9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948
+  sidestep:
+    # Track D13-B (release v1.1): starts only once humans/assets/source/ual/ is provided.
+    status: DEFERRED_V1_1
+    clip: null
+    thresholds: null
+qa:
+  # configs/dataset/d18_splits_qa_v1.yaml qa.human_motion_guard (per human, max over humans).
+  guard_rule: d18_splits_qa_v1.qa.human_motion_guard
+cost:
+  # Re-measure in pilot T08; never estimated.
+  physics_ms_per_tick: measure_in_pilot_t08

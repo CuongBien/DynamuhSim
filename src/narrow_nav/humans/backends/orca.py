@@ -26,6 +26,18 @@ _ZERO = (0.0, 0.0)
 _ROBOT_PROFILE = "reciprocal_external_observed"
 
 
+def _inflate(vertices: list[tuple[float, float]], margin: float) -> list[tuple[float, float]]:
+    """Grow a counter-clockwise obstacle polygon outward by ``margin`` with mitre joins."""
+    from shapely.geometry import Polygon
+    from shapely.geometry.polygon import orient
+
+    grown = Polygon(vertices).buffer(margin, join_style="mitre", mitre_limit=10.0)
+    if grown.geom_type != "Polygon" or grown.is_empty or len(grown.interiors):
+        raise ContractError("ORCA obstacle inflation must yield one simple polygon")
+    ring = list(orient(grown, sign=1.0).exterior.coords)[:-1]
+    return [(float(x), float(y)) for x, y in ring]
+
+
 class OrcaHumanBackend:
     backend_id = "orca"
 
@@ -65,6 +77,12 @@ class OrcaHumanBackend:
         self._acceleration = positive(
             config.max_acceleration_mps2, "human max_acceleration_mps2"
         )
+        # D13-PROD: RVO2 keeps a disc of radius r off the walls. Articulated humans swing
+        # their arms wider than r, so walls are inflated by ``wall_margin_m`` (measured as the
+        # walk collider half-extent minus r) while agent-agent radii stay unchanged.
+        self._wall_margin = finite(params.get("wall_margin_m", 0.0), "humans.wall_margin_m")
+        if self._wall_margin < 0:
+            raise ConfigurationError("humans.wall_margin_m must be nonnegative")
         self.behavior = CooperationController.from_config(config, entity_ids)
         self.last_desired_world = {}
         self._ids = entity_ids
@@ -96,7 +114,11 @@ class OrcaHumanBackend:
                     raise ContractError(
                         f"degenerate ORCA obstacle {obstacle.entity_id!r}"
                     )
-                sim.addObstacle(vertices if twice_area > 0 else vertices[::-1])
+                if twice_area < 0:
+                    vertices = vertices[::-1]
+                if self._wall_margin > 0:
+                    vertices = _inflate(vertices, self._wall_margin)
+                sim.addObstacle(vertices)
         sim.processObstacles()
         for human in context.humans:
             self._slots[human.entity_id] = sim.addAgent((human.pose.x, human.pose.y))

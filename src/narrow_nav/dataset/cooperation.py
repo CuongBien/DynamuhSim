@@ -100,10 +100,17 @@ def build_capability_matrix(
     config: dict[str, Any],
     *,
     human_collider_mode: str = "fixed_cylinder",
+    release_excluded_variants: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Construct the versioned backend x profile x variant capability matrix."""
+    """Construct the versioned backend x profile x variant capability matrix.
+
+    ``release_excluded_variants`` (variant -> reason) comes from a versioned release profile
+    (D13-PROD v3 excludes ``step_slide_rotate`` from release v1); it overrides support in
+    every collider mode and is recorded in the matrix and its fingerprint.
+    """
     if human_collider_mode not in ("fixed_cylinder", "articulated"):
         raise ValueError(f"unsupported human_collider_mode {human_collider_mode!r}")
+    release_excluded = dict(release_excluded_variants or {})
     qual = config["qualification"]
     engines = tuple(qual["engines"])
     profiles = tuple(qual["profiles"])
@@ -173,6 +180,10 @@ def build_capability_matrix(
                     }
                 )
 
+    for entry in entries:
+        if entry["variant"] in release_excluded:
+            entry["status"] = "UNSUPPORTED"
+            entry["reason"] = release_excluded[entry["variant"]]
     matrix = {
         "schema_version": 1,
         "profile_id": config["profile_id"],
@@ -185,6 +196,9 @@ def build_capability_matrix(
         "total_combinations": len(entries),
         "entries": entries,
     }
+    if release_excluded:
+        # Only when set, so matrices without release exclusions keep their fingerprints.
+        matrix["release_excluded_variants"] = release_excluded
     matrix["matrix_sha256"] = fingerprint(matrix)
     return matrix
 
@@ -196,10 +210,13 @@ def check_combination(
     variant: str,
     *,
     human_collider_mode: str = "fixed_cylinder",
+    release_excluded_variants: dict[str, str] | None = None,
 ) -> tuple[bool, str | None]:
     """Return (supported, reason) for one engine x profile x variant tuple."""
     if human_collider_mode not in ("fixed_cylinder", "articulated"):
         return False, f"unsupported_human_collider_mode:{human_collider_mode}"
+    if release_excluded_variants and variant in release_excluded_variants:
+        return False, release_excluded_variants[variant]
     qual = config["qualification"]
     if engine not in qual["engines"]:
         return False, f"unsupported_engine:{engine}"
@@ -236,6 +253,7 @@ def require_supported_combination(
     variant: str,
     *,
     human_collider_mode: str = "fixed_cylinder",
+    release_excluded_variants: dict[str, str] | None = None,
 ) -> None:
     """Reject unsupported engine x profile x variant combinations before execution."""
     supported, reason = check_combination(
@@ -244,6 +262,7 @@ def require_supported_combination(
         profile,
         variant,
         human_collider_mode=human_collider_mode,
+        release_excluded_variants=release_excluded_variants,
     )
     if not supported:
         raise ValueError(
@@ -257,6 +276,7 @@ def filter_plan_combinations(
     items: list[dict[str, Any]],
     *,
     human_collider_mode: str = "fixed_cylinder",
+    release_excluded_variants: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Exclude unsupported combinations from a plan before collection by version."""
     eligible, excluded = [], []
@@ -292,6 +312,7 @@ def filter_plan_combinations(
             profile,
             variant,
             human_collider_mode=item_collider,
+            release_excluded_variants=release_excluded_variants,
         )
         if supported:
             eligible.append(
@@ -336,6 +357,7 @@ def resolve_cooperation_settings(
     pause_overrides: dict[str, dict[str, Any] | None] | None = None,
     turn_overrides: dict[str, dict[str, Any] | None] | None = None,
     human_collider_mode: str = "fixed_cylinder",
+    release_excluded_variants: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Build deterministic runtime cooperation settings and GT provenance per actor.
 
@@ -367,6 +389,7 @@ def resolve_cooperation_settings(
             reaction_class,
             variant_name,
             human_collider_mode=human_collider_mode,
+            release_excluded_variants=release_excluded_variants,
         )
 
         profile = deepcopy(config["profiles"][reaction_class])

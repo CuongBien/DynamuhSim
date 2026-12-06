@@ -41,6 +41,20 @@ class Character:
     clips: dict[str, Clip]
     foot_indices: tuple[tuple[int, np.ndarray], ...]
     source_sha256: tuple[tuple[str, str], ...]
+    # Per-clip content digest (clip_sha256): a changed clip changes colliders and physics.
+    clip_sha256: tuple[tuple[str, str], ...] = ()
+
+
+def clip_sha256(clip) -> str:
+    """SHA-256 of a clip's playback content: sample times, bone translations and rotations
+    (little-endian float64) and its loop, reference-speed and seam settings."""
+    h = sha256(b"narrow_nav/human_clip/v1")
+    for array in (clip.times, clip.positions, clip.rotations):
+        a = np.ascontiguousarray(np.asarray(array, dtype="<f8"))
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    h.update(repr((bool(clip.loop), clip.reference_speed_mps, float(clip.seam_blend_s))).encode())
+    return h.hexdigest()
 
 
 def hierarchy_levels(parents):
@@ -177,4 +191,5 @@ def load_character(directory):
         clips,
         tuple(feet),
         tuple(sources.items()),
+        tuple((name, clip_sha256(clip)) for name, clip in sorted(clips.items())),
     )

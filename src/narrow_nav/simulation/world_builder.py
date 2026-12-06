@@ -61,6 +61,8 @@ class BuiltWorld:
     wheel_encoder: WheelEncoderConfig | None = None
     odometry: OdometryConfig | None = None
     human_collider_mode: Literal["fixed_cylinder", "articulated"] = "fixed_cylinder"
+    # How a body yaw offset is shown on the skeleton (D13-PROD); see HumanVisuals.
+    human_body_twist_mode: Literal["whole_body", "upper_body", "none"] = "whole_body"
 
 
 def _read_mjcf(root: Path, path: str, sources: list[tuple[str, str]]) -> ET.Element:
@@ -412,7 +414,11 @@ def _add_humans(
 
 
 def _skin_actors(
-    scene: SceneGeometry, mjcf_root: Path, sources: list[tuple[str, str]]
+    scene: SceneGeometry,
+    mjcf_root: Path,
+    sources: list[tuple[str, str]],
+    *,
+    clip_provenance: bool = False,
 ) -> tuple[SkinActor, ...]:
     characters = {}
     actors = []
@@ -430,6 +436,14 @@ def _skin_actors(
                 ((relative / file).as_posix(), digest)
                 for file, digest in character.source_sha256
             )
+            # D13-PROD provenance: each animation clip by content digest, when clips move the
+            # articulated colliders. Fixed-cylinder worlds keep their qualified fingerprints
+            # (the clips are already inside the character.npz digest above).
+            if clip_provenance:
+                sources.extend(
+                    ((relative / "clips" / name).as_posix(), digest)
+                    for name, digest in character.clip_sha256
+                )
             characters[character_id] = character
         pose = spawn.pose
         actors.append(
@@ -550,7 +564,9 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
         raise
     except ContractError as exc:
         raise ConfigurationError(str(exc)) from exc
-    actors = _skin_actors(scene, mjcf_root, sources) if skinned else ()
+    actors = (
+        _skin_actors(scene, mjcf_root, sources, clip_provenance=articulated) if skinned else ()
+    )
     assets = (
         append_visuals(
             root,
@@ -574,4 +590,5 @@ def build_world(config: DictConfig, *, mjcf_root: Path = MJCF_ROOT) -> BuiltWorl
         wheel_encoder,
         odometry,
         collider_mode,
+        config.simulation.get("human_body_twist_mode", "whole_body"),
     )

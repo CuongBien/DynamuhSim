@@ -31,6 +31,12 @@ from .geometry import (
     survey_sections,
     timed_route,
 )
+from .human_articulation_profile import (
+    episode_wall_margin,
+    human_lane_from_wall,
+    load_profile,
+)
+from .human_lanes import case_human_endpoints, check_human_endpoints
 from .master_plan import GENERATOR_VERSION
 
 PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
@@ -44,13 +50,21 @@ def _actor(entity_id, x, y, goal_x, goal_y, yaw=0.0):
     return {"id": entity_id, "initial_pose": [x, y, yaw], "goal": [goal_x, goal_y]}
 
 
-def _roster(code, interaction, width):
+# Legacy human-lane distance from the wall (r + 0.08 m); profiles without an articulated-human
+# profile keep it so their catalogs are unchanged.
+LEGACY_HUMAN_LANE_FROM_WALL_M = 0.33
+
+
+def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M):
     lane = min(0.36, width / 2 - 0.33)
+    # D13-PROD lane rule: human lanes keep r + wall margin + 1 mm from the walls; the robot
+    # lane is unchanged.
+    hlane = min(0.36, width / 2 - human_lane_from_wall)
     if code == "FA":
         robot = _actor("robot", -3.0, -lane, 3.0, -lane)
-        people = [_actor("human_01", 2.6, lane, -4.0, lane, -pi)]
+        people = [_actor("human_01", 2.6, hlane, -4.0, hlane, -pi)]
         if width == PBL6_WIDTHS_M[0]:
-            people.append(_actor("human_02", 3.6, lane, -3.0, lane, -pi))
+            people.append(_actor("human_02", 3.6, hlane, -3.0, hlane, -pi))
         return robot, people
     if code == "ND":
         waiting_y = -0.9 if interaction == "doorway_wait" else 0.0
@@ -62,7 +76,7 @@ def _roster(code, interaction, width):
         turn_x = 5.0 - width / 2
         return (
             _actor("robot", 0.85, -lane, turn_x + lane / 2, 2.7),
-            [_actor("human_01", turn_x - lane / 2, 3.65, 1.75, lane, -pi / 2)],
+            [_actor("human_01", turn_x - hlane / 2, 3.65, 1.75, hlane, -pi / 2)],
         )
     if code == "IN":
         return (
@@ -75,14 +89,14 @@ def _roster(code, interaction, width):
             human = _actor("human_01", -1, 0, 3.8, 0)
         elif interaction == "pedestrian_overtaking":
             robot = _actor("robot", -2.0, -lane, 2.5, -lane)
-            human = _actor("human_01", -3.25, lane, 4.7, lane)
+            human = _actor("human_01", -3.25, hlane, 4.7, hlane)
         else:
             robot = _actor("robot", -2.4, -lane, 4.2, -lane)
-            human = _actor("human_01", -1.4, lane, 3.8, lane)
+            human = _actor("human_01", -1.4, hlane, 3.8, hlane)
         return robot, [human]
     if code == "MG":
         count = 3 + PBL6_WIDTHS_M.index(width) % 3
-        lane = width / 2 - 0.33
+        lane = width / 2 - human_lane_from_wall
         robot = _actor("robot", -4.0, 0, 4.0, 0)
         people = [
             _actor("human_01", -2.9, -lane, 4.0, -lane),
@@ -103,7 +117,16 @@ def _roster(code, interaction, width):
     raise ValueError(f"unsupported Scenario Card {code}")
 
 
-def _runtime_config(repo, card, binding, interaction, width, backend, human_speed):
+def _runtime_config(
+    repo,
+    card,
+    binding,
+    interaction,
+    width,
+    backend,
+    human_speed,
+    human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M,
+):
     code = card["id"][:2]
     # Reuse the world selection and Card scenario binding only. Historical commands,
     # aperture and density are deliberately confined to the locked 08F fixtures.
@@ -128,7 +151,7 @@ def _runtime_config(repo, card, binding, interaction, width, backend, human_spee
         if code in ("ND", "IN")
         else f"worlds.width_m={width}"
     )
-    robot, people = _roster(code, interaction, width)
+    robot, people = _roster(code, interaction, width, human_lane_from_wall)
 
     def actor_override(actor):
         fields = ",".join(
@@ -378,7 +401,9 @@ def _interaction_checks(
     return result
 
 
-def _compile_case(repo, settings, card, binding_id, binding, interaction, width):
+def _compile_case(
+    repo, settings, card, binding_id, binding, interaction, width, lane_profile=None
+):
     code = card["id"][:2]
     declared_speeds = settings["human_preferred_speed_mps"]
     human_speed = declared_speeds.get(interaction, declared_speeds["default"])
@@ -387,6 +412,37 @@ def _compile_case(repo, settings, card, binding_id, binding, interaction, width)
     base = _runtime_config(
         repo, card, binding, interaction, width, settings["backends"][0], human_speed
     )
+    lane_rule = None
+    if lane_profile is not None:
+        # The lane depends on the human disc and maximum speed of the composed scenario.
+        human_profile = base.scenarios.human_profile
+        radius, max_speed = float(human_profile.radius_m), float(human_profile.max_speed_mps)
+        wall_margin = episode_wall_margin(
+            lane_profile, max_speed_mps=max_speed, human_radius_m=radius
+        )
+        lane_from_wall = human_lane_from_wall(
+            lane_profile, max_speed_mps=max_speed, human_radius_m=radius
+        )
+        lane_rule = {
+            "profile_id": lane_profile["profile_id"],
+            "profile_version": lane_profile["profile_version"],
+            "profile_sha256": lane_profile["profile_sha256"],
+            "human_radius_m": radius,
+            "human_max_speed_mps": max_speed,
+            "wall_margin_m": wall_margin,
+            "lane_from_wall_m": lane_from_wall,
+            "required_min_wall_distance_m": radius + wall_margin,
+        }
+        base = _runtime_config(
+            repo,
+            card,
+            binding,
+            interaction,
+            width,
+            settings["backends"][0],
+            human_speed,
+            lane_from_wall,
+        )
     world = build_world(base)
     actors = (world.scene.robot, *world.scene.humans)
     collision, measured = inspect_actors(world)
@@ -551,7 +607,7 @@ def _compile_case(repo, settings, card, binding_id, binding, interaction, width)
             ),
         },
     }
-    return {
+    case = {
         "case_id": f"{code.lower()}_{interaction}_w{round(width * 100):03d}",
         "scenario_card_id": code,
         "benchmark_card_id": card["id"],
@@ -574,7 +630,16 @@ def _compile_case(repo, settings, card, binding_id, binding, interaction, width)
         "backend_configs": backend_configs,
         "mjcf_sources_sha256": dict(world.source_sha256),
         "prototype_model_sha256": hashlib.sha256(world.mjcf.encode()).hexdigest(),
-    }, geometry
+    }
+    if lane_rule is not None:
+        lane_rule["min_human_endpoint_wall_distance_m"] = check_human_endpoints(
+            polygon,
+            case_human_endpoints(case),
+            lane_rule["required_min_wall_distance_m"],
+            label=case["case_id"],
+        )
+        case["human_lane_rule"] = lane_rule
+    return case, geometry
 
 
 def compile_catalog(repo: Path, profile: Path):
@@ -613,6 +678,9 @@ def compile_catalog(repo: Path, profile: Path):
         raise ValueError("timeout factor must be 1.5 or 2.0 for PBL6")
     if settings["personal_space_m"] is not None:
         positive(settings["personal_space_m"], "personal space")
+    lane_profile = None
+    if settings.get("human_articulation_profile"):
+        lane_profile = load_profile(repo / settings["human_articulation_profile"], repo_root=repo)
     cases, layouts = [], {}
     inventory = defaultdict(list)
     for offset, card_id in enumerate(CARD_IDS):
@@ -651,6 +719,7 @@ def compile_catalog(repo: Path, profile: Path):
                 binding,
                 interaction,
                 width,
+                lane_profile,
             )
             cases.append(case)
             layouts[geometry["layout_id"]] = geometry
@@ -664,6 +733,8 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/scenarios.py",
         "src/narrow_nav/dataset/geometry.py",
         "src/narrow_nav/dataset/master_plan.py",
+        "src/narrow_nav/dataset/human_lanes.py",
+        "src/narrow_nav/dataset/human_articulation_profile.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
@@ -681,6 +752,17 @@ def compile_catalog(repo: Path, profile: Path):
                 repo / "docs/research/PBL6_DATASET_SPECIFICATION.docx"
             ),
             "profile_sha256": _source_hash(profile),
+            **(
+                {
+                    "human_articulation_profile": {
+                        "profile_id": lane_profile["profile_id"],
+                        "profile_version": lane_profile["profile_version"],
+                        "profile_sha256": lane_profile["profile_sha256"],
+                    }
+                }
+                if lane_profile is not None
+                else {}
+            ),
             "benchmark_bindings_sha256": _source_hash(bindings_file),
             "benchmark_plan_manifest_sha256": historical["manifest_sha256"],
             "source_sha256": {
@@ -720,10 +802,8 @@ def prepare_episode(record, catalog, *, repo=None):
     )
     if dict(world.source_sha256) != case["mjcf_sources_sha256"]:
         raise ValueError("episode MJCF assets differ from qualified catalog")
-    if (
-        build_walkable(inspect_world(world).planar_world()).geometry_hash
-        != case["geometry_sha256"]
-    ):
+    walkable = build_walkable(inspect_world(world).planar_world())
+    if walkable.geometry_hash != case["geometry_sha256"]:
         raise ValueError("compiled episode world differs from qualified layout")
     expected = {
         actor["entity_id"]: actor
@@ -746,5 +826,18 @@ def prepare_episode(record, catalog, *, repo=None):
             raise ValueError(
                 f"world resize changed locked pose/goal for {actor.entity_id}"
             )
+    rule = case.get("human_lane_rule")
+    if rule is not None:
+        # D13-PROD: the episode's actual (jittered) human spawns and goals.
+        check_human_endpoints(
+            walkable.native_polygon(),
+            [
+                (h.entity_id, kind, x, y)
+                for h in world.scene.humans
+                for kind, x, y in (("spawn", h.pose.x, h.pose.y), ("goal", h.goal.x, h.goal.y))
+            ],
+            float(rule["required_min_wall_distance_m"]),
+            label=record["case_id"],
+        )
     OmegaConf.set_readonly(config, True)
     return config

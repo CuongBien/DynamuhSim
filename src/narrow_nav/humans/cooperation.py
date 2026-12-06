@@ -69,6 +69,13 @@ class CooperationController:
 
         self._polygon = build_walkable(config.planar_world).polygon
         self._centre_space = None
+        # D13-PROD: a backend that keeps its human centres further from walls (ORCA
+        # ``wall_margin_m``) must not be given lateral targets inside that band.
+        self._wall_margin_m = finite(
+            config.parameters.get("wall_margin_m", 0.0), "humans.wall_margin_m"
+        )
+        if self._wall_margin_m < 0:
+            raise ConfigurationError("humans.wall_margin_m must be nonnegative")
         self._dt = config.control_dt_ns
         self._goal_tolerance = config.goal_tolerance_m
         self._advance_m = positive(settings["lateral_forward_m"], "lateral forward")
@@ -148,7 +155,9 @@ class CooperationController:
         from shapely.geometry import LineString, Point
 
         if self._centre_space is None:
-            self._centre_space = self._polygon.buffer(-(context.human_radius_m + 0.001))
+            self._centre_space = self._polygon.buffer(
+                -(context.human_radius_m + self._wall_margin_m + 0.001)
+            )
             for actor in self._actors.values():
                 if actor["turn"] and not self._centre_space.contains(
                     Point(actor["turn"]["goal_xy_m"])

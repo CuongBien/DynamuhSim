@@ -426,6 +426,21 @@ def validate_scene_config(
             raise ConfigurationError(
                 "simulation.human_collider_mode=articulated requires simulation.human_visuals=quaternius"
             )
+        twist_mode = OmegaConf.select(
+            config, "simulation.human_body_twist_mode", default="whole_body"
+        )
+        if twist_mode not in ("whole_body", "upper_body", "none"):
+            raise ConfigurationError(
+                "simulation.human_body_twist_mode must be whole_body, upper_body or none"
+            )
+        if (
+            twist_mode == "upper_body"
+            and OmegaConf.select(config, "simulation.human_visuals", default="proxy")
+            != "quaternius"
+        ):
+            raise ConfigurationError(
+                "simulation.human_body_twist_mode=upper_body requires simulation.human_visuals=quaternius"
+            )
         world_id = identifier(_required(config, "worlds.id"), "worlds.id")
         if _required(config, "scenarios.world_id") != world_id:
             raise ConfigurationError("scenarios.world_id must match the selected world")

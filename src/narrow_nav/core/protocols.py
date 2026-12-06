@@ -138,17 +138,50 @@ class AdapterSnapshot:
             unique((item.sample_index for item in items), label)
 
 
+def _blocked_by_actor(
+    value: object, aggregate: int, field: str
+) -> tuple[tuple[str, int], ...]:
+    """Per-human guard counts: unique human IDs with counts within the aggregate.
+
+    The aggregate counts substeps in which any human was held back, so every per-human
+    count is at most the aggregate and the aggregate is at most their sum.
+    """
+    require_type(value, tuple, field)
+    seen: set[str] = set()
+    counts = []
+    for item in value:
+        require_type(item, tuple, field)
+        if len(item) != 2:
+            raise ContractError(f"{field} entries must be (human_id, count)")
+        human_id = identifier(item[0], f"{field} human ID")
+        if human_id in seen:
+            raise ContractError(f"{field} repeats {human_id}")
+        seen.add(human_id)
+        counts.append(integer(item[1], f"{field} count"))
+    # Empty means a caller from before the per-human channel: only the aggregate is known.
+    if counts and not (max(counts) <= aggregate <= sum(counts)):
+        raise ContractError(f"{field} is inconsistent with the aggregate blocked count")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class AdapterStepResult:
     snapshot: AdapterSnapshot
     robot_delta_yaw: float
     contacts: tuple[ContactEvent, ...] = ()
     human_motion_blocked_substeps: int = 0
+    # D13-PROD: substeps in this tick in which each human was held back, ((id, count), ...).
+    human_motion_blocked_substeps_by_actor: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         require_type(self.snapshot, AdapterSnapshot, "snapshot")
         finite(self.robot_delta_yaw, "robot_delta_yaw")
         integer(self.human_motion_blocked_substeps, "human_motion_blocked_substeps")
+        _blocked_by_actor(
+            self.human_motion_blocked_substeps_by_actor,
+            self.human_motion_blocked_substeps,
+            "human_motion_blocked_substeps_by_actor",
+        )
         require_type(self.contacts, tuple, "contacts")
         for contact in self.contacts:
             require_type(contact, ContactEvent, "contact")
@@ -168,6 +201,7 @@ class SimulationStepResult:
     end_reason: str | None = None
     clearance: Clearance | None = None
     human_motion_blocked_substeps: int = 0
+    human_motion_blocked_substeps_by_actor: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         require_type(self.requested, MotionBatch, "requested")
@@ -184,6 +218,11 @@ class SimulationStepResult:
         if self.clearance is not None:
             require_type(self.clearance, Clearance, "clearance")
         integer(self.human_motion_blocked_substeps, "human_motion_blocked_substeps")
+        _blocked_by_actor(
+            self.human_motion_blocked_substeps_by_actor,
+            self.human_motion_blocked_substeps,
+            "human_motion_blocked_substeps_by_actor",
+        )
         start_stamp, end_stamp = self.requested.stamp, self.ground_truth.stamp
         if (
             self.observation.stamp != end_stamp

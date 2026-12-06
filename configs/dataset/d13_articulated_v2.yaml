@@ -1,0 +1,57 @@
+schema_version: 1
+profile_id: d13_articulated
+# Version 1 is the 09.02R articulated mode (whole-body yaw offset, ORCA without a wall margin).
+# Version 2 (D13-PROD, 2026-12-06) changes three things that move colliders or physics, so every
+# earlier fingerprint is invalid: the upper-body twist, the ORCA wall margin and the pinned clips.
+profile_version: 2
+# D13-PROD: do not enable articulated humans in production before the researcher approves this
+# profile from the readiness report. The loader does not enforce this flag; the release does.
+researcher_approved_for_production: false
+simulation:
+  human_visuals: quaternius
+  human_collider_mode: articulated
+  # step_slide_rotate yaw_offsets_rad turn only the spine chain; the legs keep the walk clip.
+  human_body_twist_mode: upper_body
+orca:
+  # Measured, not chosen (runs/d13_articulated/envelope.json, d13_articulated_readiness.py
+  # envelope): max over both characters and the 240 Hz walk sweep of the collider lateral
+  # half-extent at body yaw 0 (0.355392 m, casual_male left) minus the ORCA disc radius 0.25 m.
+  wall_margin_m: 0.10539184119800915
+  wall_margin_rule: >-
+    max over characters and the 240 Hz walk sweep of the articulated collider lateral half-extent
+    (either side of the root, body yaw 0) minus the ORCA disc radius
+animation:
+  # Must equal narrow_nav.visualization.human_animation.UPPER_BODY_TWIST_CHAIN.
+  upper_body_twist_chain: [[Abdomen, 0.5], [Torso, 0.5]]
+  # VERIFICATION FAILED (2026-12-06, D13_ARTICULATED_READINESS_REPORT): the walk clip keeps its
+  # arm swing in the chest frame, so a -90 deg twist widens the wall side (casual_male 0.506 m,
+  # casual_female 0.420 m vs 0.355/0.308 m untwisted). In fa_head_on_w120 H1 step_slide_rotate
+  # the motion guard blocks every substep of the rotation (700/700) and the human freezes;
+  # whole_body is blocked 5 times. Do not use this profile until the researcher decides.
+  upper_body_twist_verification: FAILED_ARM_SWING_WIDENS_WALL_SIDE
+  # human_bundle.clip_sha256 of every clip the profile may play. Any change in a clip moves the
+  # colliders; the loader refuses a mismatch until profile_version is bumped and re-measured.
+  clip_sha256:
+    casual_male:
+      idle: 5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798
+      run: e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9
+      walk: a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105
+    casual_female:
+      idle: 145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e
+      run: f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a
+      walk: 9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948
+  sidestep:
+    # BLOCKED: the Quaternius FBX sources in humans/assets/source/ have no sidestep or shuffle
+    # action; the candidate pack (Universal Animation Library, CC0) is a manual itch.io download
+    # on a different rig and needs a Blender retarget. SidestepSelector exists; its thresholds
+    # are a researcher decision. Until then the selector is not wired and walk is played.
+    status: BLOCKED
+    clip: null
+    thresholds: null
+qa:
+  # Rule lives in configs/dataset/d18_splits_qa_v1.yaml (qa.guard_blocked_substeps_max).
+  guard_blocked_substeps_rule: d18_splits_qa_v1.qa.guard_blocked_substeps_max
+cost:
+  # 09.02R measured ~3.3x (33.6 vs 10.1 ms/tick) outside the pipeline. Re-measure in pilot T08;
+  # do not estimate from this number.
+  physics_ms_per_tick: measure_in_pilot_t08
