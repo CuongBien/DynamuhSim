@@ -421,10 +421,12 @@ def test_t05_native_bev_walls_humans_and_anchor_lock(
 
 
 def test_t06_substep_contact_between_control_ticks(
-    p1_catalog, gt_primitives_config, emit_gt_evidence
+    p1_catalog_without_d_env, gt_primitives_config, emit_gt_evidence
 ):
-    """T06: Substep wall contact inside a 50 ms tick is preserved with 2 ms timestamp and flags."""
-    case = deepcopy(_case(p1_catalog, "fa_head_on_w090"))
+    """T06: Substep wall contact inside a 50 ms tick is preserved with 2 ms timestamp and flags.
+
+    Uses the 0.9 m FA world from the catalog without D-ENV (FA w090 has no witness)."""
+    case = deepcopy(_case(p1_catalog_without_d_env, "fa_head_on_w090"))
     rt = OmegaConf.create(case["base_runtime_config"])
     engine = MuJoCoEngine()
     try:

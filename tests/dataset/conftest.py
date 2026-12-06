@@ -73,7 +73,7 @@ def p1_catalog_without_d_env(tmp_path_factory):
 
     text = PROFILE.read_text(encoding="utf-8")
     start = text.index("d_env:")
-    end = text.index("\n", text.index("decision:", start)) + 1
+    end = text.index("# Social evaluation belongs", start)
     legacy = tmp_path_factory.mktemp("p1") / "p1_without_d_env.yaml"
     legacy.write_text(text[:start] + text[end:], encoding="utf-8")
     return compile_catalog(ROOT, legacy)

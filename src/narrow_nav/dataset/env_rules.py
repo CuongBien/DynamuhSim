@@ -57,6 +57,7 @@ class EnvQuantities:
     limits: RobotActionLimits
     soft_timeout_factor: float
     timeout_reference_speed_mps: float
+    goal_tolerance_m: float
 
     def character(self, roster_index: int) -> str:
         return self.character_cycle[roster_index % len(self.character_cycle)]
@@ -92,6 +93,7 @@ class EnvQuantities:
             },
             "soft_timeout_factor": self.soft_timeout_factor,
             "timeout_reference_speed_mps": self.timeout_reference_speed_mps,
+            "goal_tolerance_m": self.goal_tolerance_m,
         }
 
 
@@ -116,6 +118,9 @@ def load_env_quantities(
     p5 = _yaml(repo / P5_PROTOCOL)
     timeout = next(
         value for value in p5.values() if isinstance(value, dict) and "soft_timeout_factor" in value
+    )
+    goal = next(
+        value for value in p5.values() if isinstance(value, dict) and "goal_tolerance_m" in value
     )
     radius = float(robot["radius_m"])
     if float(motion["min_vx_mps"]) < 0 or motion.get("allow_reverse_recovery"):
@@ -143,6 +148,7 @@ def load_env_quantities(
         ),
         soft_timeout_factor=float(timeout["soft_timeout_factor"]),
         timeout_reference_speed_mps=float(timeout["timeout_reference_speed_mps"]),
+        goal_tolerance_m=float(goal["goal_tolerance_m"]),
     )
 
 
@@ -255,6 +261,13 @@ def counterflow_lane_violations(
     return out
 
 
+def nominal_width(case: Mapping[str, Any]) -> float:
+    """Width used for IDs and strata (E3: a corridor may be widened by delta)."""
+    if "width_nominal_m" in case:
+        return float(case["width_nominal_m"])
+    return float(case["corridor_geometry"]["corridor_width_m"])
+
+
 def validate_catalog_env_rules(catalog: Mapping[str, Any]) -> None:
     """E1 on a compiled catalog: more than one human only where ``W >= W_multi_min``; MG only
     in such cells; every compiled case carries its ``env_rules`` record."""
@@ -272,3 +285,47 @@ def validate_catalog_env_rules(catalog: Mapping[str, Any]) -> None:
             )
         if case["scenario_card_id"] == "MG" and not record["multi_human_allowed"]:
             raise ValueError(f"{case['case_id']}: MG below W_multi_min")
+    _validate_witnesses(catalog)
+
+
+def _validate_witnesses(catalog: Mapping[str, Any]) -> None:
+    """E2 invariant: every case carries a witness that re-verifies exactly (the stored actions,
+    the stored geometry and the nominal human trajectories); no UNKNOWN or INFEASIBLE case."""
+    from .human_lanes import free_space_polygon
+    from .solvability import case_problem, verify_witness
+
+    quantities = catalog["env_quantities"]
+    limits = quantities["robot_action_limits"]
+    env = EnvQuantities(
+        hw_by_character_m=quantities["hw_by_character_m"],
+        character_cycle=tuple(quantities["character_cycle"]),
+        d_robot_m=quantities["d_robot_m"],
+        planning_margin_m=quantities["planning_margin_m"],
+        limits=RobotActionLimits(
+            radius_m=limits["radius_m"],
+            min_vx_mps=limits["vx_mps"][0],
+            max_vx_mps=limits["vx_mps"][1],
+            max_vy_mps=limits["max_abs_vy_mps"],
+            max_speed_mps=limits["max_speed_mps"],
+            max_omega_radps=limits["max_abs_omega_radps"],
+            max_accel_mps2=limits["max_accel_mps2"],
+            max_alpha_radps2=limits["max_alpha_radps2"],
+        ),
+        soft_timeout_factor=quantities["soft_timeout_factor"],
+        timeout_reference_speed_mps=quantities["timeout_reference_speed_mps"],
+        goal_tolerance_m=quantities["goal_tolerance_m"],
+    )
+    layouts = catalog["geometry_by_layout_id"]
+    for case in catalog["cases"]:
+        record = case.get("solvability")
+        if record is None or record.get("status") != "WITNESS":
+            raise ValueError(f"{case['case_id']}: no witness (UNKNOWN/INFEASIBLE never enter)")
+        polygon = free_space_polygon(layouts[case["layout_id"]]["free_space_polygon_world_m"])
+        for mode, key in (("nominal", "nominal"), ("noncooperative", "noncooperative")):
+            result = record[key]
+            if key == "noncooperative" and not record["noncooperative_allowed"]:
+                continue
+            problem, _ = case_problem(case, polygon, env, mode=mode)
+            check = verify_witness(problem, result["witness"]["actions_vx_vy_omega"])
+            if not check["valid"]:
+                raise ValueError(f"{case['case_id']}: {mode} witness fails the exact check {check}")

@@ -36,22 +36,25 @@ def test_no_case_has_two_humans_below_w_multi_min(catalog):
         assert rules["w_multi_min_m"] == pytest.approx(
             sum(2 * c for c in chars) + rules["d_robot_m"] + (len(shared) + 2) * rules["planning_margin_m"]
         )
-    fa = next(c for c in catalog["cases"] if c["case_id"] == "fa_head_on_w090")
-    assert fa["people_count"] == 1 and fa["env_rules"]["humans_removed"] == ["human_02"]
+    # FA w090: E1 keeps one human (every E2 attempt then finds no witness).
+    fa = next(e for e in catalog["excluded_cases"] if e["case_id"] == "fa_head_on_w090")
+    assert fa["reason"] == "no_witness"
+    assert {a["people_count"] for a in fa["details"]["attempts"]} == {1}
 
 
 def test_mg_only_where_several_humans_fit(catalog):
     mg = [c for c in catalog["cases"] if c["scenario_card_id"] == "MG"]
     assert [c["case_id"] for c in mg] == ["mg_small_group_w210"]
     assert all(c["env_rules"]["multi_human_allowed"] for c in mg)
-    excluded = {e["case_id"]: e for e in catalog["excluded_cases"]}
+    excluded = {
+        e["case_id"]: e for e in catalog["excluded_cases"] if e["reason"] == "corridor_below_multi_min"
+    }
     assert set(excluded) == {f"mg_small_group_w{w}" for w in ("090", "120", "150", "170", "190")}
-    assert {e["reason"] for e in excluded.values()} == {"corridor_below_multi_min"}
 
 
 def test_validator_rejects_two_humans_below_the_minimum(catalog):
     bad = deepcopy(catalog)
-    case = next(c for c in bad["cases"] if c["case_id"] == "fa_head_on_w090")
+    case = next(c for c in bad["cases"] if c["case_id"] == "in_crossing_w090")
     case["people_count"] = 2
     with pytest.raises(ValueError, match="below W_multi_min"):
         validate_catalog_env_rules(bad)

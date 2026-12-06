@@ -31,6 +31,7 @@ from math import ceil, gcd
 from pathlib import Path
 from typing import Any
 
+from narrow_nav.dataset.env_rules import nominal_width
 from narrow_nav.evaluation.scenario_cards import fingerprint
 
 PART_ORDER = ("val_id", "test_id", "test_ood_backend", "test_ood_scenario_card", "train")
@@ -219,7 +220,7 @@ class SplitAllocation:
 
         cells: dict[tuple[str, float], list[str]] = {}
         for case in catalog["cases"]:
-            cell = (case["scenario_card_id"], float(case["corridor_geometry"]["corridor_width_m"]))
+            cell = (case["scenario_card_id"], float(nominal_width(case)))
             cells.setdefault(cell, []).append(case["case_id"])
         self.cell_cases = {cell: sorted(ids) for cell, ids in cells.items()}
         if held_card not in {card for card, _ in self.cell_cases}:

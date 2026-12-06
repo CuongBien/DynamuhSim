@@ -58,15 +58,17 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
         "blind_corner",
         "benchmark_intersection",
     }
-    # D-ENV E1 (2026-12-06): MG exists only where W >= W_multi_min (w210); the other MG
-    # widths are versioned exclusions, and FA w090 keeps one moving human.
+    # D-ENV (2026-12-06): E1 keeps MG only where W >= W_multi_min (w210); E2 excludes the
+    # cells without a witness (FA and BC at w090). Strata use the nominal width.
+    expected = {"MG": {2.1}, "FA": widths - {0.9}, "BC": widths - {0.9}}
     for card in cards:
         assert {
-            case["corridor_geometry"]["corridor_width_m"]
-            for case in cases
-            if case["scenario_card_id"] == card
-        } == ({2.1} if card == "MG" else widths)
-    assert {e["reason"] for e in catalog["excluded_cases"]} == {"corridor_below_multi_min"}
+            case["width_nominal_m"] for case in cases if case["scenario_card_id"] == card
+        } == expected.get(card, widths)
+    assert {e["reason"] for e in catalog["excluded_cases"]} == {
+        "corridor_below_multi_min",
+        "no_witness",
+    }
     assert {case["people_count"] for case in cases} == {1, 5}
     groups = Counter(case["feasibility"]["classification"] for case in cases)
     assert set(groups) == {
@@ -108,7 +110,7 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
     assert following["min_pair_clearance_after_spawn_envelope_m"] > 0
     assert _case(catalog, "mg_small_group_w210")["feasibility"]["witness"] is not None
     assert "mg_small_group_w090" in {e["case_id"] for e in catalog["excluded_cases"]}
-    narrow = _case(catalog, "fa_head_on_w090")["corridor_geometry"]["pbl6_pair_screen"]
+    narrow = _case(catalog, "nd_doorway_wait_w090")["corridor_geometry"]["pbl6_pair_screen"]
     wide = _case(catalog, "fa_head_on_w210")["corridor_geometry"]["pbl6_pair_screen"]
     assert (
         narrow["runtime_disc_profile_slack_m"]
@@ -191,10 +193,11 @@ def test_t02_native_collision_geometry_and_all_static_paths(p1_catalog, emit_evi
                 "timeout_s": case["timeout_s"],
             }
         )
-    assert _case(p1_catalog, "fa_head_on_w090")[
+    # D-ENV E2: FA/BC w090 have no witness; the same geometry facts hold at w150.
+    assert _case(p1_catalog, "fa_head_on_w150")[
         "shortest_feasible_path_m"
     ] == pytest.approx(6.0)
-    corner = _case(p1_catalog, "bc_blind_corner_w090")
+    corner = _case(p1_catalog, "bc_blind_corner_w150")
     assert (
         corner["shortest_feasible_path_m"]
         > corner["actor_route_checks"]["robot"]["static_path_lower_bound_m"]

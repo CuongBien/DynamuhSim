@@ -14,7 +14,7 @@ from narrow_nav.core.seed import derive_seed, make_rng
 from narrow_nav.core.validation import integer, uint64
 from narrow_nav.evaluation.scenario_cards import fingerprint
 
-from .env_rules import validate_catalog_env_rules
+from .env_rules import nominal_width, validate_catalog_env_rules
 from .human_lanes import validate_catalog_human_lanes
 
 GENERATOR_VERSION = "p1-v1"
@@ -224,6 +224,12 @@ class MasterEpisodePlan:
             "layout_id": case["layout_id"],
             "geometry_sha256": case["geometry_sha256"],
             "corridor_geometry": case["corridor_geometry"],
+            # D-ENV E3: strata use the nominal width; the corridor may be widened.
+            **(
+                {"width_nominal_m": case["width_nominal_m"], "width_actual_m": case["width_actual_m"]}
+                if "width_nominal_m" in case
+                else {}
+            ),
             "navigable_area_m2": geom["navigable_area_m2"],
             "shortest_feasible_path_m": case["shortest_feasible_path_m"],
             "timeout_s": case["timeout_s"],
@@ -322,7 +328,7 @@ class Coverage:
             "backend": record["backend"],
             "profile_candidate": record["cooperation_profile_candidate"],
             "split": record["split"],
-            "width_m": str(record["corridor_geometry"]["corridor_width_m"]),
+            "width_m": str(nominal_width(record)),
             "interaction": record["interaction"],
             "feasibility": record["feasibility_class"],
             "people_count": str(record["human_init_state"]["people_count"]),
@@ -345,7 +351,7 @@ class Coverage:
         }
         widths = self.plan.catalog["profile"]["widths_m"]
         present_widths = {
-            (case["interaction"], case["corridor_geometry"]["corridor_width_m"])
+            (case["interaction"], nominal_width(case))
             for case in self.plan.cases
         }
         outside = (
@@ -471,7 +477,7 @@ class SplitCoverage:
         split = record["split"]
         values = {
             "card": record["scenario_card_id"],
-            "width_m": str(record["corridor_geometry"]["corridor_width_m"]),
+            "width_m": str(nominal_width(record)),
             "backend": record["backend"],
             "cooperation_class": record["cooperation_profile_candidate"],
             "ood_axis": str(record["split_assignment"]["ood_axis"]),

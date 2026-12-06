@@ -12,6 +12,13 @@ human_articulation_profile: configs/dataset/d13_articulated_v4.yaml
 # E1: a corridor below W_multi_min keeps one moving human; MG exists only where W >= W_multi_min.
 d_env:
   decision: D-ENV 2026-12-06
+  # E2.3 repairs when no witness is found, in order: (a) move every human spawn along its
+  # route (at most 3 tries, within +-0.5 m); (b) widen the corridor by these deltas (E3 set);
+  # (c) exclude the cell (no_witness).
+  spawn_shift_repairs_m: [-0.5, 0.5, -0.25]
+  width_deltas_m: [0.05, 0.10, 0.15]
+  # E3.2 per-case widening for the motion guard (filled by the JuPedSim tuning run).
+  width_delta_overrides_m: {}
 # Social evaluation belongs to TASK 09.10/09.13.
 personal_space_m: null
 timeout_factor: 2.0

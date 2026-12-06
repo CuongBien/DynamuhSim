@@ -10,7 +10,7 @@ from math import ceil, dist, isclose, pi
 from pathlib import Path
 
 from omegaconf import OmegaConf, read_write
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
 
 from narrow_nav.core.validation import finite, positive
 from narrow_nav.evaluation.scenario_cards import CARD_IDS, compile_plan, fingerprint
@@ -45,6 +45,7 @@ from .human_articulation_profile import (
 )
 from .human_lanes import case_human_endpoints, check_human_endpoints
 from .master_plan import GENERATOR_VERSION
+from .solvability import case_problem, solve_case
 
 PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
 
@@ -418,6 +419,19 @@ def _interaction_checks(
     return result
 
 
+def _shift_spawns(roster, shift_m):
+    """D-ENV E2.3(a): move every human spawn ``shift_m`` along its route (negative = further
+    back, i.e. later at the interaction); lanes and goals are unchanged."""
+    robot, people = roster
+    moved = []
+    for person in people:
+        (x, y, yaw), (gx, gy) = person["initial_pose"], person["goal"]
+        length = dist((x, y), (gx, gy))
+        ux, uy = (gx - x) / length, (gy - y) / length
+        moved.append({**person, "initial_pose": [x + ux * shift_m, y + uy * shift_m, yaw]})
+    return robot, moved
+
+
 def _head_count_rule(code, width, width_nominal, roster, human_speed, env):
     """D-ENV E1 on the authored roster, with the real characters of the case.
 
@@ -481,6 +495,7 @@ def _compile_case(
     lane_profile=None,
     env=None,
     width_nominal=None,
+    spawn_shift_m=0.0,
 ):
     code = card["id"][:2]
     declared_speeds = settings["human_preferred_speed_mps"]
@@ -513,6 +528,8 @@ def _compile_case(
             "required_min_wall_distance_m": radius + wall_margin,
         }
         roster = _roster(code, interaction, width, lane_from_wall)
+        if spawn_shift_m:
+            roster = _shift_spawns(roster, spawn_shift_m)
         if env is not None:
             roster, env_record = _head_count_rule(
                 code, width, width_nominal, roster, human_speed, env
@@ -725,8 +742,84 @@ def _compile_case(
         )
         case["human_lane_rule"] = lane_rule
     if env_record is not None:
+        env_record["spawn_shift_m"] = spawn_shift_m
         case["env_rules"] = env_record
+        case["width_nominal_m"] = width_nominal
+        case["width_actual_m"] = width
     return case, geometry
+
+
+def _compile_solvable_case(
+    repo, settings, card, binding_id, binding, interaction, width, lane_profile, env
+):
+    """D-ENV E2.3: compile, search a witness, repair in order, or exclude (no_witness).
+
+    (a) spawn shifts along the human routes, at most 3; (b) widen the corridor by the
+    configured deltas (each again with the shifts); (c) ``no_witness``. The width stays the
+    case's nominal width for its ID and strata; ``width_actual_m`` records the widening."""
+    rules = settings["d_env"]
+    shifts = [0.0, *rules["spawn_shift_repairs_m"]]
+    deltas = [0.0, *rules["width_deltas_m"]]
+    forced = rules.get("width_delta_overrides_m", {}).get(
+        f"{card['id'][:2].lower()}_{interaction}_w{round(width * 100):03d}"
+    )
+    if forced is not None:
+        deltas = [d for d in deltas if d >= forced - 1e-12]
+    attempts = []
+    for delta in deltas:
+        for shift in shifts:
+            try:
+                case, geometry = _compile_case(
+                    repo,
+                    settings,
+                    card,
+                    binding_id,
+                    binding,
+                    interaction,
+                    round(width + delta, 9),
+                    lane_profile,
+                    env,
+                    width,
+                    shift,
+                )
+            except ExcludedCase:
+                raise
+            except ValueError as exc:
+                attempts.append({"width_delta_m": delta, "spawn_shift_m": shift, "status": "INVALID", "reason": str(exc)[:200]})
+                continue
+            polygon = Polygon(
+                geometry["free_space_polygon_world_m"]["exterior"],
+                geometry["free_space_polygon_world_m"]["holes"],
+            )
+            nominal = _solve(case, polygon, env, "nominal")
+            attempts.append(
+                {
+                    "width_delta_m": delta,
+                    "spawn_shift_m": shift,
+                    "people_count": case["people_count"],
+                    "status": nominal["status"],
+                    "reason": nominal.get("reason"),
+                }
+            )
+            if nominal["status"] != "WITNESS":
+                continue
+            control = _solve(case, polygon, env, "noncooperative")
+            case["solvability"] = {
+                "decision": "D-ENV E2 2026-12-06",
+                "status": "WITNESS",
+                "method": "space_time_lattice_search_v1 (0.05 m x 0.1 s, initial heading, exact re-check)",
+                "nominal": nominal,
+                "noncooperative": control,
+                "noncooperative_allowed": control["status"] == "WITNESS",
+                "attempts": attempts,
+            }
+            return case, geometry
+    raise ExcludedCase("no_witness", {"attempts": attempts})
+
+
+def _solve(case, polygon, env, mode):
+    problem, robot_path = case_problem(case, polygon, env, mode=mode)
+    return solve_case(problem, robot_path)
 
 
 def compile_catalog(repo: Path, profile: Path):
@@ -801,17 +894,29 @@ def compile_catalog(repo: Path, profile: Path):
             )
             binding = bindings["conditions"][binding_id]
             try:
-                case, geometry = _compile_case(
-                    repo,
-                    settings,
-                    historical["cards"][card_id],
-                    binding_id,
-                    binding,
-                    interaction,
-                    width,
-                    lane_profile,
-                    env,
-                )
+                if env is None:
+                    case, geometry = _compile_case(
+                        repo,
+                        settings,
+                        historical["cards"][card_id],
+                        binding_id,
+                        binding,
+                        interaction,
+                        width,
+                        lane_profile,
+                    )
+                else:
+                    case, geometry = _compile_solvable_case(
+                        repo,
+                        settings,
+                        historical["cards"][card_id],
+                        binding_id,
+                        binding,
+                        interaction,
+                        width,
+                        lane_profile,
+                        env,
+                    )
             except ExcludedCase as exclusion:
                 excluded.append(
                     {
@@ -839,6 +944,7 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/human_lanes.py",
         "src/narrow_nav/dataset/human_articulation_profile.py",
         "src/narrow_nav/dataset/env_rules.py",
+        "src/narrow_nav/dataset/solvability.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
