@@ -1,0 +1,66 @@
+schema_version: 1
+scope_id: release_scope_v1
+# D01 and P4.11/P4.12, decided 2026-12-05 (RESEARCHER_DECISION_REGISTER, section 4), and D18-DEPLOY
+# (2026-12-06): evaluation vs deployed model. D01/P4: report with
+# the verified simulation colliders and state the difference from the PBL6 DOCX; P4.11 and P4.12
+# are out of release v1 with a stated limitation. No code reads this file yet. The TASK 09.14
+# release exporter copies it verbatim into the release manifest (block `release_scope`, with its
+# SHA-256), and the dataset card (docs/benchmarks/DATASET_CARD_TEMPLATE.md) quotes the same
+# statements, so the 09.13 report and the paper cannot drop them.
+actor_dimensions:
+  units: m
+  robot:
+    nominal_docx:
+      b_r: 0.35
+      source: "PBL6 DOCX P1.07a; configs/dataset/p1_provisional.yaml pbl6_reference_actor_widths_m[0]"
+    verified_simulation:
+      collider_projection_at_reset_xy: [0.240, 0.227]
+      collider_projection_source: "P1 catalogue actors.robot.footprint body_x_width_m/body_y_width_m (EPISODE_IMPLEMENTATION_MATRIX P1.07a)"
+      physical_footprint_polygon_lw: [0.24164, 0.22700]
+      physical_footprint_source: "configs/evaluation/p5_protocol_v1.yaml (goal tolerance sqrt(L^2 + W^2) = 0.33154018 m)"
+      runtime_guard_radius: 0.18
+      runtime_guard_source: "configs/robots/mecanum_robot.yaml radius_m"
+  human:
+    nominal_docx:
+      b_h: 0.60
+      r_h: 0.30
+      source: "PBL6 DOCX P1.08b; configs/dataset/p1_provisional.yaml pbl6_reference_actor_widths_m[1]"
+    verified_simulation:
+      fixed_cylinder_radius: 0.25
+      fixed_cylinder_source: "scenario human_profile.radius_m (configs/scenarios/*.yaml)"
+      # Articulated mode (13 bone colliders): profile d13_articulated v3 approved 2026-12-06.
+      # The release records the profile id/version/SHA-256 below. The D01 statement still
+      # describes the 0.25 m cylinder (the planning disc of every human backend); a wording
+      # for articulated physics needs release_scope_v2 and a researcher decision.
+      articulated_walk_half_extent_max: 0.35539
+      articulated_source: "docs/reports/dataset/D13_ARTICULATED_READINESS_REPORT.md (casual_male, walk)"
+  planning_margin_per_actor: 0.05
+  planning_margin_source: "configs/dataset/p1_provisional.yaml planning_margin_m (provisional, not personal space)"
+  # Filled by the 09.14 exporter from the frozen release config; never edited by hand.
+  release_human_collider_mode: null
+  release_human_articulation_profile: null
+statements:
+  D01_actor_dimensions: >-
+    All geometry, clearance, collision and feasibility results use the colliders verified in
+    MuJoCo, not the nominal sizes of the PBL6 specification. The robot collider projects to
+    0.240 x 0.227 m at reset (physical footprint polygon 0.24164 x 0.22700 m; runtime guard
+    disc r = 0.18 m) against the nominal b_r = 0.35 m. Humans are cylinders of radius 0.25 m
+    (diameter 0.50 m) against the nominal b_h = 0.60 m and r_h = 0.30 m. The planning margin
+    of 0.05 m per actor is provisional and is not a personal-space model. The width screen
+    w < b_r + b_h + 2 d_safe is reported for both the nominal and the simulated sizes.
+  P4_11_late_hesitant: >-
+    The late_hesitant variant (500 ms delayed onset and 1000 ms hesitation, H1/H2, four human
+    backends) is verified only inside the simulator. It has not been compared with real human
+    data, so the release makes no claim that it reproduces real human hesitation.
+  P4_12_path_irregularity_and_comfort: >-
+    Path Irregularity (PI) and surveyed human comfort ratings are not part of release v1: PI has
+    no approved definition or independent evidence in the benchmark, and no human survey was run.
+    Social and comfort claims of release v1 rest only on the P5 metrics it reports.
+  # D18-DEPLOY (researcher decision 2026-12-06).
+  D18_evaluation_vs_deployed_model: >-
+    All reported metrics, the 2k/5k/10k data-scaling study included, come from evaluation models
+    trained on the train split only; test_ood (SFM backend, IN_Crossing_Paths card) and the
+    fixed evaluation splits were never used to train them. The model deployed on the real robot
+    (TASK 09.15) is trained once more after the reported metrics are frozen, on train + test_ood
+    (and val/test once they no longer select models); its performance is not part of the
+    reported metrics.

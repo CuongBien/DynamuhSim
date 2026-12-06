@@ -25,6 +25,7 @@ Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regr
 - Local workers dùng reservation/locking atomic và private scratch; persistent shards immutable, completion marker commit cuối sau verify bytes/hash, partial uploads không được reader nhìn như complete. Không dựa vào rename atomic remote. Có thể dùng SQLite local index có thể rebuild, không dùng shared live SQLite trên Drive.
 - Cross-machine: same plan/release, assign explicit non-overlapping ranges/families qua plan reservation export; mỗi máy ghi shard manifest riêng. Coordinator merge một writer, detect identity/config/checksum conflicts, identical duplicate no-op, conflicting duplicate quarantine; không silently choose winner. Có thể chạy sequential resume với catalog đã reconcile; không chạy auto-resume đồng thời trên 2 máy thiếu coordinator. Verify read-back trước COMPLETED.
 - Immutable snapshots tham chiếu exact episode membership/hash/split/derived spec; extension append-only, no copying raw. Report actual completed IDs/gaps, counts, storage. Không delete old snapshots; nếu corruption phát hiện, flag affected snapshot và tạo repair/release có provenance, không tự đổi membership.
+- Shard, merge và snapshot giữ nguyên quy tắc [Lưu trữ theo loại nhánh (D12b-MIX, 2026-12-06)](TASK_09_11.md#lưu-trữ-theo-loại-nhánh-d12b-mix-2026-12-06) của 09.11: episode tự nhiên mang đủ luồng cảm biến, nhánh can thiệp chỉ mang bản ghi nhánh và tham chiếu episode tự nhiên qua `branch_family_id`.
 
 ## Required tests
 

@@ -22,7 +22,7 @@ Seed episode do kế hoạch thực nghiệm cấp và được lưu cùng manif
 
 Metadata runtime profile active ghi `human_backend_id`, `human_backend_version` và `human_backend_seed` với scope global.
 
-Khi dùng skin Quaternius, `SimulationMetadata.mjcf_source_sha256` bao gồm manifest, mảng rig/animation và tệp texture nếu có của từng bundle đã nạp. `model_sha256` tính trên chuỗi MJCF lắp ghép. Chế độ render được ghi trong `resolved_config`.
+Khi dùng skin Quaternius, `SimulationMetadata.mjcf_source_sha256` bao gồm manifest, mảng rig/animation và tệp texture nếu có của từng bundle đã nạp. `model_sha256` tính trên chuỗi MJCF lắp ghép. Chế độ render được ghi trong `resolved_config`. Ở chế độ `simulation.human_collider_mode=articulated`, `mjcf_source_sha256` có thêm một mục `assets/humans/<nhân vật>/clips/<clip>` cho mỗi clip, giá trị là `clip_sha256` (SHA-256 của thời điểm mẫu, vị trí và quaternion xương ở `float64` little-endian, cùng `loop`, `reference_speed_mps`, `seam_blend_s`); clip đổi thì collider và vật lý đổi theo. Chế độ `fixed_cylinder` giữ nguyên fingerprint đã qualify. `simulation.human_body_twist_mode` (`whole_body` mặc định, `upper_body`, hoặc `none` của hồ sơ v3 cho release v1: bỏ qua độ lệch yaw) quy định cách hiện độ lệch yaw thân của `step_slide_rotate`. Khi áp hồ sơ articulated D13-PROD, `resolved_config.simulation.human_articulation_profile` ghi `profile_id`, `profile_version` và `profile_sha256`, cùng `wall_margin_m` của episode, nên fingerprint cấu hình của episode mang phiên bản hồ sơ ([d13_articulated_v3.yaml](../../configs/dataset/d13_articulated_v3.yaml)). Từ hồ sơ v3, catalog P1 compile dưới `human_articulation_profile` ghi `provenance.human_articulation_profile` và mỗi case có `human_lane_rule` (`human_radius_m`, `wall_margin_m`, `lane_from_wall_m = r + biên + 0,001`, `required_min_wall_distance_m = r + biên`, `min_human_endpoint_wall_distance_m`). Compiler, `MasterEpisodePlan` và `prepare_episode` từ chối case có spawn (kể cả hai cực jitter) hoặc goal người gần tường hơn `r + biên`.
 
 ## Bản ghi và căn chỉnh thời gian
 
@@ -76,6 +76,52 @@ Mỗi nhánh thực thi ghi `future_10hz.m1_human_trajectory_target` trong kênh
 
 Cùng nhánh còn lưu `anchor_human_states_world [N_max, 4]` và `anchor_human_valid_mask [N_max]` để tái lập nhãn. `build_action_conditioned_label_record` chuyển tiếp nhãn và từ chối nhánh thiếu nhãn. ADE/FDE dùng trực tiếp `(dx, dy)`. Khối `m1_target` trong [gt_primitives_v1.yaml](../../configs/dataset/gt_primitives_v1.yaml) khóa quy ước này. [Mã](../../src/narrow_nav/dataset/m1_targets.py) · [Quyết định D09](../research/RESEARCHER_DECISION_REGISTER.md#d09--m1-human-trajectory-target)
 
+#### Conditioning của nhánh hành động (`D12a`, `BRANCHING_SCHEMA_VERSION = 2`)
+
+Mỗi nhánh giữ lệnh đề xuất 10 Hz qua 2 subtick 50 ms (`hold_100ms_two_50ms_subticks`). `applied_limited_10hz[k]` là trung bình hai lệnh `limited` của khoảng `k` (m/s, m/s, rad/s trong `robot_base`). Phiên bản 2 thêm các trường sau vào `future_10hz` của bản ghi nhánh và chuyển tiếp chúng sang bản ghi nhãn của `build_action_conditioned_label_record`:
+
+| Trường | Shape | Nội dung |
+| --- | --- | --- |
+| `applied_vs_proposed_l2_10hz` | `[30]` float64 | `‖applied_limited_10hz[k] − proposed_candidate_10hz[k]‖₂` trên `(vx, vy, ω)`, trộn m/s và rad/s. `NaN` ngoài `valid_horizon_mask` và trên nhánh không có chuỗi đề xuất (vòng kín tự nhiên) |
+| `applied_vs_proposed_abs_err_10hz` | `[30, 3]` float64 | `|applied − proposed|` theo từng trục `(vx, vy, ω)`, cùng quy tắc `NaN` |
+
+`applied_matches_candidate_mask[k]` bằng `valid[k] ∧ ¬safety_intervened_10hz_mask[k] ∧ L2[k] ≤ applied_match_tolerance_l2`, nên tính lại được với ngưỡng bất kỳ từ hai trường trên.
+
+Bản ghi nhánh và bản ghi nhãn còn ghi `primary_objective = requested_intervention_conditioning` (mục tiêu loss chính). Khối `conditioning_objectives.applied_sequence_conditioning` của nhãn có thêm `role = evaluation_only` và `applied_match_tolerance_l2` đã dùng. Các giá trị lấy từ khối `conditioning` của [action_branching_v1.yaml](../../configs/dataset/action_branching_v1.yaml). `build_action_conditioned_label_record` từ chối bản ghi nhánh phiên bản 1 (thiếu các trường trên) và bản ghi có sai số hữu hạn sau terminal. Bản ghi nhánh mới chỉ tồn tại trong bộ nhớ, vì writer shard của TASK 09.11 chưa có. [Mã](../../src/narrow_nav/dataset/action_branching.py) · [Quyết định D12a](../research/RESEARCHER_DECISION_REGISTER.md#bảng-tổng-hợp-lịch-giải-quyết-chỉ-gồm-các-mục-chưa-chốt)
+
+#### Anchor sự kiện tương tác và bộ 4 nhánh (`D12b-MIX`, `BRANCHING_SCHEMA_VERSION = 3`)
+
+Profile [action_branching_v2.yaml](../../configs/dataset/action_branching_v2.yaml) (`schema_version: 2` của config) chép nguyên timing, conditioning và scripted profile của v1, thêm `anchor_policy` và `branch_set`. Loader từ chối mọi quy tắc chưa được cài đặt.
+
+**Anchor.** Anchor được dò trên quỹ đạo GT của lần chạy vòng kín tự nhiên (`run_natural_reference_episode`), chỉ dùng offline để dựng dữ liệu, không đi vào input của policy. Mọi phép xét chạy trên lưới 10 Hz, và cùng một quy tắc áp cho mọi card. Với mỗi người, `d(t)` là khoảng cách tâm robot–tâm người trong `world` XY:
+
+- **Kích hoạt** tại mốc lưới `t` khi `d(t) ≤ 3,0 m` và đang tiến lại gần, tức `d(t) < d(t − 100 ms)`. Mốc kích hoạt đầu tiên là lúc vượt ngưỡng.
+- Nếu vượt ngưỡng từ `2,0 s` trở đi, anchor early bằng mốc đó (`trigger_rule = threshold_crossing`).
+- Nếu vượt ngưỡng trước `2,0 s`, điều kiện được xét lại tại `2,0 s`. Còn thỏa thì anchor early `= 2,0 s` (`trigger_rule = already_within_at_min_history`). Không thỏa thì người đó không tạo sự kiện (lý do `insufficient_history_at_crossing`).
+- Anchor early không trước terminal thì bị bỏ. Mỗi người có tối đa một sự kiện. Người có anchor cách **anchor đầu tiên** của một sự kiện dưới `1 s` được gộp vào sự kiện đó; không nối chuỗi.
+- Anchor late là early `+ 1 s` trên cùng lần chạy, bị bỏ (kèm lý do) khi không trước terminal.
+
+**Bộ nhánh.** Mỗi anchor chạy `K = 4` nhánh: `natural_closed_loop_mppi`, `scripted_advance`, `scripted_stop` và một nhánh thay thế. Nhánh thay thế chọn 50/50 theo SHA-256 của `(logical_episode_id, interaction_event_id, anchor_role)`:
+
+- **4a** `mppi_sampled_candidate`: một mẫu ngẫu nhiên của plan MPPI tại anchor. Không bao giờ chọn các mẫu cấu trúc 0–6 hay nominal 7. Mẫu được chọn đều trong các mẫu ngẫu nhiên khả thi, hoặc trong mọi mẫu ngẫu nhiên khi không mẫu nào khả thi. Không dùng trọng số importance để chọn. Mẫu này được thực thi thật trong simulator.
+- **4b**: một kịch bản trong `scripted_pool`, chọn đều theo hash.
+
+Hai anchor của cùng sự kiện dùng chung `branch_family_id` và `split_group_id`; `episode_id` của nhánh có thêm vai trò anchor.
+
+Các trường thêm vào bản ghi nhánh (và chuyển tiếp sang bản ghi nhãn; các trường v2 giữ nguyên):
+
+| Trường | Kiểu | Nội dung |
+| --- | --- | --- |
+| `candidate_source_kind` | str | `mppi_closed_loop` (nhánh tự nhiên) / `mppi_selected` / `mppi_sampled` / `scripted`, theo [sổ quyết định](../research/RESEARCHER_DECISION_REGISTER.md). Trường `candidate_source` cũ giữ giá trị v2 (`anchor_mppi_sampled_control_sequence` cho 4a) |
+| `alternative_kind` | `"4a"` / `"4b"` / null | Chỉ có trên nhánh thay thế |
+| `alternative_selection` | dict / null | `selection_version`, khóa hash, `selection_hash_sha256`, `candidate_sampling_seed` (4a), `scripted_profile` (4b), `scripted_pool`. Với 4a có thêm `candidate_index`, `random_pool_start_index`, `random_pool_size`, `feasible_random_count`, `eligible_count`, `fallback_to_all_random_samples`, `candidate_feasible` và `candidate_mppi_weight` (chỉ để phân tích) |
+| `anchor_role` | `"early"` / `"late"` / null | null khi gọi không có `anchor_context` (09.09, D12A) |
+| `interaction_event_id` | str / null | `event_000`, `event_001`… theo thứ tự anchor early |
+| `early_anchor_time_ns` | int / null | Bằng `anchor_time_ns` ở anchor early |
+| `anchor_context` | dict / null | Gồm thêm `logical_episode_id`, `member_entity_ids` và `anchor_policy_id` |
+
+`build_action_conditioned_label_record` vẫn nhận bản ghi v2; khi đó các trường trên là null. [Báo cáo anchor](../reports/dataset/D12B_ANCHORS_REPORT.md) · [Báo cáo bộ nhánh](../reports/dataset/D12B_BRANCH_SET_REPORT.md)
+
 Profile kiểm định người xuất GT trên các mốc nguyên 100 ms từ snapshot hợp lệ, giữ nhịp physics, điều khiển và contact gốc. Khi dùng TTC footprint, tại mốc đo dùng vị trí tương đối `p` (m) và vận tốc tương đối `v` (m/s) trong `world`. TTC là thời gian không âm nhỏ nhất `t` thỏa `‖p + v t‖ ≤ r_a + r_b`, bằng 0 nếu đã giao lấn hoặc chạm và vô cực về mặt toán học nếu hai footprint không gặp nhau theo mô hình vận tốc hằng. Jerk là đạo hàm gia tốc theo thời gian, đơn vị m/s³. Tầng evaluation phải công bố cửa sổ đo, quy tắc sai phân và cách biểu diễn TTC vô cực khi ghi file. Các định nghĩa này không thêm trường v1. [Metric benchmark](../benchmarks/METRICS_AND_THRESHOLDS.md)
 
 ## Kết thúc và lỗi
@@ -107,3 +153,34 @@ Kiểm fixture native theo profile nền tảng và tiêu chí tương thích đ
 ### Catalog và plan P1 của TASK 09.01
 
 Catalog lưu hình học world XY, kích thước footprint đã đo và chứng cứ QA theo case/layout. Mỗi record plan giữ chỉ số từ 1, planned ID, seed và scope, split, family/branch, cấu hình đã resolve và SHA-256. Giữ trọn family khi xuất snapshot. Kích thước yêu cầu cắt qua family được làm tròn lên và header ghi cả hai kích thước. `inspect` kiểm record theo catalog đóng băng và từ chối execution key trùng. `attempt_key` nối planned ID với episode ID runtime sau khi so seed/config. Tọa độ, path và feasibility witness trong catalog thuộc kiểm định offline. [Báo cáo TASK 09.01](../reports/dataset/TASK_09_01_REPORT.md)
+
+### Plan split `p1-v2` (D18, `2026-12-06`)
+
+`StratifiedMasterPlan` dùng cùng catalog và cùng nội dung record với `p1-v1`. Khác biệt nằm ở việc gán case, backend, lớp hợp tác, split và seed cho từng family theo [d18_splits_qa_v1.yaml](../../configs/dataset/d18_splits_qa_v1.yaml). `p1-v1` giữ nguyên cho fixture và test cũ. Bản ghi `p1-v2` có `schema_version = 2`, `generator_version = "p1-v2"`, `split_config_sha256` và thêm khối `split_assignment`:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `split` | `train`, `val_id`, `test_id` hoặc `test_ood` (`p1-v1` dùng `train`/`validation`/`test`) |
+| `split_assignment.part` | `val_id`, `test_id`, `test_ood_backend`, `test_ood_scenario_card` hoặc `train`. Thứ tự logic của plan theo đúng thứ tự này |
+| `split_assignment.ood_axis` | `null`, `backend` (`SFM` trên card có trong train) hoặc `scenario_card` (`IN` với backend ID và `NC`) |
+| `split_assignment.stratum` | Card × width × backend × lớp hợp tác (`H1`–`H3` hoặc `NC`) |
+| `split_assignment.stratum_rank` | Vị trí trong tầng, theo thứ tự hash `family_id` |
+| `split_assignment.part_rank` | Vị trí trong thứ tự xen kẽ của phần. Ba mốc train `2k ⊂ 5k ⊂ 10k` là đoạn đầu của thứ tự này |
+| `split_assignment.is_reserve` | Family thu dư, dùng để thay family bị loại hạ tầng trong cùng tầng |
+
+Seed của family là `sha256("narrow_nav/p1-v2/<master_seed>/<family_id>")[:8]`. `plan_id` gồm cả fingerprint cấu hình split, nên mỗi lần đổi quota, OOD hoặc tỷ lệ thu dư sẽ tạo plan mới. Plan có số record hữu hạn: yêu cầu vượt `total_records` bị từ chối. [Báo cáo D18](../reports/dataset/D18_SPLIT_QA_REPORT.md)
+
+### Hồ sơ MPPI trace theo split (D11-STORAGE, `2026-12-06`)
+
+Writer chọn hồ sơ trace của mỗi episode từ `split` và `branch_family_id` của plan ([d11_trace_storage_v1.yaml](../../configs/dataset/d11_trace_storage_v1.yaml)). Trong pilot (`phase="pilot"`) mọi episode dùng `pilot_full_p23`; chính sách theo split chỉ áp từ production. Ở production, các tập eval dùng `pilot_full_p23`. `train` dùng `compact_train_topk_random`, trừ mẫu kiểm toán `int(sha256(branch_family_id)) mod 20 == 0`. Format trace vẫn là `narrow_nav_mppi_trace_v1` và thêm các trường sau:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `mppi_plans.jsonl`: `num_top_k_retained` | Số ứng viên đầu tiên của hàng là top-`K` theo cost (`0` khi optimizer không chạy) |
+| `mppi_plans.jsonl`: `full_retention_anchor` | `true` ở tick anchor đã khai báo |
+| `candidate_indices` | Chỉ số gốc trong batch của mỗi ứng viên được giữ. Ở `top_k_by_cost_plus_random`: `K` chỉ số top-`K` theo cost tăng dần, rồi `M` chỉ số ngẫu nhiên tăng dần |
+| `anchor_row_index`, `anchor_*` | Plan tại tick anchor, đủ mọi ứng viên, dtype gốc: `optimized_controls`, `sampled_controls`, `sampled_trajectories`, `candidate_costs`, `cost_components`, `candidate_weights`, `action_feasibility_mask`. Trục 0 là thứ tự anchor |
+| `manifest.anchor_full_retention` | `declared_ticks`, SHA-256 của từng tensor anchor theo từng hàng, `random_retention_policy` |
+| `storage_profile.candidate_retention_random_m` | `M`; `null` ngoài chế độ `top_k_by_cost_plus_random` |
+
+Mẫu ngẫu nhiên được rút đều, không lặp, từ các ứng viên ngoài top-`K`. Generator `PCG64` lấy seed từ `sha256("narrow_nav/mppi_trace/random_retention/v1/<plan_id>")[:8]`, nên mỗi lần replay và mỗi nền tảng ra cùng tập. Trace cũ không có `anchor_full_retention` vẫn đọc được. Trace schema `2` (addendum `2026-12-06`): mọi tensor cost ứng viên (`candidate_costs`, `iteration_candidate_costs`, `anchor_candidate_costs`) là `float64`, tensor khác theo `tensor_dtype`. `verify_integrity` trả thêm `trace_schema_version` và `warnings`; trace schema `1` (cost `float32`) vẫn đọc được, và lệch softmax chỉ thành cảnh báo `legacy_float32_costs`. `storage_profile` compact: `M = 16`, `K` chốt một lần sau pilot.

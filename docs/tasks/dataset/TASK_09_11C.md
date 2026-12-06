@@ -24,6 +24,7 @@ Thực hiện test theo đúng cấp: unit, MuJoCo simulation, integration, regr
 - Configurable checkpoint_every (gợi ý 10, hoặc 1 khi cần durability), batch 100 là mặc định minh họa, lưu shard nhỏ hơn batch. Nếu runtime mất trước durable checkpoint, chỉ retry chưa commit. Không claim toàn bộ 100 an toàn nếu chưa upload.
 - Benchmark CPU physics vs rendering GPU, MPPI if GPU implementation, storage/I/O; chọn worker bằng profiling, không assume Colab Pro GPU hay session duration cố định. Theo dõi disk quota, RAM, runtime version/driver.
 - Verify cross-platform parity với native fixture và versioned compatibility whitelist; nếu backend không đạt, limit platform to approved planned assignments without changing record config. Retry on supported platform; không merge incompatible releases. Không bypass Colab policies. Tách notebook local dry-run from actual cloud execution evidence.
+- Collector, shard và publish trên Colab dùng cùng quy tắc [Lưu trữ theo loại nhánh (D12b-MIX, 2026-12-06)](TASK_09_11.md#lưu-trữ-theo-loại-nhánh-d12b-mix-2026-12-06) của 09.11 như local; không đổi cách lưu theo nền tảng.
 
 ## Required tests
 

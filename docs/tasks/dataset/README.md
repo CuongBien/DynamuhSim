@@ -16,7 +16,7 @@ Trạng thái mới nhất và thứ tự việc cần làm trước khi thu d�
 
 - Cùng logical episode plan, split assignment và compatible release; stable planned ID, separate attempt IDs. Không đổi seed/config vì episode bị collision. Không overwrite valid canonical record.
 - 1–100 Local, 101–200 Colab là ví dụ; có thể đảo hoặc chia ranges khác. Checkpoint từng shard nhỏ (gợi ý 10), commit sau read-back verify; mất phiên chỉ retry episode chưa durable. Một coordinator hợp nhất catalog, phát hiện conflict. Không auto-resume đồng thời nếu không có reservation.
-- Tập 2000 và 10000: xác định rõ số tổng vs số train. Nếu giữ split cuối 8000/500/500/1000 thì full evaluation đã cần 2000 episode; muốn 2000 train + fixed eval phải thu ít nhất 4000 tổng. Nếu chỉ thu 2000 tổng để train thử, đó là pilot hoặc cần chốt fixed eval nhỏ hơn từ đầu. Không tự điều chỉnh test theo kết quả model.
+- Tập 2000 và 10000: `D18-SPLIT` đã chốt ngày `2026-12-05` là số train-only, lồng nhau 2k ⊂ 5k ⊂ 10k, với fixed eval val_id 500 / test_id 500 / test_ood 1000; mốc 10k thu tổng 12.000 episode. OOD: backend `SFM` (đã xác minh) và card `IN_Crossing_Paths`, chốt `2026-12-06`; split `p1-v2` cài trong `splits.py` ([sổ quyết định](../../research/RESEARCHER_DECISION_REGISTER.md#bảng-tổng-hợp-lịch-giải-quyết-chỉ-gồm-các-mục-chưa-chốt)). Không tự điều chỉnh test theo kết quả model.
 - Các case thành công/thất bại đều giữ nếu dữ liệu hợp lệ. Không ép outcome, không ép người hành xử phi vật lý. Tách case infeasible do giới hạn điều hướng khỏi lỗi baseline và lỗi simulator.
 
 ## Gate chính
