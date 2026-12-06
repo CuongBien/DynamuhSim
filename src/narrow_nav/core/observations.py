@@ -6,7 +6,14 @@ from typing import Literal
 
 from .errors import ContractError
 from .metadata import SnapshotMetadata
-from .validation import finite, identifier, integer, ordered_ids, require_type
+from .validation import (
+    finite_each,
+    identifier,
+    integer,
+    ordered_ids,
+    require_type,
+    require_type_each,
+)
 
 SensorStatus = Literal["valid", "invalid"]
 SlotStatus = Literal["valid", "missing", "invalid", "stale"]
@@ -29,14 +36,14 @@ class SensorPayload:
             integer(dimension, "shape dimension", minimum=1)
         if prod(self.shape) != len(self.values):
             raise ContractError("sensor values must match shape")
-        for value in self.values:
-            finite(value, "sensor value")
+        # Bulk checks (PERF-02): same acceptance, exception and message as checking each
+        # element with ``finite`` / ``require_type``; the stored tuples are unchanged.
+        finite_each(self.values, "sensor value")
         if self.valid_mask is not None:
             require_type(self.valid_mask, tuple, "valid_mask")
             if len(self.valid_mask) != len(self.values):
                 raise ContractError("valid_mask must match shape")
-            for valid in self.valid_mask:
-                require_type(valid, bool, "mask value")
+            require_type_each(self.valid_mask, bool, "mask value")
 
 
 @dataclass(frozen=True, slots=True)

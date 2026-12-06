@@ -9,6 +9,7 @@ from .config import (
 )
 from .costmap import LocalCostmap, LocalCostmapBuilder, sample_costmap_points
 from .mppi import (
+    STRUCTURED_AND_NOMINAL_SAMPLE_COUNT,
     MPPIBaselineController,
     MPPIIterationSnapshot,
     MPPIPlanResult,
@@ -37,6 +38,7 @@ __all__ = [
     "DETERMINISTIC_PLANNING_DEADLINE_MODE",
     "P23_ALL_21_FIELDS",
     "PLANNING_DEADLINE_MODES",
+    "STRUCTURED_AND_NOMINAL_SAMPLE_COUNT",
     "TRACE_FORMAT_ID",
     "TRACE_SCHEMA_VERSION",
     "LocalCostmap",

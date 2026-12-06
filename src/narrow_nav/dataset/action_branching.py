@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from math import hypot
 from pathlib import Path
@@ -52,6 +52,7 @@ from narrow_nav.evaluation.p5_protocol import (
 from narrow_nav.humans.registry import create_human_backend
 from narrow_nav.navigation import (
     DETERMINISTIC_PLANNING_DEADLINE_MODE,
+    STRUCTURED_AND_NOMINAL_SAMPLE_COUNT,
     MPPIBaselineConfig,
     MPPIBaselineController,
     MPPIPlanResult,
@@ -78,13 +79,66 @@ from narrow_nav.simulation.lidar_config import LIDAR_SENSOR_ID
 from narrow_nav.simulation.mujoco_engine import MuJoCoEngine
 from narrow_nav.simulation.world_builder import build_world
 
-BRANCHING_SCHEMA_VERSION = 1
+# v2 (D12A-08/09): future_10hz gains raw applied-vs-proposed errors; branch and label records
+# carry the D12a primary objective, applied-sequence role and the match tolerance used.
+# v3 (D12b-MIX): branch and label records add ``candidate_source_kind``, the alternative-branch
+# selection and the interaction-event anchor context (``anchor_role``, ``interaction_event_id``,
+# ``early_anchor_time_ns``). ``candidate_source`` keeps its v2 values.
+BRANCHING_SCHEMA_VERSION = 3
+
+CANDIDATE_SOURCE_KINDS = ("mppi_closed_loop", "mppi_selected", "mppi_sampled", "scripted")
+
+CONDITIONING_OBJECTIVES = (
+    "requested_intervention_conditioning",
+    "applied_sequence_conditioning",
+)
 
 DataRegime = Literal[
     "observational_natural_closed_loop",
     "interventional_counterfactual",
     "stress_test_safety_disabled",
 ]
+
+
+# Rule identifiers implemented by this module. A config naming any other rule is rejected, so
+# a profile can never claim a behaviour the code does not have.
+ANCHOR_DISTANCE_RULES = ("center_to_center_xy",)
+ANCHOR_APPROACH_RULES = ("distance_strictly_decreasing_on_10hz_grid",)
+ANCHOR_TRIGGER_GRID = ("dataset_grid_10hz",)
+ANCHOR_INSUFFICIENT_HISTORY_POLICIES = ("check_at_min_history",)
+MPPI_SAMPLED_RULES = ("uniform_over_feasible_random_samples",)
+MPPI_SAMPLED_FALLBACKS = ("uniform_over_all_random_samples",)
+BRANCH_SET_FIXED = ("natural_closed_loop_mppi", "scripted_advance", "scripted_stop")
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorPolicy:
+    """D12b-MIX interaction-event anchors (decided 2026-12-05/06), profile v2."""
+
+    definition_id: str
+    distance: str
+    threshold_m: float
+    require_approaching: bool
+    approach_rule: str
+    one_event_per_human: bool
+    merge_window_ns: int
+    trigger_grid: str
+    same_rule_all_cards: bool
+    insufficient_history_policy: str
+    late_offset_ns: int
+    require_full_history: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BranchSetPolicy:
+    """D12b-MIX K = 4 branch set per intervention anchor, profile v2."""
+
+    k: int
+    fixed_branches: tuple[str, ...]
+    alternative_selection_version: str
+    scripted_pool: tuple[str, ...]
+    mppi_sampled_rule: str
+    mppi_sampled_fallback: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,11 +154,17 @@ class ActionBranchingConfig:
     branch_horizon_ns: int
     command_hold_convention: str
     applied_match_tolerance_l2: float
+    conditioning_provisional_pending_researcher_approval: bool
+    primary_objective: str
+    applied_sequence_role: str
     allow_mppi_candidate_extension: bool
     mppi_candidate_extension_policy: str
     safety_shield_active_on_interventions: bool
     stress_test_safety_disabled: bool
     scripted_profiles: dict[str, tuple[dict[str, Any], ...]]
+    config_schema_version: int = 1
+    anchor_policy: AnchorPolicy | None = None
+    branch_set: BranchSetPolicy | None = None
 
     @property
     def future_intervals_10hz(self) -> int:
@@ -116,14 +176,19 @@ class ActionBranchingConfig:
 
 
 def load_action_branching_config(path: Path) -> ActionBranchingConfig:
-    """Load and validate ``configs/dataset/action_branching_v1.yaml`` with SHA-256."""
+    """Load and validate an action-branching profile (schema 1 or 2) with SHA-256.
+
+    Schema 2 (``action_branching_v2.yaml``) adds the D12b-MIX ``anchor_policy`` and
+    ``branch_set`` blocks; schema 1 must not carry them.
+    """
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
     data = OmegaConf.to_container(
         OmegaConf.load(path), resolve=True, throw_on_missing=True
     )
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        raise ConfigurationError("action_branching config requires schema_version=1")
+    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2):
+        raise ConfigurationError("action_branching config requires schema_version 1 or 2")
+    schema = int(data["schema_version"])
     t = data["timing"]
     c = data["conditioning"]
     native_dt = integer(int(t["native_control_dt_ns"]), "native_control_dt_ns", minimum=1)
@@ -153,6 +218,16 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
             )
         profiles[pname] = segs
 
+    primary_objective = str(c["primary_objective"])
+    if primary_objective not in CONDITIONING_OBJECTIVES:
+        raise ConfigurationError(
+            f"conditioning.primary_objective {primary_objective!r} must be one of "
+            f"{CONDITIONING_OBJECTIVES}"
+        )
+    applied_role = identifier(
+        str(c["applied_sequence_conditioning"]["role"]),
+        "conditioning.applied_sequence_conditioning.role",
+    )
     allow_ext = bool(c.get("allow_mppi_candidate_extension", False))
     ext_policy = str(c["mppi_candidate_extension_policy"])
     if allow_ext:
@@ -180,6 +255,11 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
         applied_match_tolerance_l2=positive(
             float(c["applied_match_tolerance_l2"]), "applied_match_tolerance_l2"
         ),
+        conditioning_provisional_pending_researcher_approval=bool(
+            c["provisional_pending_researcher_approval"]
+        ),
+        primary_objective=primary_objective,
+        applied_sequence_role=applied_role,
         allow_mppi_candidate_extension=allow_ext,
         mppi_candidate_extension_policy=ext_policy,
         safety_shield_active_on_interventions=bool(
@@ -187,6 +267,106 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
         ),
         stress_test_safety_disabled=bool(c["stress_test_safety_disabled"]),
         scripted_profiles=profiles,
+        config_schema_version=schema,
+        anchor_policy=_parse_anchor_policy(data, schema, grid_dt=grid_dt),
+        branch_set=_parse_branch_set(data, schema, profiles),
+    )
+
+
+def _choice(value: object, allowed: tuple[str, ...], field: str) -> str:
+    if value not in allowed:
+        raise ConfigurationError(f"{field}={value!r} is not implemented; expected one of {allowed}")
+    return str(value)
+
+
+def _flag(value: object, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigurationError(f"{field} must be a boolean")
+    return value
+
+
+def _parse_anchor_policy(data: dict[str, Any], schema: int, *, grid_dt: int) -> AnchorPolicy | None:
+    if schema == 1:
+        if "anchor_policy" in data:
+            raise ConfigurationError("anchor_policy requires action_branching schema_version 2")
+        return None
+    a = data["anchor_policy"]
+    e = a["early"]
+    late_offset = integer(int(a["late_offset_ns"]), "anchor_policy.late_offset_ns", minimum=grid_dt)
+    if late_offset % grid_dt != 0:
+        raise ConfigurationError("anchor_policy.late_offset_ns must align to dataset_grid_dt_ns")
+    policy = AnchorPolicy(
+        definition_id=identifier(str(e["definition_id"]), "anchor_policy.early.definition_id"),
+        distance=_choice(e["distance"], ANCHOR_DISTANCE_RULES, "anchor_policy.early.distance"),
+        threshold_m=positive(float(e["threshold_m"]), "anchor_policy.early.threshold_m"),
+        require_approaching=_flag(e["require_approaching"], "anchor_policy.early.require_approaching"),
+        approach_rule=_choice(
+            e["approach_rule"], ANCHOR_APPROACH_RULES, "anchor_policy.early.approach_rule"
+        ),
+        one_event_per_human=_flag(e["one_event_per_human"], "anchor_policy.early.one_event_per_human"),
+        merge_window_ns=integer(
+            int(e["merge_window_ns"]), "anchor_policy.early.merge_window_ns", minimum=0
+        ),
+        trigger_grid=_choice(e["trigger_grid"], ANCHOR_TRIGGER_GRID, "anchor_policy.early.trigger_grid"),
+        same_rule_all_cards=_flag(e["same_rule_all_cards"], "anchor_policy.early.same_rule_all_cards"),
+        insufficient_history_policy=_choice(
+            e["insufficient_history_policy"],
+            ANCHOR_INSUFFICIENT_HISTORY_POLICIES,
+            "anchor_policy.early.insufficient_history_policy",
+        ),
+        late_offset_ns=late_offset,
+        require_full_history=_flag(a["require_full_history"], "anchor_policy.require_full_history"),
+    )
+    if not (policy.require_approaching and policy.one_event_per_human and policy.same_rule_all_cards):
+        raise ConfigurationError(
+            "anchor_policy: only require_approaching, one_event_per_human and "
+            "same_rule_all_cards = true are implemented"
+        )
+    if not policy.require_full_history:
+        raise ConfigurationError("anchor_policy.require_full_history=false is not implemented")
+    return policy
+
+
+def _parse_branch_set(
+    data: dict[str, Any], schema: int, profiles: dict[str, tuple[dict[str, Any], ...]]
+) -> BranchSetPolicy | None:
+    if schema == 1:
+        if "branch_set" in data:
+            raise ConfigurationError("branch_set requires action_branching schema_version 2")
+        return None
+    b = data["branch_set"]
+    alt = b["alternative"]
+    fixed = tuple(str(x) for x in b["fixed_branches"])
+    if fixed != BRANCH_SET_FIXED:
+        raise ConfigurationError(f"branch_set.fixed_branches must be {BRANCH_SET_FIXED}")
+    k = integer(int(b["k"]), "branch_set.k", minimum=1)
+    if k != len(fixed) + 1:
+        raise ConfigurationError("branch_set.k must equal the fixed branches plus one alternative")
+    pool = tuple(str(x) for x in alt["scripted_pool"])
+    if not pool or len(set(pool)) != len(pool):
+        raise ConfigurationError("branch_set.alternative.scripted_pool must be non-empty and unique")
+    for name in (*fixed[1:], *pool):
+        if name not in profiles:
+            raise ConfigurationError(f"branch_set names unknown scripted profile {name!r}")
+    version = str(alt["selection_version"])
+    if version != ALTERNATIVE_SELECTION_VERSION:
+        raise ConfigurationError(
+            f"branch_set.alternative.selection_version {version!r} != {ALTERNATIVE_SELECTION_VERSION!r}"
+        )
+    sampled = alt["mppi_sampled_candidate"]
+    return BranchSetPolicy(
+        k=k,
+        fixed_branches=fixed,
+        alternative_selection_version=version,
+        scripted_pool=pool,
+        mppi_sampled_rule=_choice(
+            sampled["rule"], MPPI_SAMPLED_RULES, "branch_set.alternative.mppi_sampled_candidate.rule"
+        ),
+        mppi_sampled_fallback=_choice(
+            sampled["fallback_when_none_feasible"],
+            MPPI_SAMPLED_FALLBACKS,
+            "branch_set.alternative.mppi_sampled_candidate.fallback_when_none_feasible",
+        ),
     )
 
 
@@ -205,6 +385,9 @@ class BranchCandidatePlan:
     stress_test_safety_disabled: bool = False
     extension_policy: str | None = None
     source_anchor_plan_id: str | None = None
+    candidate_source_kind: str = "scripted"
+    # D12b-MIX alternative (4th) branch only: how it was chosen (hash, kind, 4a sample).
+    alternative_selection: dict[str, Any] | None = None
 
 
 def make_natural_closed_loop_spec(
@@ -221,6 +404,7 @@ def make_natural_closed_loop_spec(
         known_before_anchor=False,
         safety_shield_active=True,
         stress_test_safety_disabled=False,
+        candidate_source_kind="mppi_closed_loop",
     )
 
 
@@ -289,10 +473,7 @@ def make_mppi_selected_candidate_plan(
             f"got {tuple(sel.shape)} (action-sequence extension is disabled)"
         )
     seq = sel.copy()
-    waits = tuple(
-        bool(hypot(float(seq[k, 0]), float(seq[k, 1])) < 0.05 and abs(float(seq[k, 2])) < 0.05)
-        for k in range(n_iv)
-    )
+    waits = _intentional_wait_rows(seq)
     digest = sha256(seq.tobytes()).hexdigest()[:12]
     return BranchCandidatePlan(
         candidate_id=f"mppi_anchor:{anchor_plan.plan_id}:{digest}",
@@ -306,7 +487,245 @@ def make_mppi_selected_candidate_plan(
         stress_test_safety_disabled=False,
         extension_policy=config.mppi_candidate_extension_policy,
         source_anchor_plan_id=anchor_plan.plan_id,
+        candidate_source_kind="mppi_selected",
     )
+
+
+# D12b-MIX alternative (4th) branch selection. The anchor roles come from the decision of
+# 2026-12-05; how anchors and interaction events are located is still open (D12B_ANCHORS_REPORT).
+ALTERNATIVE_SELECTION_VERSION = "d12b_mix_alternative_v1"
+ANCHOR_ROLES: tuple[str, ...] = ("early", "late")
+AlternativeKind = Literal["4a", "4b"]
+
+
+@dataclass(frozen=True, slots=True)
+class AlternativeBranchSelection:
+    """Deterministic choice of the 4th branch for one (episode, event, anchor role)."""
+
+    selection_version: str
+    logical_episode_id: str
+    interaction_event_id: str
+    anchor_role: str
+    selection_hash_sha256: str
+    alternative_kind: AlternativeKind
+    # 4a: seed for sampling a non-selected MPPI candidate; 4b: None.
+    candidate_sampling_seed: int | None
+    # 4b: profile picked uniformly from ``scripted_pool``; 4a: None.
+    scripted_profile: str | None
+    scripted_pool: tuple[str, ...]
+
+
+def select_alternative_branch(
+    logical_episode_id: str,
+    interaction_event_id: str,
+    anchor_role: str,
+    *,
+    scripted_pool: Sequence[str],
+) -> AlternativeBranchSelection:
+    """Pick 4a (non-selected MPPI candidate) or 4b (scripted profile) 50/50 from a hash.
+
+    The SHA-256 digest of the versioned key gives two independent 64-bit words: the first
+    picks 4a/4b by parity and, for 4b, a pool index; the second seeds 4a sampling. The result
+    depends only on the three IDs and the ordered pool, never on worker, batch or RNG state.
+    """
+    identifier(logical_episode_id, "logical_episode_id")
+    identifier(interaction_event_id, "interaction_event_id")
+    if anchor_role not in ANCHOR_ROLES:
+        raise ContractError(f"anchor_role must be one of {ANCHOR_ROLES}, got {anchor_role!r}")
+    pool = tuple(scripted_pool)
+    if not pool:
+        raise ConfigurationError("scripted_pool must not be empty")
+    for name in pool:
+        identifier(name, "scripted_pool entry")
+    if len(set(pool)) != len(pool):
+        raise ConfigurationError(f"scripted_pool has duplicate profiles: {pool}")
+    material = (
+        f"narrow_nav/{ALTERNATIVE_SELECTION_VERSION}/"
+        f"{logical_episode_id}/{interaction_event_id}/{anchor_role}"
+    ).encode("ascii")
+    digest = sha256(material).digest()
+    word = int.from_bytes(digest[:8], "big")
+    seed_word = int.from_bytes(digest[8:16], "big")
+    kind: AlternativeKind = "4a" if word % 2 == 0 else "4b"
+    return AlternativeBranchSelection(
+        selection_version=ALTERNATIVE_SELECTION_VERSION,
+        logical_episode_id=logical_episode_id,
+        interaction_event_id=interaction_event_id,
+        anchor_role=anchor_role,
+        selection_hash_sha256=digest.hex(),
+        alternative_kind=kind,
+        candidate_sampling_seed=seed_word if kind == "4a" else None,
+        scripted_profile=pool[(word // 2) % len(pool)] if kind == "4b" else None,
+        scripted_pool=pool,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MPPISampledCandidateRequest:
+    """4a branch spec. The candidate is drawn from the anchor MPPI plan, so it resolves inside
+    the branch run at the anchor tick, from information available at the anchor only."""
+
+    selection: AlternativeBranchSelection
+    branch_name: str = "mppi_sampled_candidate"
+
+
+BranchSpec = BranchCandidatePlan | MPPISampledCandidateRequest | Literal["mppi_selected_open_loop"]
+
+
+def _selection_metadata(selection: AlternativeBranchSelection) -> dict[str, Any]:
+    return {
+        "selection_version": selection.selection_version,
+        "logical_episode_id": selection.logical_episode_id,
+        "interaction_event_id": selection.interaction_event_id,
+        "anchor_role": selection.anchor_role,
+        "selection_hash_sha256": selection.selection_hash_sha256,
+        "alternative_kind": selection.alternative_kind,
+        "candidate_sampling_seed": selection.candidate_sampling_seed,
+        "scripted_profile": selection.scripted_profile,
+        "scripted_pool": list(selection.scripted_pool),
+    }
+
+
+def select_mppi_sampled_candidate_index(
+    feasibility_mask: np.ndarray,
+    *,
+    seed: int,
+    include_structured_candidates: bool,
+) -> dict[str, Any]:
+    """Pick one random MPPI sample for 4a, uniformly, ignoring importance weights.
+
+    The structured candidates and the warm-start nominal (the first
+    ``STRUCTURED_AND_NOMINAL_SAMPLE_COUNT`` samples when structured candidates are on) are
+    never eligible. Among the remaining random samples the pick is uniform over the feasible
+    ones; if none is feasible it is uniform over all of them, so 4a is never skipped.
+    """
+    feas = np.asarray(feasibility_mask, dtype=bool)
+    if feas.ndim != 1:
+        raise ContractError("feasibility_mask must be one-dimensional")
+    start = STRUCTURED_AND_NOMINAL_SAMPLE_COUNT if include_structured_candidates else 0
+    if feas.size <= start:
+        raise ContractError(
+            f"MPPI batch of {feas.size} samples has no random sample after index {start}"
+        )
+    pool = np.arange(start, feas.size)
+    feasible_pool = pool[feas[start:]]
+    fallback = feasible_pool.size == 0
+    eligible = pool if fallback else feasible_pool
+    index = int(eligible[int(seed) % eligible.size])
+    return {
+        "candidate_index": index,
+        "random_pool_start_index": start,
+        "random_pool_size": int(pool.size),
+        "feasible_random_count": int(feasible_pool.size),
+        "eligible_count": int(eligible.size),
+        "fallback_to_all_random_samples": bool(fallback),
+        "candidate_feasible": bool(feas[index]),
+        "rule": MPPI_SAMPLED_RULES[0],
+        "fallback_rule": MPPI_SAMPLED_FALLBACKS[0],
+    }
+
+
+def _intentional_wait_rows(seq: np.ndarray) -> tuple[bool, ...]:
+    return tuple(
+        bool(hypot(float(row[0]), float(row[1])) < 0.05 and abs(float(row[2])) < 0.05)
+        for row in seq
+    )
+
+
+def make_mppi_sampled_candidate_plan(
+    anchor_plan: MPPIPlanResult,
+    config: ActionBranchingConfig,
+    selection: AlternativeBranchSelection,
+    *,
+    include_structured_candidates: bool,
+    branch_name: str = "mppi_sampled_candidate",
+) -> BranchCandidatePlan:
+    """Freeze one uniformly drawn random MPPI sample of the anchor plan as the 4a candidate."""
+    if selection.alternative_kind != "4a" or selection.candidate_sampling_seed is None:
+        raise ContractError("mppi_sampled_candidate needs a 4a selection with a sampling seed")
+    n_iv = config.future_intervals_10hz
+    if config.allow_mppi_candidate_extension or (
+        config.mppi_candidate_extension_policy != "none_exact_horizon_match"
+    ):
+        raise ConfigurationError(
+            "action-sequence extension is forbidden; MPPI and World Model must share exact H=30"
+        )
+    if abs(anchor_plan.model_dt_s - config.dataset_grid_dt_ns / 1e9) > 1e-9:
+        raise ContractError(
+            f"anchor_plan.model_dt_s={anchor_plan.model_dt_s} != dataset grid dt"
+        )
+    samples = np.asarray(anchor_plan.sampled_controls, dtype=np.float64)
+    if samples.ndim != 3 or samples.shape[1:] != (n_iv, 3):
+        raise ContractError(
+            f"anchor_plan.sampled_controls must have shape (B, {n_iv}, 3), got {samples.shape}"
+        )
+    if not anchor_plan.optimizer_executed:
+        raise ContractError("anchor MPPI optimizer did not execute; no sampled candidate exists")
+    pick = select_mppi_sampled_candidate_index(
+        np.asarray(anchor_plan.action_feasibility_mask, dtype=bool),
+        seed=selection.candidate_sampling_seed,
+        include_structured_candidates=include_structured_candidates,
+    )
+    idx = pick["candidate_index"]
+    seq = samples[idx].copy()
+    digest = sha256(seq.tobytes()).hexdigest()[:12]
+    meta = _selection_metadata(selection)
+    meta.update(pick)
+    # Importance weight of the chosen sample, recorded for analysis only; not used to choose.
+    meta["candidate_mppi_weight"] = float(np.asarray(anchor_plan.candidate_weights)[idx])
+    meta["mppi_num_samples"] = int(samples.shape[0])
+    return BranchCandidatePlan(
+        candidate_id=f"mppi_sampled:{anchor_plan.plan_id}:{idx}:{digest}",
+        branch_name=branch_name,
+        data_regime="interventional_counterfactual",
+        candidate_source="anchor_mppi_sampled_control_sequence",
+        proposed_10hz_controls=seq,
+        intentional_wait_10hz=_intentional_wait_rows(seq),
+        known_before_anchor=True,
+        safety_shield_active=config.safety_shield_active_on_interventions,
+        stress_test_safety_disabled=False,
+        extension_policy=config.mppi_candidate_extension_policy,
+        source_anchor_plan_id=anchor_plan.plan_id,
+        candidate_source_kind="mppi_sampled",
+        alternative_selection=meta,
+    )
+
+
+def make_alternative_branch_plan(
+    selection: AlternativeBranchSelection,
+    config: ActionBranchingConfig,
+) -> BranchCandidatePlan | MPPISampledCandidateRequest:
+    """Build the 4th branch: 4b is a scripted plan now; 4a resolves at the anchor tick."""
+    if selection.alternative_kind == "4a":
+        return MPPISampledCandidateRequest(selection=selection)
+    if selection.scripted_profile is None:
+        raise ContractError("4b selection carries no scripted_profile")
+    plan = make_scripted_candidate_plan(selection.scripted_profile, config)
+    return replace(plan, alternative_selection=_selection_metadata(selection))
+
+
+def build_branch_set_specs(
+    config: ActionBranchingConfig,
+    *,
+    logical_episode_id: str,
+    interaction_event_id: str,
+    anchor_role: str,
+) -> tuple[list[BranchSpec], AlternativeBranchSelection]:
+    """The K = 4 D12b-MIX branch set for one intervention anchor (profile v2)."""
+    bs = config.branch_set
+    if bs is None:
+        raise ConfigurationError("build_branch_set_specs needs a schema-2 profile with branch_set")
+    selection = select_alternative_branch(
+        logical_episode_id, interaction_event_id, anchor_role, scripted_pool=bs.scripted_pool
+    )
+    specs: list[BranchSpec] = [
+        make_natural_closed_loop_spec(branch_name=bs.fixed_branches[0]),
+        *(make_scripted_candidate_plan(name, config) for name in bs.fixed_branches[1:]),
+        make_alternative_branch_plan(selection, config),
+    ]
+    if len(specs) != bs.k:
+        raise ContractError(f"branch set has {len(specs)} branches, expected k={bs.k}")
+    return specs, selection
 
 
 def validate_pre_collection_horizon_consistency(
@@ -763,6 +1182,406 @@ def _trace_row_for_p5(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class AnchorContext:
+    """Where one intervention anchor comes from (D12b-MIX); recorded on every branch."""
+
+    logical_episode_id: str
+    interaction_event_id: str
+    anchor_role: str
+    anchor_time_ns: int
+    early_anchor_time_ns: int
+    member_entity_ids: tuple[str, ...]
+    anchor_policy_id: str
+
+    def __post_init__(self) -> None:
+        identifier(self.logical_episode_id, "logical_episode_id")
+        identifier(self.interaction_event_id, "interaction_event_id")
+        if self.anchor_role not in ANCHOR_ROLES:
+            raise ContractError(f"anchor_role must be one of {ANCHOR_ROLES}")
+        if self.anchor_role == "early" and self.anchor_time_ns != self.early_anchor_time_ns:
+            raise ContractError("an early anchor must equal early_anchor_time_ns")
+        if self.anchor_role == "late" and self.anchor_time_ns <= self.early_anchor_time_ns:
+            raise ContractError("a late anchor must come after its early anchor")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "logical_episode_id": self.logical_episode_id,
+            "interaction_event_id": self.interaction_event_id,
+            "anchor_role": self.anchor_role,
+            "anchor_time_ns": self.anchor_time_ns,
+            "early_anchor_time_ns": self.early_anchor_time_ns,
+            "member_entity_ids": list(self.member_entity_ids),
+            "anchor_policy_id": self.anchor_policy_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class NaturalReferenceTrajectory:
+    """Ground-truth positions of the natural closed-loop run, at every native control tick.
+
+    Offline only: it locates anchors for dataset construction and never reaches a policy input.
+    """
+
+    time_ns: np.ndarray  # (T,) int64, tick 0 = reset
+    robot_xy: np.ndarray  # (T, 2) world, robot base centre
+    human_ids: tuple[str, ...]
+    human_xy: np.ndarray  # (T, N, 2) world, human centre; NaN when absent
+    terminal_time_ns: int  # end time of the last executed tick
+    end_reason: str
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class InteractionEvent:
+    interaction_event_id: str
+    member_entity_ids: tuple[str, ...]
+    member_onsets: tuple[dict[str, Any], ...]
+    early_anchor_time_ns: int
+    late_anchor_time_ns: int | None
+    late_dropped_reason: str | None
+
+    def anchor_contexts(self, logical_episode_id: str, policy: AnchorPolicy) -> list[AnchorContext]:
+        out = [
+            AnchorContext(
+                logical_episode_id,
+                self.interaction_event_id,
+                "early",
+                self.early_anchor_time_ns,
+                self.early_anchor_time_ns,
+                self.member_entity_ids,
+                policy.definition_id,
+            )
+        ]
+        if self.late_anchor_time_ns is not None:
+            out.append(
+                AnchorContext(
+                    logical_episode_id,
+                    self.interaction_event_id,
+                    "late",
+                    self.late_anchor_time_ns,
+                    self.early_anchor_time_ns,
+                    self.member_entity_ids,
+                    policy.definition_id,
+                )
+            )
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "interaction_event_id": self.interaction_event_id,
+            "member_entity_ids": list(self.member_entity_ids),
+            "member_onsets": [dict(m) for m in self.member_onsets],
+            "early_anchor_time_ns": self.early_anchor_time_ns,
+            "late_anchor_time_ns": self.late_anchor_time_ns,
+            "late_dropped_reason": self.late_dropped_reason,
+        }
+
+
+TRIGGER_THRESHOLD_CROSSING = "threshold_crossing"
+TRIGGER_ALREADY_WITHIN_AT_MIN_HISTORY = "already_within_at_min_history"
+DROP_INSUFFICIENT_HISTORY_AT_CROSSING = "insufficient_history_at_crossing"
+DROP_ANCHOR_AT_OR_AFTER_TERMINAL = "anchor_at_or_after_natural_terminal"
+DROP_LATE_AT_OR_AFTER_TERMINAL = "late_anchor_at_or_after_natural_terminal"
+
+
+def _grid_distance_series(
+    reference: NaturalReferenceTrajectory, human_index: int, grid_dt_ns: int
+) -> dict[int, float]:
+    """Robot-human centre distance at every 10 Hz grid time present in the reference."""
+    t = np.asarray(reference.time_ns, dtype=np.int64)
+    on_grid = np.flatnonzero(t % grid_dt_ns == 0)
+    r = np.asarray(reference.robot_xy, dtype=np.float64)[on_grid]
+    h = np.asarray(reference.human_xy, dtype=np.float64)[on_grid, human_index]
+    d = np.hypot(h[:, 0] - r[:, 0], h[:, 1] - r[:, 1])
+    return {int(ti): float(di) for ti, di in zip(t[on_grid], d, strict=True)}
+
+
+def _triggered(dist: dict[int, float], t_ns: int, grid_dt_ns: int, threshold_m: float) -> bool:
+    """``d(t) <= threshold`` while approaching: ``d(t) < d(t - 100 ms)`` on the 10 Hz grid."""
+    d_now = dist.get(t_ns)
+    d_prev = dist.get(t_ns - grid_dt_ns)
+    if d_now is None or d_prev is None or not (np.isfinite(d_now) and np.isfinite(d_prev)):
+        return False
+    return d_now <= threshold_m and d_now < d_prev
+
+
+def detect_interaction_events(
+    reference: NaturalReferenceTrajectory,
+    policy: AnchorPolicy,
+    *,
+    min_prefix_history_ns: int,
+    grid_dt_ns: int,
+) -> dict[str, Any]:
+    """Locate interaction events and their early/late anchors on the natural trajectory.
+
+    Rule (D12b-MIX, one rule for every card), evaluated on the 10 Hz grid only:
+
+    * trigger at grid time ``t`` when the robot-human centre distance ``d(t) <= threshold_m``
+      and the pair is approaching, ``d(t) < d(t - 100 ms)``. The first such ``t`` is the
+      crossing of that human; the early anchor is ``t`` (``trigger_rule = threshold_crossing``).
+    * if the crossing comes before ``min_prefix_history_ns`` (2.0 s), the trigger is checked
+      once at ``t = 2.0 s``: when it holds, the early anchor is 2.0 s
+      (``trigger_rule = already_within_at_min_history``); otherwise that human yields no event
+      (reason ``insufficient_history_at_crossing``).
+    * each human yields at most one event (its first crossing). Humans whose early anchors
+      fall less than ``merge_window_ns`` after an event's first anchor join that event; the
+      comparison is always against the event's first anchor, never chained.
+    * an early anchor must come before the natural terminal; the late anchor is
+      ``early + late_offset_ns`` and is dropped, with a reason, when it does not.
+    """
+    t = np.asarray(reference.time_ns, dtype=np.int64)
+    r = np.asarray(reference.robot_xy, dtype=np.float64)
+    h = np.asarray(reference.human_xy, dtype=np.float64)
+    if t.ndim != 1 or r.shape != (t.size, 2) or h.shape != (t.size, len(reference.human_ids), 2):
+        raise ContractError("reference trajectory arrays have inconsistent shapes")
+    if t.size < 2 or np.any(np.diff(t) <= 0):
+        raise ContractError("reference time_ns must be strictly increasing with >= 2 ticks")
+    if min_prefix_history_ns % grid_dt_ns != 0:
+        raise ContractError("min_prefix_history_ns must align to the 10 Hz grid")
+    terminal = int(reference.terminal_time_ns)
+    grid_times = sorted(int(x) for x in t[t % grid_dt_ns == 0])
+
+    per_human: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    for j, eid in enumerate(reference.human_ids):
+        dist = _grid_distance_series(reference, j, grid_dt_ns)
+        crossing = next(
+            (g for g in grid_times if _triggered(dist, g, grid_dt_ns, policy.threshold_m)), None
+        )
+        row: dict[str, Any] = {"entity_id": eid}
+        if crossing is None:
+            row["status"] = "no_trigger"
+            per_human.append(row)
+            continue
+        row["crossing_time_ns"] = crossing
+        row["crossing_distance_m"] = dist[crossing]
+        row["crossing_previous_distance_m"] = dist[crossing - grid_dt_ns]
+        if crossing >= min_prefix_history_ns:
+            anchor, rule = crossing, TRIGGER_THRESHOLD_CROSSING
+        elif _triggered(dist, min_prefix_history_ns, grid_dt_ns, policy.threshold_m):
+            anchor, rule = min_prefix_history_ns, TRIGGER_ALREADY_WITHIN_AT_MIN_HISTORY
+            row["check_distance_m"] = dist[min_prefix_history_ns]
+            row["check_previous_distance_m"] = dist[min_prefix_history_ns - grid_dt_ns]
+        else:
+            row.update(status="dropped", reason=DROP_INSUFFICIENT_HISTORY_AT_CROSSING)
+            if min_prefix_history_ns in dist:
+                row["check_distance_m"] = dist[min_prefix_history_ns]
+            per_human.append(row)
+            continue
+        row["early_anchor_time_ns"] = anchor
+        row["trigger_rule"] = rule
+        if anchor >= terminal:
+            row.update(status="dropped", reason=DROP_ANCHOR_AT_OR_AFTER_TERMINAL)
+        else:
+            row["status"] = "candidate"
+            candidates.append(row)
+        per_human.append(row)
+
+    candidates.sort(key=lambda c: (c["early_anchor_time_ns"], c["entity_id"]))
+    groups: list[list[dict[str, Any]]] = []
+    for c in candidates:
+        first = groups[-1][0]["early_anchor_time_ns"] if groups else None
+        if first is not None and c["early_anchor_time_ns"] - first < policy.merge_window_ns:
+            groups[-1].append(c)
+        else:
+            groups.append([c])
+
+    events: list[InteractionEvent] = []
+    for k, group in enumerate(groups):
+        early = int(group[0]["early_anchor_time_ns"])
+        late: int | None = early + policy.late_offset_ns
+        reason = None
+        if late >= terminal:
+            late, reason = None, DROP_LATE_AT_OR_AFTER_TERMINAL
+        event_id = f"event_{k:03d}"
+        for c in group:
+            c["status"] = "event_member"
+            c["interaction_event_id"] = event_id
+        events.append(
+            InteractionEvent(
+                interaction_event_id=event_id,
+                member_entity_ids=tuple(c["entity_id"] for c in group),
+                member_onsets=tuple(
+                    {
+                        "entity_id": c["entity_id"],
+                        "crossing_time_ns": c["crossing_time_ns"],
+                        "crossing_distance_m": c["crossing_distance_m"],
+                        "trigger_rule": c["trigger_rule"],
+                        "own_early_anchor_time_ns": c["early_anchor_time_ns"],
+                    }
+                    for c in group
+                ),
+                early_anchor_time_ns=early,
+                late_anchor_time_ns=late,
+                late_dropped_reason=reason,
+            )
+        )
+    return {
+        "anchor_policy_id": policy.definition_id,
+        "terminal_time_ns": terminal,
+        "end_reason": reference.end_reason,
+        "events": events,
+        "per_human": per_human,
+    }
+
+
+@dataclass(slots=True)
+class _ClosedLoopRuntime:
+    world: Any
+    bundle: SensorCalibrationBundle
+    sync: CausalSensorSynchronizer
+    reader: PolicyObservationReader
+    controller: MPPIBaselineController
+    drive: Any
+    backend: Any
+    engine: MuJoCoEngine
+
+
+def _build_closed_loop_runtime(
+    sim_cfg: Any,
+    *,
+    ep_id: str,
+    mppi_cfg: MPPIBaselineConfig,
+    mppi_seed: int,
+    human_backend_id: str,
+    include_depth: bool,
+) -> _ClosedLoopRuntime:
+    """Construct the world, sensors, tracker, reader, MPPI and engine of one closed-loop run.
+
+    Shared by every branch run and by the natural reference run, so the prefix replayed in a
+    branch is built exactly like the natural trajectory its anchors were detected on.
+    """
+    world = build_world(sim_cfg)
+    bundle = build_mecanum_calibration(
+        depth_config=world.depth_camera,
+        lidar_config=world.lidar,
+        imu_config=world.imu,
+        wheel_encoder_config=world.wheel_encoder,
+        odometry_config=world.odometry,
+        lidar_height_m=float(sim_cfg.robots.lidar_height_m),
+        depth_camera_height_m=float(sim_cfg.robots.depth_camera_height_m),
+    )
+    sync = CausalSensorSynchronizer(_default_sync_specs(include_depth=include_depth))
+    tracker = SensorHumanTracker(
+        bundle,
+        TrackerConfig(
+            enabled=True,
+            use_depth_fusion=include_depth,
+            min_confirm_hits=2,
+        ),
+    )
+    reader = PolicyObservationReader(
+        episode_id=ep_id,
+        mission_initial_pose_world=world.scene.robot.pose,
+        mission_goal_world_xy=(world.scene.robot.goal.x, world.scene.robot.goal.y),
+        synchronizer=sync,
+        calibration=bundle,
+        tracker=tracker,
+    )
+    controller = MPPIBaselineController(mppi_cfg, bundle)
+    controller.reset(
+        episode_id=ep_id,
+        mission_initial_pose_world=world.scene.robot.pose,
+        mission_goal_world_xy=(world.scene.robot.goal.x, world.scene.robot.goal.y),
+        seed=mppi_seed,
+        static_collision=world.scene.collision,
+    )
+    drive = mppi_cfg.to_drive_profile()
+    backend = create_human_backend(human_backend_id)
+    engine = MuJoCoEngine(human_backend=backend)
+    return _ClosedLoopRuntime(world, bundle, sync, reader, controller, drive, backend, engine)
+
+
+def run_natural_reference_episode(
+    sim_cfg: Any,
+    *,
+    episode_seed: int,
+    mppi_seed: int,
+    human_backend_id: str,
+    mppi_cfg: MPPIBaselineConfig,
+    include_depth: bool = True,
+    episode_label: str = "natural_reference",
+    max_ticks: int = 1_000_000,
+) -> NaturalReferenceTrajectory:
+    """Run the natural closed-loop MPPI episode from reset to its terminal or truncation.
+
+    Uses the same runtime and the same per-tick calls as the prefix of every branch run, so a
+    branch family replaying this episode to an anchor reproduces it bit for bit.
+    """
+    identifier(episode_label, "episode_label")
+    if mppi_cfg.planning_deadline_mode != DETERMINISTIC_PLANNING_DEADLINE_MODE:
+        raise ConfigurationError(
+            f"natural reference runs require {DETERMINISTIC_PLANNING_DEADLINE_MODE!r} (D20)"
+        )
+    sim_cfg = deepcopy(sim_cfg)
+    rt = _build_closed_loop_runtime(
+        sim_cfg,
+        ep_id=episode_label,
+        mppi_cfg=mppi_cfg,
+        mppi_seed=mppi_seed,
+        human_backend_id=human_backend_id,
+        include_depth=include_depth,
+    )
+    human_ids = tuple(hm.entity_id for hm in rt.world.scene.humans)
+    times: list[int] = []
+    robot: list[tuple[float, float]] = []
+    humans: list[list[tuple[float, float]]] = []
+
+    def record(truth: Any) -> None:
+        times.append(int(truth.stamp.timestamp.time_ns))
+        robot.append((truth.robot.pose.x, truth.robot.pose.y))
+        by_id = {hm.entity_id: (hm.pose.x, hm.pose.y) for hm in truth.humans}
+        humans.append([by_id.get(eid, (np.nan, np.nan)) for eid in human_ids])
+
+    past_actions: list[ActionSubtick] = []
+    try:
+        rt.engine.load(sim_cfg)
+        obs = rt.engine.reset(seed=episode_seed)
+        rt.sync.ingest_observation(obs)
+        _extract_exogenous_human_schedule(rt.backend)
+        truth = rt.engine.get_ground_truth()
+        rt.engine.get_clearance()
+        record(truth)
+        for tick in range(max_ticks):
+            t_ns = obs.stamp.timestamp.time_ns
+            view = rt.reader.build_view(t_ns, tick=tick, past_actions=past_actions)
+            assert_policy_view_clean(view)
+            plan = rt.controller.plan(view)
+            res = rt.engine.step(
+                RobotAction(
+                    entity_id=truth.robot.entity_id,
+                    velocity=plan.cmd_filtered,
+                    timestamp=truth.stamp.timestamp,
+                )
+            )
+            end_ns = res.observation.stamp.timestamp.time_ns
+            r_lim = res.limited.robot.velocity
+            past_actions.append(
+                ActionSubtick(t_ns, end_ns, r_lim.linear_x, r_lim.linear_y, r_lim.angular_z)
+            )
+            rt.sync.ingest_samples(res.sensor_samples)
+            obs = res.observation
+            truth = res.ground_truth
+            record(truth)
+            if res.terminated or res.truncated:
+                break
+        else:
+            raise ContractError(f"natural reference run exceeded max_ticks={max_ticks}")
+        meta = rt.engine.get_metadata()
+    finally:
+        rt.engine.close()
+    return NaturalReferenceTrajectory(
+        time_ns=np.asarray(times, dtype=np.int64),
+        robot_xy=np.asarray(robot, dtype=np.float64),
+        human_ids=human_ids,
+        human_xy=np.asarray(humans, dtype=np.float64).reshape(len(times), len(human_ids), 2),
+        terminal_time_ns=times[-1],
+        end_reason=str(meta.end_reason),
+        status=str(meta.status),
+    )
+
+
 def _execute_single_branch_from_reset(
     sim_cfg: Any,
     *,
@@ -778,10 +1597,11 @@ def _execute_single_branch_from_reset(
     shortest_feasible_path_m: float | None,
     scene_feasibility_status: SceneFeasibilityStatus,
     include_depth: bool,
-    candidate_spec: BranchCandidatePlan | Literal["mppi_selected_open_loop"],
+    candidate_spec: BranchSpec,
     n_max: int = 6,
     trace_output_dir: Path | None = None,
     trace_profile: MPPITraceStorageProfile | None = None,
+    anchor_context: AnchorContext | None = None,
 ) -> dict[str, Any]:
     """Replay full deterministic prefix from reset to ``anchor_time_ns`` then execute branch."""
     if anchor_time_ns < branch_cfg.min_prefix_history_ns:
@@ -824,63 +1644,45 @@ def _execute_single_branch_from_reset(
             f"{branch_cfg.dataset_grid_dt_ns} ns)"
         )
 
-    world = build_world(sim_cfg)
-    bundle = build_mecanum_calibration(
-        depth_config=world.depth_camera,
-        lidar_config=world.lidar,
-        imu_config=world.imu,
-        wheel_encoder_config=world.wheel_encoder,
-        odometry_config=world.odometry,
-        lidar_height_m=float(sim_cfg.robots.lidar_height_m),
-        depth_camera_height_m=float(sim_cfg.robots.depth_camera_height_m),
-    )
-    sync = CausalSensorSynchronizer(_default_sync_specs(include_depth=include_depth))
-    tracker = SensorHumanTracker(
-        bundle,
-        TrackerConfig(
-            enabled=True,
-            use_depth_fusion=include_depth,
-            min_confirm_hits=2,
-        ),
-    )
     branch_label = (
         "mppi_selected_open_loop"
         if isinstance(candidate_spec, str)
         else candidate_spec.branch_name
     )
-    ep_id = f"{branch_family_id}__{branch_label}"
-    reader = PolicyObservationReader(
-        episode_id=ep_id,
-        mission_initial_pose_world=world.scene.robot.pose,
-        mission_goal_world_xy=(world.scene.robot.goal.x, world.scene.robot.goal.y),
-        synchronizer=sync,
-        calibration=bundle,
-        tracker=tracker,
+    if anchor_context is not None:
+        if anchor_context.anchor_time_ns != anchor_time_ns:
+            raise ContractError(
+                f"anchor_context.anchor_time_ns={anchor_context.anchor_time_ns} "
+                f"!= anchor_time_ns={anchor_time_ns}"
+            )
+        ep_id = f"{branch_family_id}__{anchor_context.anchor_role}__{branch_label}"
+    else:
+        ep_id = f"{branch_family_id}__{branch_label}"
+    rt = _build_closed_loop_runtime(
+        sim_cfg,
+        ep_id=ep_id,
+        mppi_cfg=mppi_cfg,
+        mppi_seed=mppi_seed,
+        human_backend_id=human_backend_id,
+        include_depth=include_depth,
     )
-    controller = MPPIBaselineController(mppi_cfg, bundle)
-    controller.reset(
-        episode_id=ep_id,
-        mission_initial_pose_world=world.scene.robot.pose,
-        mission_goal_world_xy=(world.scene.robot.goal.x, world.scene.robot.goal.y),
-        seed=mppi_seed,
-        static_collision=world.scene.collision,
-    )
-    drive = mppi_cfg.to_drive_profile()
+    world, bundle, sync, reader = rt.world, rt.bundle, rt.sync, rt.reader
+    controller, drive, backend, engine = rt.controller, rt.drive, rt.backend, rt.engine
+    dt_ns = branch_cfg.native_control_dt_ns
+    # D11-STORAGE: the anchor plan is kept in full in every trace profile, so the 4a draw
+    # can be rechecked from the natural episode's trace (verify_mppi_sampled_provenance).
     trace_recorder = (
         MPPITraceRecorder(
             episode_id=ep_id,
             mppi_config=mppi_cfg,
             storage_profile=trace_profile,
             mppi_seed=mppi_seed,
+            full_retention_ticks=(anchor_time_ns // dt_ns,),
         )
         if trace_output_dir is not None
         else None
     )
 
-    backend = create_human_backend(human_backend_id)
-    engine = MuJoCoEngine(human_backend=backend)
-
-    dt_ns = branch_cfg.native_control_dt_ns
     grid_dt_ns = branch_cfg.dataset_grid_dt_ns
     anchor_tick = anchor_time_ns // dt_ns
     horizon_ticks = branch_cfg.branch_horizon_ns // dt_ns
@@ -906,7 +1708,7 @@ def _execute_single_branch_from_reset(
     anchor_fingerprint: dict[str, Any] | None = None
     anchor_mppi_plan: MPPIPlanResult | None = None
     resolved_candidate: BranchCandidatePlan | None = (
-        None if isinstance(candidate_spec, str) else candidate_spec
+        candidate_spec if isinstance(candidate_spec, BranchCandidatePlan) else None
     )
     exogenous_schedule: dict[str, Any] = {}
     depth_samples_total = 0
@@ -958,6 +1760,14 @@ def _execute_single_branch_from_reset(
                     if isinstance(candidate_spec, str):
                         resolved_candidate = make_mppi_selected_candidate_plan(
                             anchor_mppi_plan, branch_cfg
+                        )
+                    elif isinstance(candidate_spec, MPPISampledCandidateRequest):
+                        resolved_candidate = make_mppi_sampled_candidate_plan(
+                            anchor_mppi_plan,
+                            branch_cfg,
+                            candidate_spec.selection,
+                            include_structured_candidates=mppi_cfg.include_structured_candidates,
+                            branch_name=candidate_spec.branch_name,
                         )
                     # Compute comprehensive bit-exact common-prefix fingerprint BEFORE branch diverges!
                     mppi_fp = {
@@ -1191,6 +2001,9 @@ def _execute_single_branch_from_reset(
 
     applied_limited_10hz = np.full((n_iv, 3), np.nan, dtype=np.float64)
     executed_realized_10hz = np.full((n_iv, 3), np.nan, dtype=np.float64)
+    # Raw match errors (D12A-08): NaN outside the valid horizon and on branches without proposal.
+    applied_vs_proposed_l2_10hz = np.full(n_iv, np.nan, dtype=np.float64)
+    applied_vs_proposed_abs_err_10hz = np.full((n_iv, 3), np.nan, dtype=np.float64)
     future_robot_pose_10hz = np.full((n_iv, 3), np.nan, dtype=np.float64)
     future_human_states_10hz = np.full((n_iv, n_max, 4), np.nan, dtype=np.float64)
     future_human_valid_mask = np.zeros((n_iv, n_max), dtype=bool)
@@ -1239,7 +2052,10 @@ def _execute_single_branch_from_reset(
 
         if resolved_candidate.proposed_10hz_controls is not None:
             prop = resolved_candidate.proposed_10hz_controls[k]
-            l2_err = float(np.linalg.norm(applied_limited_10hz[k] - prop))
+            err = applied_limited_10hz[k] - prop
+            l2_err = float(np.linalg.norm(err))
+            applied_vs_proposed_l2_10hz[k] = l2_err
+            applied_vs_proposed_abs_err_10hz[k] = np.abs(err)
             applied_matches_candidate_mask[k] = (
                 (not iv_shield) and l2_err <= branch_cfg.applied_match_tolerance_l2
             )
@@ -1320,6 +2136,21 @@ def _execute_single_branch_from_reset(
         "branch_name": resolved_candidate.branch_name,
         "candidate_id": resolved_candidate.candidate_id,
         "candidate_source": resolved_candidate.candidate_source,
+        "candidate_source_kind": resolved_candidate.candidate_source_kind,
+        "alternative_kind": (
+            resolved_candidate.alternative_selection["alternative_kind"]
+            if resolved_candidate.alternative_selection is not None
+            else None
+        ),
+        "alternative_selection": deepcopy(resolved_candidate.alternative_selection),
+        "anchor_role": anchor_context.anchor_role if anchor_context is not None else None,
+        "interaction_event_id": (
+            anchor_context.interaction_event_id if anchor_context is not None else None
+        ),
+        "early_anchor_time_ns": (
+            anchor_context.early_anchor_time_ns if anchor_context is not None else None
+        ),
+        "anchor_context": anchor_context.to_dict() if anchor_context is not None else None,
         "data_regime": resolved_candidate.data_regime,
         "supports_counterfactual_causality_claim": False,  # Promoted ONLY after family parity check!
         "executed_in_simulator": True,
@@ -1332,6 +2163,9 @@ def _execute_single_branch_from_reset(
         "unexecuted_mppi_candidates_excluded_from_labels": mppi_b - executed_mppi_cands,
         "unexecuted_candidate_human_labels_generated": False,
         "command_hold_convention": branch_cfg.command_hold_convention,
+        "primary_objective": branch_cfg.primary_objective,
+        "applied_sequence_role": branch_cfg.applied_sequence_role,
+        "applied_match_tolerance_l2": branch_cfg.applied_match_tolerance_l2,
         "prefix_fingerprint": anchor_fingerprint,
         "exogenous_human_schedule": exogenous_schedule,
         "post_exogenous_events_seen": post_exogenous_events_seen,
@@ -1355,6 +2189,8 @@ def _execute_single_branch_from_reset(
             "executed_realized_10hz": executed_realized_10hz,
             "safety_intervened_10hz_mask": safety_intervened_10hz,
             "applied_matches_candidate_mask": applied_matches_candidate_mask,
+            "applied_vs_proposed_l2_10hz": applied_vs_proposed_l2_10hz,
+            "applied_vs_proposed_abs_err_10hz": applied_vs_proposed_abs_err_10hz,
             "intrainterval_change_mask": intrainterval_change_mask,
             "future_robot_pose_10hz": future_robot_pose_10hz,
             "future_human_states_10hz": future_human_states_10hz,
@@ -1388,7 +2224,7 @@ def execute_branch_family(
     human_backend_id: str,
     mppi_cfg: MPPIBaselineConfig,
     branch_cfg: ActionBranchingConfig,
-    branch_specs: Sequence[BranchCandidatePlan | Literal["mppi_selected_open_loop"]],
+    branch_specs: Sequence[BranchSpec],
     p5_protocol: P5ProtocolConfig | None = None,
     shortest_feasible_path_m: float | None = None,
     scene_feasibility_status: SceneFeasibilityStatus = "UNSPECIFIED",
@@ -1396,10 +2232,16 @@ def execute_branch_family(
     n_max: int = 6,
     trace_root_dir: Path | None = None,
     trace_profile: MPPITraceStorageProfile | None = None,
+    anchor_context: AnchorContext | None = None,
 ) -> dict[str, Any]:
-    """Execute a verified common-prefix branch family from full deterministic reset replay."""
+    """Execute a verified common-prefix branch family from full deterministic reset replay.
+
+    With ``anchor_context`` (D12b-MIX), the early and late anchors of one interaction event
+    share ``branch_family_id`` and ``split_group_id``; episode IDs carry the anchor role.
+    """
     identifier(branch_family_id, "branch_family_id")
-    if split not in ("train", "validation", "test"):
+    # p1-v1 plans use train/validation/test; D18 (p1-v2) plans use train/val_id/test_id/test_ood.
+    if split not in ("train", "validation", "test", "val_id", "test_id", "test_ood"):
         raise ConfigurationError(f"unsupported dataset split {split!r}")
     if not branch_specs:
         raise ConfigurationError("branch_specs must contain at least one branch")
@@ -1412,7 +2254,14 @@ def execute_branch_family(
             raise ContractError(f"duplicate branch_name {bname!r} in family {branch_family_id!r}")
         seen_names.add(bname)
         t_dir = (
-            (trace_root_dir / f"{branch_family_id}_{bname}")
+            (
+                trace_root_dir
+                / (
+                    f"{branch_family_id}_{anchor_context.anchor_role}_{bname}"
+                    if anchor_context is not None
+                    else f"{branch_family_id}_{bname}"
+                )
+            )
             if trace_root_dir is not None
             else None
         )
@@ -1434,6 +2283,7 @@ def execute_branch_family(
             n_max=n_max,
             trace_output_dir=t_dir,
             trace_profile=trace_profile,
+            anchor_context=anchor_context,
         )
         branches.append(run)
 
@@ -1475,6 +2325,7 @@ def execute_branch_family(
         "episode_seed": episode_seed,
         "mppi_seed": mppi_seed,
         "anchor_time_ns": anchor_time_ns,
+        "anchor_context": anchor_context.to_dict() if anchor_context is not None else None,
         "human_backend_id": human_backend_id,
         "prefix_parity_verified": True,
         "exogenous_human_events_matched": True,
@@ -1525,6 +2376,19 @@ def build_action_conditioned_label_record(
     if np.any(m1_mask & ~valid_mask[:, None]) or np.any(np.isfinite(m1_values[~m1_mask])):
         raise ContractError("M1 target must be NaN and masked outside the valid horizon")
 
+    if (
+        "applied_vs_proposed_l2_10hz" not in f10
+        or "applied_vs_proposed_abs_err_10hz" not in f10
+        or "primary_objective" not in branch_record
+    ):
+        raise ContractError("branch record lacks D12a schema v2 fields; re-run the branch")
+    l2_raw = np.asarray(f10["applied_vs_proposed_l2_10hz"], dtype=np.float64)
+    abs_err_raw = np.asarray(f10["applied_vs_proposed_abs_err_10hz"], dtype=np.float64)
+    if np.any(np.isfinite(l2_raw[~valid_mask])) or np.any(
+        np.isfinite(abs_err_raw[~valid_mask])
+    ):
+        raise ContractError("applied-vs-proposed errors must be NaN outside the valid horizon")
+
     is_interventional = (
         branch_record["data_regime"] == "interventional_counterfactual"
     )
@@ -1539,6 +2403,13 @@ def build_action_conditioned_label_record(
         "branch_name": branch_record["branch_name"],
         "candidate_id": branch_record["candidate_id"],
         "candidate_source": branch_record["candidate_source"],
+        # D12b-MIX (schema v3); None when built from a v2 branch record.
+        "candidate_source_kind": branch_record.get("candidate_source_kind"),
+        "alternative_kind": branch_record.get("alternative_kind"),
+        "alternative_selection": deepcopy(branch_record.get("alternative_selection")),
+        "anchor_role": branch_record.get("anchor_role"),
+        "interaction_event_id": branch_record.get("interaction_event_id"),
+        "early_anchor_time_ns": branch_record.get("early_anchor_time_ns"),
         "data_regime": branch_record["data_regime"],
         "supports_counterfactual_causality_claim": bool(
             branch_record["supports_counterfactual_causality_claim"]
@@ -1546,6 +2417,7 @@ def build_action_conditioned_label_record(
         "anchor_time_ns": branch_record["anchor_time_ns"],
         "future_timestamps_ns": list(f10["timestamps_ns"]),
         "known_before_anchor": bool(branch_record["known_before_anchor"]),
+        "primary_objective": branch_record["primary_objective"],
         "candidate_future_actions_proposed_10hz": f10["proposed_candidate_10hz"],
         "closed_loop_future_applied_10hz": {
             "values": f10["applied_limited_10hz"],
@@ -1566,6 +2438,8 @@ def build_action_conditioned_label_record(
                 ),
             },
             "applied_sequence_conditioning": {
+                "role": branch_record["applied_sequence_role"],
+                "applied_match_tolerance_l2": float(branch_record["applied_match_tolerance_l2"]),
                 "eligible": bool(is_interventional and branch_record["known_before_anchor"]),
                 "mask": (valid_mask & matched_mask).copy(),
                 "masked_out_safety_or_clip_count": int(
@@ -1578,6 +2452,9 @@ def build_action_conditioned_label_record(
         },
         "valid_horizon_mask": valid_mask,
         "safety_intervened_10hz_mask": safety_mask,
+        # Raw D12A-08 errors so any match rule can be recomputed after collection.
+        "applied_vs_proposed_l2_10hz": l2_raw,
+        "applied_vs_proposed_abs_err_10hz": abs_err_raw,
         "future_robot_pose_10hz": r_poses,
         "future_human_states_10hz": h_states,
         "future_human_valid_mask": np.asarray(f10["future_human_valid_mask"], dtype=bool),

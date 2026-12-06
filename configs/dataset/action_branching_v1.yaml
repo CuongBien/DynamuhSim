@@ -12,7 +12,15 @@ timing:
   command_hold_convention: hold_100ms_two_50ms_subticks
 
 conditioning:
+  # D12a approved 2026-12-05 (docs/research/RESEARCHER_DECISION_REGISTER.md); the
+  # hold_100ms_two_50ms_subticks convention was verified natively by D12A-02..06.
+  provisional_pending_researcher_approval: false
+  # Main WM loss target; applied_sequence_conditioning is a secondary metric on matched steps.
+  primary_objective: requested_intervention_conditioning
+  applied_sequence_conditioning:
+    role: evaluation_only
   # Tolerance for applied_limited_10hz vs proposed_candidate_10hz L2 match mask (m/s or rad/s).
+  # Raw per-step L2 and per-axis |error| are stored with every branch (D12A-08).
   applied_match_tolerance_l2: 0.05
   # Unified 3.0 s horizon (H=30, dt=0.10 s) between MPPI and World Model: no sequence extension allowed.
   allow_mppi_candidate_extension: false

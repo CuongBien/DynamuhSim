@@ -48,6 +48,10 @@ from .reference_path import (
 PlanningStatus = Literal["success", "infeasible", "fallback", "error"]
 RiskMapHook = Callable[[np.ndarray, PolicyObservationView], np.ndarray]
 
+# With include_structured_candidates, samples 0..6 are fixed structured candidates and sample 7
+# is the unperturbed warm-start nominal; samples from this index on are random perturbations.
+STRUCTURED_AND_NOMINAL_SAMPLE_COUNT = 8
+
 
 def _wrap_yaw_array(angles: np.ndarray) -> np.ndarray:
     return (angles + np.pi) % (2.0 * np.pi) - np.pi
@@ -440,7 +444,7 @@ class MPPIBaselineController:
 
         samples = nominal[None, :, :] + noise
 
-        if cfg.include_structured_candidates and b >= 8:
+        if cfg.include_structured_candidates and b >= STRUCTURED_AND_NOMINAL_SAMPLE_COUNT:
             # Structured baseline candidates guarantee safe stop, wait, and lateral passing
             # are always evaluated fairly without reverse or pocket search.
             samples[0, :, :] = 0.0  # Pure safe stop / wait

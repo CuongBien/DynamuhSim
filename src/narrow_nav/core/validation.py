@@ -47,6 +47,32 @@ def finite(value: object, field: str) -> float:
     return result
 
 
+def finite_each(values: tuple[object, ...], field: str) -> None:
+    """Same outcome as ``finite(v, field)`` for every element, in order, checked in bulk.
+
+    When every element is exactly ``float``, type and finiteness are checked with C-level
+    iteration (``map``), standard library only. Any other content, or any failure, falls back
+    to the per-element ``finite`` loop, so the first failing element raises exactly the
+    exception and message ``finite`` would.
+    """
+    if set(map(type, values)) <= {float} and all(map(math.isfinite, values)):
+        return
+    for value in values:
+        finite(value, field)
+
+
+def require_type_each(values: tuple[object, ...], expected: type, field: str) -> None:
+    """Same outcome as ``require_type(v, expected, field)`` for every element, in bulk.
+
+    Elements whose exact type is ``expected`` pass in one C-level pass; anything else falls
+    back to the per-element check, which raises at the first failing element.
+    """
+    if set(map(type, values)) <= {expected}:
+        return
+    for value in values:
+        require_type(value, expected, field)
+
+
 def positive(value: object, field: str) -> float:
     result = finite(value, field)
     if result <= 0:

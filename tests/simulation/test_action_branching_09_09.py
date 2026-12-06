@@ -886,6 +886,8 @@ def test_t10_native_branch_family_deterministic_replay() -> None:
             "executed_realized_10hz",
             "safety_intervened_10hz_mask",
             "applied_matches_candidate_mask",
+            "applied_vs_proposed_l2_10hz",
+            "applied_vs_proposed_abs_err_10hz",
             "future_robot_pose_10hz",
             "future_human_states_10hz",
             "future_human_valid_mask",
