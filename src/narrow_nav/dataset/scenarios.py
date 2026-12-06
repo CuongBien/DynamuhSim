@@ -72,7 +72,12 @@ class ExcludedCase(Exception):
         self.details = details
 
 
-def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M):
+def _roster(
+    code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M, width_nominal=None
+):
+    # Roster identity (FA second human, MG head count) follows the nominal width; geometry
+    # (lanes) follows the actual, possibly widened, width (D-ENV E2/E3).
+    nominal = width if width_nominal is None else width_nominal
     lane = min(0.36, width / 2 - 0.33)
     # D13-PROD lane rule: human lanes keep r + wall margin + 1 mm from the walls; the robot
     # lane is unchanged.
@@ -80,7 +85,7 @@ def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FRO
     if code == "FA":
         robot = _actor("robot", -3.0, -lane, 3.0, -lane)
         people = [_actor("human_01", 2.6, hlane, -4.0, hlane, -pi)]
-        if width == PBL6_WIDTHS_M[0]:
+        if nominal == PBL6_WIDTHS_M[0]:
             people.append(_actor("human_02", 3.6, hlane, -3.0, hlane, -pi))
         return robot, people
     if code == "ND":
@@ -112,7 +117,7 @@ def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FRO
             human = _actor("human_01", -1.4, hlane, 3.8, hlane)
         return robot, [human]
     if code == "MG":
-        count = 3 + PBL6_WIDTHS_M.index(width) % 3
+        count = 3 + PBL6_WIDTHS_M.index(nominal) % 3
         lane = width / 2 - human_lane_from_wall
         robot = _actor("robot", -4.0, 0, 4.0, 0)
         people = [
@@ -144,6 +149,7 @@ def _runtime_config(
     human_speed,
     human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M,
     roster=None,
+    width_nominal=None,
 ):
     code = card["id"][:2]
     # Reuse the world selection and Card scenario binding only. Historical commands,
@@ -169,7 +175,9 @@ def _runtime_config(
         if code in ("ND", "IN")
         else f"worlds.width_m={width}"
     )
-    robot, people = roster or _roster(code, interaction, width, human_lane_from_wall)
+    robot, people = roster or _roster(
+        code, interaction, width, human_lane_from_wall, width_nominal
+    )
 
     def actor_override(actor):
         fields = ",".join(
@@ -502,11 +510,18 @@ def _compile_case(
     human_speed = declared_speeds.get(interaction, declared_speeds["default"])
     if not 0.7 <= human_speed <= 1.3:
         raise ValueError("PBL6 preferred human speed must be within 1.0 ± 0.3 m/s")
+    width_nominal = width if width_nominal is None else width_nominal
     base = _runtime_config(
-        repo, card, binding, interaction, width, settings["backends"][0], human_speed
+        repo,
+        card,
+        binding,
+        interaction,
+        width,
+        settings["backends"][0],
+        human_speed,
+        width_nominal=width_nominal,
     )
     lane_rule = env_record = None
-    width_nominal = width if width_nominal is None else width_nominal
     if lane_profile is not None:
         # The lane depends on the human disc and maximum speed of the composed scenario.
         human_profile = base.scenarios.human_profile
@@ -527,7 +542,7 @@ def _compile_case(
             "lane_from_wall_m": lane_from_wall,
             "required_min_wall_distance_m": radius + wall_margin,
         }
-        roster = _roster(code, interaction, width, lane_from_wall)
+        roster = _roster(code, interaction, width, lane_from_wall, width_nominal)
         if spawn_shift_m:
             roster = _shift_spawns(roster, spawn_shift_m)
         if env is not None:

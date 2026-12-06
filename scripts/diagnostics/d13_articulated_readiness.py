@@ -445,6 +445,11 @@ def cmd_p1sweep(args: argparse.Namespace) -> dict[str, Any]:
     from narrow_nav.simulation.mujoco.human_geometry_diagnostics import _get_p1_catalog
 
     cases = sorted(c["case_id"] for c in _get_p1_catalog(ROOT)["cases"])
+    if getattr(args, "cases", None):
+        unknown = set(args.cases) - set(cases)
+        if unknown:
+            raise SystemExit(f"unknown cases {sorted(unknown)}")
+        cases = sorted(args.cases)
     jobs = []
     mode = args.collider_mode
     params = tuple(
@@ -698,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     sweep.add_argument(
         "--backends", nargs="+", default=["orca", "sfm_jupedsim", "avm_jupedsim", "csm_jupedsim"]
     )
+    sweep.add_argument("--cases", nargs="*", default=None, help="restrict to these P1 case IDs")
     rot = sub.add_parser("rotate")
     rot.add_argument("--out", type=Path, required=True)
     rot.add_argument("--margin", type=float, required=True)
@@ -710,7 +716,7 @@ def main(argv: list[str] | None = None) -> int:
     tune.add_argument("--start", type=float, required=True)
     tune.add_argument("--stop", type=float, required=True)
     tune.add_argument("--step", type=float, required=True)
-    tune.add_argument("--profile", default="configs/dataset/d13_articulated_v3.yaml")
+    tune.add_argument("--profile", default="configs/dataset/d13_articulated_v4.yaml")
     tune.add_argument("--workers", type=int, default=12)
     tune.add_argument("--ticks", type=int, default=200)
     tune.add_argument("--seed", type=int, default=90260)

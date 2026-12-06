@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import struct
 import zlib
 from dataclasses import asdict, dataclass
@@ -1015,9 +1016,9 @@ _CATALOG_CACHE: dict[Path, dict[str, Any]] = {}
 def _get_p1_catalog(repo_root: Path) -> dict[str, Any]:
     key = repo_root.resolve()
     if key not in _CATALOG_CACHE:
-        _CATALOG_CACHE[key] = compile_catalog(
-            repo_root, repo_root / "configs/dataset/p1_provisional.yaml"
-        )
+        # D-ENV E3 widening trials compile an alternative P1 profile (diagnostics only).
+        profile = os.environ.get("NARROW_NAV_P1_PROFILE", "configs/dataset/p1_provisional.yaml")
+        _CATALOG_CACHE[key] = compile_catalog(repo_root, repo_root / profile)
     return _CATALOG_CACHE[key]
 
 

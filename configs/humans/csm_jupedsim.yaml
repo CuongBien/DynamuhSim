@@ -1,5 +1,9 @@
 schema_version: 1
 id: csm_jupedsim
+# config_version 2 (D-ENV E3, researcher decision 2026-12-06): range_geometry_repulsion
+# 0.02 -> 0.04, the smallest value of the sweep meeting criteria (i)-(iv)
+# (docs/reports/dataset/D_ENV_REPORT.md).
+config_version: 2
 backend: csm_jupedsim
 coupling_profile: external_actor_hold
 goal_tolerance_m: 0.1
@@ -8,4 +12,4 @@ time_gap: 1.0
 strength_neighbor_repulsion: 8.0
 range_neighbor_repulsion: 0.1
 strength_geometry_repulsion: 5.0
-range_geometry_repulsion: 0.02
+range_geometry_repulsion: 0.04
