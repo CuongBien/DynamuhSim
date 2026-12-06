@@ -58,13 +58,16 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
         "blind_corner",
         "benchmark_intersection",
     }
+    # D-ENV E1 (2026-12-06): MG exists only where W >= W_multi_min (w210); the other MG
+    # widths are versioned exclusions, and FA w090 keeps one moving human.
     for card in cards:
         assert {
             case["corridor_geometry"]["corridor_width_m"]
             for case in cases
             if case["scenario_card_id"] == card
-        } == widths
-    assert {case["people_count"] for case in cases} == {1, 2, 3, 4, 5}
+        } == ({2.1} if card == "MG" else widths)
+    assert {e["reason"] for e in catalog["excluded_cases"]} == {"corridor_below_multi_min"}
+    assert {case["people_count"] for case in cases} == {1, 5}
     groups = Counter(case["feasibility"]["classification"] for case in cases)
     assert set(groups) == {
         "SPATIALLY_FEASIBLE",
@@ -104,10 +107,7 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
     assert following["robot_wait_s"] == 0
     assert following["min_pair_clearance_after_spawn_envelope_m"] > 0
     assert _case(catalog, "mg_small_group_w210")["feasibility"]["witness"] is not None
-    assert (
-        _case(catalog, "mg_small_group_w090")["feasibility"]["classification"]
-        == "UNKNOWN"
-    )
+    assert "mg_small_group_w090" in {e["case_id"] for e in catalog["excluded_cases"]}
     narrow = _case(catalog, "fa_head_on_w090")["corridor_geometry"]["pbl6_pair_screen"]
     wide = _case(catalog, "fa_head_on_w210")["corridor_geometry"]["pbl6_pair_screen"]
     assert (

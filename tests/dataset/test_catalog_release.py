@@ -29,9 +29,9 @@ def release(tmp_path_factory):
 def test_manifest_pins_catalog_and_inputs(release):
     catalog, release_dir, manifest = release
     assert manifest["catalog_sha256"] == catalog["catalog_sha256"]
-    assert manifest["cases"] == 49
+    assert manifest["cases"] == len(catalog["cases"])
     inputs = manifest["inputs"]
-    assert inputs["d13_profile"]["profile_version"] == 3
+    assert inputs["d13_profile"]["profile_version"] == 4
     assert set(inputs["human_backend_configs"]) == {
         "orca", "sfm_jupedsim", "avm_jupedsim", "csm_jupedsim", "scripted_noncoop"
     }

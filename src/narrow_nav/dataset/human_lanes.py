@@ -8,8 +8,6 @@ compiler, the plan builder and the episode loader all reject such a case.
 
 from __future__ import annotations
 
-import itertools
-import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -74,54 +72,6 @@ def check_human_endpoints(
     return worst
 
 
-# Two routes count as (anti)parallel when their directions are within ~8 degrees.
-_PARALLEL_COS = 0.99
-
-
-def _route(actor: Mapping[str, Any]) -> tuple[tuple[float, float], tuple[float, float]]:
-    x, y = actor["pose_world_m_rad"][:2]
-    gx, gy = actor["goal_world_m"][:2]
-    length = math.hypot(gx - x, gy - y)
-    if length <= 0:
-        raise ValueError("human route has zero length")
-    return (x, y), ((gx - x) / length, (gy - y) / length)
-
-
-def check_human_flow(case: Mapping[str, Any], rule: Mapping[str, Any]) -> None:
-    """D13 flow rule (2026-12-06) for cases with two or more humans.
-
-    * No pair walks in opposite directions on lanes closer than ``s_pair_m``.
-    * In ``co_directional_narrow`` cases, every same-direction pair on lanes closer than
-      ``s_pair_m`` is staggered along the travel direction by at least ``min_spawn_gap_m``,
-      including the worst case of the spawn jitter.
-    """
-    humans = sorted(
-        (actor_id, actor) for actor_id, actor in case["actors"].items() if actor_id != "robot"
-    )
-    jitter = case.get("spawn_jitter_m", {})
-    s_pair = float(rule["s_pair_m"])
-    errors = []
-    for (id_a, a), (id_b, b) in itertools.combinations(humans, 2):
-        (pa, da), (pb, db) = _route(a), _route(b)
-        dot = da[0] * db[0] + da[1] * db[1]
-        if abs(dot) < _PARALLEL_COS:
-            continue  # crossing routes: not a lane pair
-        lane_gap = abs(da[0] * (pb[1] - pa[1]) - da[1] * (pb[0] - pa[0]))
-        if lane_gap >= s_pair - LANE_TOLERANCE_M:
-            continue
-        if dot < 0:
-            errors.append(f"{id_a}/{id_b} counter-flow on lanes {lane_gap:.3f} m apart")
-        elif rule["flow_mode"] == "co_directional_narrow":
-            along = abs(da[0] * (pb[0] - pa[0]) + da[1] * (pb[1] - pa[1]))
-            worst = along - float(jitter.get(id_a, 0.0)) - float(jitter.get(id_b, 0.0))
-            if worst < float(rule["min_spawn_gap_m"]) - LANE_TOLERANCE_M:
-                errors.append(f"{id_a}/{id_b} spawn gap {worst:.3f} m after jitter")
-    if errors:
-        raise ValueError(
-            f"{case['case_id']}: flow rule (S_pair {s_pair:.5f} m) broken: " + "; ".join(errors)
-        )
-
-
 def validate_catalog_human_lanes(catalog: Mapping[str, Any]) -> None:
     """Reject a catalog (and so its plans) whose human endpoints break the lane rule.
 
@@ -142,8 +92,3 @@ def validate_catalog_human_lanes(catalog: Mapping[str, Any]) -> None:
             float(rule["required_min_wall_distance_m"]),
             label=case["case_id"],
         )
-        flow = case.get("human_flow_rule")
-        if catalog["profile"].get("human_flow_rule") is not None:
-            if flow is None:
-                raise ValueError(f"{case['case_id']}: missing human_flow_rule")
-            check_human_flow(case, flow)

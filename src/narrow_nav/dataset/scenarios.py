@@ -20,6 +20,13 @@ from narrow_nav.simulation.geometry_inspector import inspect_actors, inspect_wor
 from narrow_nav.simulation.world_builder import build_world
 
 from .cooperation import NONCOOPERATIVE_CLASS, NONCOOPERATIVE_ENGINE
+from .env_rules import (
+    RouteLeg,
+    counterflow_lane_violations,
+    load_env_quantities,
+    max_shared_cross_section,
+    nominal_track,
+)
 from .geometry import (
     BUFFER_GUARD_M,
     TOLERANCE_M,
@@ -32,12 +39,11 @@ from .geometry import (
     timed_route,
 )
 from .human_articulation_profile import (
-    counterflow_pair_spacing,
     episode_wall_margin,
     human_lane_from_wall,
     load_profile,
 )
-from .human_lanes import case_human_endpoints, check_human_endpoints, check_human_flow
+from .human_lanes import case_human_endpoints, check_human_endpoints
 from .master_plan import GENERATOR_VERSION
 
 PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
@@ -56,14 +62,16 @@ def _actor(entity_id, x, y, goal_x, goal_y, yaw=0.0):
 LEGACY_HUMAN_LANE_FROM_WALL_M = 0.33
 
 
-def _mg_counterflow_too_narrow(width, human_lane_from_wall, flow):
-    """MG puts two lanes at +-lane walking in opposite directions (lane distance 2 * lane)."""
-    return flow is not None and 2 * (width / 2 - human_lane_from_wall) < flow["s_pair_m"]
+class ExcludedCase(Exception):
+    """A versioned exclusion of one Card x width cell (D-ENV): recorded, never compiled."""
+
+    def __init__(self, reason, details):
+        super().__init__(reason)
+        self.reason = reason
+        self.details = details
 
 
-def _roster(
-    code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M, flow=None
-):
+def _roster(code, interaction, width, human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M):
     lane = min(0.36, width / 2 - 0.33)
     # D13-PROD lane rule: human lanes keep r + wall margin + 1 mm from the walls; the robot
     # lane is unchanged.
@@ -106,24 +114,6 @@ def _roster(
         count = 3 + PBL6_WIDTHS_M.index(width) % 3
         lane = width / 2 - human_lane_from_wall
         robot = _actor("robot", -4.0, 0, 4.0, 0)
-        if _mg_counterflow_too_narrow(width, human_lane_from_wall, flow):
-            # D13 flow rule (2026-12-06): counter-flow lanes closer than S_pair become
-            # co-directional, in the direction of human_01 (+x), with spawns staggered along
-            # the travel direction by flow["gap_m"]; every human walks the same distance and the
-            # front human keeps the authored furthest goal (4.85 m).
-            gap = flow["gap_m"]
-            spawns = [-2.9 + k * gap for k in range(count)]
-            travel = 4.85 - spawns[-1]
-            return robot, [
-                _actor(
-                    f"human_{k + 1:02d}",
-                    x,
-                    -lane if k < 2 else lane,
-                    x + travel,
-                    -lane if k < 2 else lane,
-                )
-                for k, x in enumerate(spawns)
-            ]
         people = [
             _actor("human_01", -2.9, -lane, 4.0, -lane),
             _actor("human_02", -2.05, -lane, 4.85, -lane),
@@ -152,7 +142,7 @@ def _runtime_config(
     backend,
     human_speed,
     human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M,
-    flow=None,
+    roster=None,
 ):
     code = card["id"][:2]
     # Reuse the world selection and Card scenario binding only. Historical commands,
@@ -178,7 +168,7 @@ def _runtime_config(
         if code in ("ND", "IN")
         else f"worlds.width_m={width}"
     )
-    robot, people = _roster(code, interaction, width, human_lane_from_wall, flow)
+    robot, people = roster or _roster(code, interaction, width, human_lane_from_wall)
 
     def actor_override(actor):
         fields = ",".join(
@@ -428,8 +418,69 @@ def _interaction_checks(
     return result
 
 
+def _head_count_rule(code, width, width_nominal, roster, human_speed, env):
+    """D-ENV E1 on the authored roster, with the real characters of the case.
+
+    Below ``W_multi_min`` exactly one human moves (the first of the roster); MG then has no
+    case (versioned exclusion ``corridor_below_multi_min``). Counter-flow lanes keep
+    ``hw(a) + hw(b) + m`` apart."""
+    robot, people = roster
+    ids = [person["id"] for person in people]
+    hws = env.hw_by_human(ids)
+    start, goal = robot["initial_pose"][:2], robot["goal"]
+    horizon = 2 + max(dist(p["initial_pose"][:2], p["goal"]) for p in people) / human_speed
+    tracks = {
+        p["id"]: nominal_track(p["initial_pose"][:2], [RouteLeg(tuple(p["goal"]))], human_speed, horizon)
+        for p in people
+    }
+    shared = max_shared_cross_section(
+        tracks, hws, start, (goal[0] - start[0], goal[1] - start[1])
+    )
+    w_multi = env.w_multi_min([hws[i] for i in shared])
+    record = {
+        "decision": "D-ENV 2026-12-06",
+        "width_nominal_m": width_nominal,
+        "width_actual_m": width,
+        "width_delta_m": round(width - width_nominal, 9),
+        "d_robot_m": env.d_robot_m,
+        "planning_margin_m": env.planning_margin_m,
+        "character_by_human": {h: env.character(k) for k, h in enumerate(ids)},
+        "hw_by_human_m": hws,
+        "shared_cross_section_humans": list(shared),
+        "w_multi_min_m": w_multi,
+        "multi_human_allowed": width >= w_multi - TOLERANCE_M,
+        "roster_rule": "as_authored",
+        "humans_removed": [],
+    }
+    if len(people) > 1 and not record["multi_human_allowed"]:
+        if code == "MG":
+            raise ExcludedCase("corridor_below_multi_min", record)
+        record.update(roster_rule="single_mover", humans_removed=ids[1:])
+        people = people[:1]
+        record["hw_by_human_m"] = {ids[0]: hws[ids[0]]}
+        record["character_by_human"] = {ids[0]: env.character(0)}
+    elif len(people) > 1:
+        lanes = counterflow_lane_violations(
+            {p["id"]: [p["initial_pose"][:2], p["goal"]] for p in people},
+            hws,
+            env.planning_margin_m,
+        )
+        if lanes:
+            raise ExcludedCase("counterflow_lanes_below_hw_sum", {**record, "violations": lanes})
+    return (robot, people), record
+
+
 def _compile_case(
-    repo, settings, card, binding_id, binding, interaction, width, lane_profile=None
+    repo,
+    settings,
+    card,
+    binding_id,
+    binding,
+    interaction,
+    width,
+    lane_profile=None,
+    env=None,
+    width_nominal=None,
 ):
     code = card["id"][:2]
     declared_speeds = settings["human_preferred_speed_mps"]
@@ -439,7 +490,8 @@ def _compile_case(
     base = _runtime_config(
         repo, card, binding, interaction, width, settings["backends"][0], human_speed
     )
-    lane_rule = flow_rule = None
+    lane_rule = env_record = None
+    width_nominal = width if width_nominal is None else width_nominal
     if lane_profile is not None:
         # The lane depends on the human disc and maximum speed of the composed scenario.
         human_profile = base.scenarios.human_profile
@@ -460,27 +512,11 @@ def _compile_case(
             "lane_from_wall_m": lane_from_wall,
             "required_min_wall_distance_m": radius + wall_margin,
         }
-        flow = None
-        flow_settings = settings.get("human_flow_rule")
-        if flow_settings is not None:
-            min_gap = float(flow_settings["co_directional_min_spawn_gap_m"])
-            flow = {
-                "s_pair_m": counterflow_pair_spacing(lane_profile),
-                # Spawn jitter moves each human by up to +-spawn_jitter_m along its route, so
-                # the nominal gap keeps the decided minimum after jitter.
-                "gap_m": min_gap + 2 * float(settings["spawn_jitter_m"]),
-                "min_gap_m": min_gap,
-            }
-            flow_rule = {
-                "s_pair_m": flow["s_pair_m"],
-                "min_spawn_gap_m": min_gap,
-                "nominal_spawn_gap_m": flow["gap_m"],
-                "flow_mode": (
-                    "co_directional_narrow"
-                    if code == "MG" and _mg_counterflow_too_narrow(width, lane_from_wall, flow)
-                    else "as_authored"
-                ),
-            }
+        roster = _roster(code, interaction, width, lane_from_wall)
+        if env is not None:
+            roster, env_record = _head_count_rule(
+                code, width, width_nominal, roster, human_speed, env
+            )
         base = _runtime_config(
             repo,
             card,
@@ -490,7 +526,7 @@ def _compile_case(
             settings["backends"][0],
             human_speed,
             lane_from_wall,
-            flow,
+            roster,
         )
     world = build_world(base)
     actors = (world.scene.robot, *world.scene.humans)
@@ -657,7 +693,7 @@ def _compile_case(
         },
     }
     case = {
-        "case_id": f"{code.lower()}_{interaction}_w{round(width * 100):03d}",
+        "case_id": f"{code.lower()}_{interaction}_w{round(width_nominal * 100):03d}",
         "scenario_card_id": code,
         "benchmark_card_id": card["id"],
         "benchmark_binding_ref": binding_id,
@@ -688,9 +724,8 @@ def _compile_case(
             label=case["case_id"],
         )
         case["human_lane_rule"] = lane_rule
-    if flow_rule is not None:
-        check_human_flow(case, flow_rule)
-        case["human_flow_rule"] = flow_rule
+    if env_record is not None:
+        case["env_rules"] = env_record
     return case, geometry
 
 
@@ -730,10 +765,12 @@ def compile_catalog(repo: Path, profile: Path):
         raise ValueError("timeout factor must be 1.5 or 2.0 for PBL6")
     if settings["personal_space_m"] is not None:
         positive(settings["personal_space_m"], "personal space")
-    lane_profile = None
+    lane_profile = env = None
     if settings.get("human_articulation_profile"):
         lane_profile = load_profile(repo / settings["human_articulation_profile"], repo_root=repo)
-    cases, layouts = [], {}
+        if settings.get("d_env") is not None:
+            env = load_env_quantities(repo, settings, lane_profile)
+    cases, layouts, excluded = [], {}, []
     inventory = defaultdict(list)
     for offset, card_id in enumerate(CARD_IDS):
         item = settings["cards"][card_id]
@@ -763,16 +800,30 @@ def compile_catalog(repo: Path, profile: Path):
                 interaction, entry["binding"]
             )
             binding = bindings["conditions"][binding_id]
-            case, geometry = _compile_case(
-                repo,
-                settings,
-                historical["cards"][card_id],
-                binding_id,
-                binding,
-                interaction,
-                width,
-                lane_profile,
-            )
+            try:
+                case, geometry = _compile_case(
+                    repo,
+                    settings,
+                    historical["cards"][card_id],
+                    binding_id,
+                    binding,
+                    interaction,
+                    width,
+                    lane_profile,
+                    env,
+                )
+            except ExcludedCase as exclusion:
+                excluded.append(
+                    {
+                        "case_id": f"{card_id[:2].lower()}_{interaction}_w{round(width * 100):03d}",
+                        "scenario_card_id": card_id[:2],
+                        "interaction": interaction,
+                        "width_nominal_m": width,
+                        "reason": exclusion.reason,
+                        "details": exclusion.details,
+                    }
+                )
+                continue
             cases.append(case)
             layouts[geometry["layout_id"]] = geometry
 
@@ -787,6 +838,7 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/master_plan.py",
         "src/narrow_nav/dataset/human_lanes.py",
         "src/narrow_nav/dataset/human_articulation_profile.py",
+        "src/narrow_nav/dataset/env_rules.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
@@ -826,6 +878,11 @@ def compile_catalog(repo: Path, profile: Path):
             },
         },
         "cases": cases,
+        **(
+            {"env_quantities": env.record(), "excluded_cases": excluded}
+            if env is not None
+            else {}
+        ),
         "geometry_by_layout_id": layouts,
         "qualification": "PROVISIONAL_LOCAL",
     }

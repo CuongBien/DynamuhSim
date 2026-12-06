@@ -253,3 +253,22 @@ def counterflow_lane_violations(
             if lane < need - 1e-9:
                 out.append(f"{a}/{b} counter-flow lanes {lane:.3f} m < {need:.3f} m")
     return out
+
+
+def validate_catalog_env_rules(catalog: Mapping[str, Any]) -> None:
+    """E1 on a compiled catalog: more than one human only where ``W >= W_multi_min``; MG only
+    in such cells; every compiled case carries its ``env_rules`` record."""
+    if catalog.get("profile", {}).get("d_env") is None:
+        return
+    for case in catalog["cases"]:
+        record = case.get("env_rules")
+        if record is None:
+            raise ValueError(f"{case['case_id']}: missing env_rules")
+        people = case["people_count"]
+        if people > 1 and record["width_actual_m"] < record["w_multi_min_m"] - 1e-9:
+            raise ValueError(
+                f"{case['case_id']}: {people} humans below W_multi_min "
+                f"({record['width_actual_m']} < {record['w_multi_min_m']:.4f} m)"
+            )
+        if case["scenario_card_id"] == "MG" and not record["multi_human_allowed"]:
+            raise ValueError(f"{case['case_id']}: MG below W_multi_min")

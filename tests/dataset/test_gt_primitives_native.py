@@ -152,16 +152,19 @@ def test_t02_instantaneous_vs_interval_executed_velocity(
 
 
 def test_t03_actor_id_group_and_padding_stability(
-    p1_catalog, cooperation_config, gt_primitives_config, emit_gt_evidence
+    p1_catalog, p1_catalog_without_d_env, cooperation_config, gt_primitives_config, emit_gt_evidence
 ):
-    """T03: Stable lexicographical roster, group IDs, and padding masks across N=1, 2, 5."""
+    """T03: Stable lexicographical roster, group IDs, and padding masks across N=1, 2, 5.
+
+    D-ENV E1 leaves no two-human case in the production catalog; N = 2 comes from the catalog
+    compiled without the head-count rule (same runtime code path)."""
     evidence = {}
-    for case_id, expected_n in (
-        ("fa_head_on_w210", 1),
-        ("fa_head_on_w090", 2),
-        ("mg_small_group_w210", 5),
+    for case_id, expected_n, source in (
+        ("fa_head_on_w210", 1, p1_catalog),
+        ("fa_head_on_w090", 2, p1_catalog_without_d_env),
+        ("mg_small_group_w210", 5, p1_catalog),
     ):
-        case = _case(p1_catalog, case_id)
+        case = _case(source, case_id)
         coop, prov = resolve_cooperation_settings(
             cooperation_config, case, backend_id="orca", episode_seed=90303, reaction_classes="H2"
         )

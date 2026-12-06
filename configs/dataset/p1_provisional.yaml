@@ -5,13 +5,13 @@ planning_margin_m: 0.05
 pbl6_reference_actor_widths_m: [0.35, 0.60]
 # D13-PROD addendum (2026-12-06): human lanes, spawns and goals keep r + episode wall margin
 # + 1 mm from every wall, both taken from this profile (not hard-coded). Changes the catalog.
-human_articulation_profile: configs/dataset/d13_articulated_v3.yaml
-# D13 flow rule (researcher decision 2026-12-06): humans on lanes closer than S_pair (twice
-# the widest walk half-extent of the profile) never walk in opposite directions; a narrow
-# counter-flow case becomes co-directional (direction of human_01) with spawns staggered by at
-# least this gap after spawn jitter, and is marked flow_mode co_directional_narrow.
-human_flow_rule:
-  co_directional_min_spawn_gap_m: 1.0
+human_articulation_profile: configs/dataset/d13_articulated_v4.yaml
+# D-ENV (researcher decision 2026-12-06; replaces the B1 flow rule). Every quantity comes from
+# the D13 profile (hw per character), configs/robots (d_robot), planning_margin_m and the MPPI
+# baseline limits (src/narrow_nav/dataset/env_rules.py).
+# E1: a corridor below W_multi_min keeps one moving human; MG exists only where W >= W_multi_min.
+d_env:
+  decision: D-ENV 2026-12-06
 # Social evaluation belongs to TASK 09.10/09.13.
 personal_space_m: null
 timeout_factor: 2.0

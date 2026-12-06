@@ -63,6 +63,22 @@ def p1_catalog():
     return compile_catalog(ROOT, PROFILE)
 
 
+@pytest.fixture(scope="session")
+def p1_catalog_without_d_env(tmp_path_factory):
+    """The P1 catalog without the D-ENV head-count rule (keeps fa_head_on_w090 with N = 2):
+    a runtime fixture for N-dependent code, not a production catalog."""
+    for module in ("mujoco", "shapely", "jupedsim", "rvo2"):
+        pytest.importorskip(module)
+    from narrow_nav.dataset.scenarios import compile_catalog
+
+    text = PROFILE.read_text(encoding="utf-8")
+    start = text.index("d_env:")
+    end = text.index("\n", text.index("decision:", start)) + 1
+    legacy = tmp_path_factory.mktemp("p1") / "p1_without_d_env.yaml"
+    legacy.write_text(text[:start] + text[end:], encoding="utf-8")
+    return compile_catalog(ROOT, legacy)
+
+
 @pytest.fixture
 def emit_evidence():
     def emit(name, payload):

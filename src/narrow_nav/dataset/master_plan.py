@@ -14,6 +14,7 @@ from narrow_nav.core.seed import derive_seed, make_rng
 from narrow_nav.core.validation import integer, uint64
 from narrow_nav.evaluation.scenario_cards import fingerprint
 
+from .env_rules import validate_catalog_env_rules
 from .human_lanes import validate_catalog_human_lanes
 
 GENERATOR_VERSION = "p1-v1"
@@ -41,6 +42,7 @@ class MasterEpisodePlan:
             raise ValueError("catalog schema or fingerprint mismatch")
         # D13-PROD lane rule: no human endpoint inside the inflated walls.
         validate_catalog_human_lanes(catalog)
+        validate_catalog_env_rules(catalog)
         self.catalog = deepcopy(catalog)
         profile = self.catalog["profile"]
         self.catalog_sha256 = self.catalog["catalog_sha256"]
