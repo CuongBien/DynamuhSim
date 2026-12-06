@@ -1,0 +1,65 @@
+schema_version: 1
+scope_id: release_scope_v2
+# Researcher decision B3 (2026-12-06): v2 replaces the D01 statement of release_scope_v1 by the
+# researcher's text and keeps P4.11, P4.12 and D18-DEPLOY word for word; it records the final
+# articulated-human profile. The TASK 09.14 exporter copies this file verbatim into the release
+# manifest (block `release_scope`, with its SHA-256); the dataset card quotes the statements.
+statement_status:
+  D01_actor_dimensions: PENDING_RESEARCHER_TEXT
+  P4_11_late_hesitant: FINAL
+  P4_12_path_irregularity_and_comfort: FINAL
+  D18_evaluation_vs_deployed_model: FINAL
+actor_dimensions:
+  units: m
+  robot:
+    nominal_docx:
+      b_r: 0.35
+      source: "PBL6 DOCX P1.07a; configs/dataset/p1_provisional.yaml pbl6_reference_actor_widths_m[0]"
+    verified_simulation:
+      collider_projection_at_reset_xy: [0.240, 0.227]
+      collider_projection_source: "P1 catalogue actors.robot.footprint body_x_width_m/body_y_width_m (EPISODE_IMPLEMENTATION_MATRIX P1.07a)"
+      physical_footprint_polygon_lw: [0.24164, 0.22700]
+      physical_footprint_source: "configs/evaluation/p5_protocol_v1.yaml (goal tolerance sqrt(L^2 + W^2) = 0.33154018 m)"
+      runtime_guard_radius: 0.18
+      runtime_guard_source: "configs/robots/mecanum_robot.yaml radius_m"
+  human:
+    nominal_docx:
+      b_h: 0.60
+      r_h: 0.30
+      source: "PBL6 DOCX P1.08b; configs/dataset/p1_provisional.yaml pbl6_reference_actor_widths_m[1]"
+    verified_simulation:
+      fixed_cylinder_radius: 0.25
+      fixed_cylinder_source: "scenario human_profile.radius_m (configs/scenarios/*.yaml)"
+      # Articulated mode (13 bone colliders): profile d13_articulated v3, approved 2026-12-06.
+      articulated_walk_half_extent_max: 0.35539
+      articulated_source: "docs/reports/dataset/D13_ARTICULATED_READINESS_REPORT.md (casual_male, walk)"
+  planning_margin_per_actor: 0.05
+  planning_margin_source: "configs/dataset/p1_provisional.yaml planning_margin_m (provisional, not personal space)"
+  # Final articulated-human profile of release v1 (B3, 2026-12-06).
+  release_human_collider_mode: articulated
+  release_human_articulation_profile:
+    path: configs/dataset/d13_articulated_v3.yaml
+    profile_id: d13_articulated
+    profile_version: 3
+    profile_sha256: 07b4087dcd336276fcb9bc698289a7826fa4517fe7b005dae922b89e5a2b54bd
+statements:
+  # B3: replaced by the researcher's English text. The decision message carried only the
+  # placeholder "[DÁN NGUYÊN VĂN ĐOẠN TIẾNG ANH D01]", so the text is pending; the release
+  # export (narrow_nav.dataset.release_scope.require_exportable) refuses a pending statement.
+  D01_actor_dimensions: null
+  P4_11_late_hesitant: >-
+    The late_hesitant variant (500 ms delayed onset and 1000 ms hesitation, H1/H2, four human
+    backends) is verified only inside the simulator. It has not been compared with real human
+    data, so the release makes no claim that it reproduces real human hesitation.
+  P4_12_path_irregularity_and_comfort: >-
+    Path Irregularity (PI) and surveyed human comfort ratings are not part of release v1: PI has
+    no approved definition or independent evidence in the benchmark, and no human survey was run.
+    Social and comfort claims of release v1 rest only on the P5 metrics it reports.
+  # D18-DEPLOY (researcher decision 2026-12-06).
+  D18_evaluation_vs_deployed_model: >-
+    All reported metrics, the 2k/5k/10k data-scaling study included, come from evaluation models
+    trained on the train split only; test_ood (SFM backend, IN_Crossing_Paths card) and the
+    fixed evaluation splits were never used to train them. The model deployed on the real robot
+    (TASK 09.15) is trained once more after the reported metrics are frozen, on train + test_ood
+    (and val/test once they no longer select models); its performance is not part of the
+    reported metrics.
