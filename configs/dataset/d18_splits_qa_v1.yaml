@@ -1,0 +1,79 @@
+schema_version: 1
+config_id: d18_splits_qa_v1
+# Researcher decisions D18-SPLIT (2026-12-05) and D18-QA (2026-12-05), reconciled 2026-12-06:
+# SFM is the held-out OOD backend, so the in-distribution (ID) splits use ORCA, AVM and CSM only.
+# Every number here comes from the decision register; nothing is tuned.
+splits:
+  # One family = one natural episode (its branches share branch_family_id = split_group_id).
+  family_unit: natural_episode
+  # Strata used to stratify every split and to interleave the nested training order.
+  strata: [scenario_card, corridor_width, backend, cooperation_class]
+  in_distribution:
+    backends: [orca, avm_jupedsim, csm_jupedsim]
+    cooperation_classes: [H1, H2, H3]
+    # scripted_noncoop control, 20 % of families (decided 2026-12-04); the cooperative 80 %
+    # is shared equally by the ID backends and H1-H3 (each backend 26.7 %).
+    noncooperative:
+      backend: scripted_noncoop
+      candidate_class: NC
+      family_fraction: "1/5"
+  held_out:
+    # test_ood has two independent axes; each differs from training on exactly one axis.
+    backend:
+      backend: sfm_jupedsim
+      cooperation_classes: [H1, H2, H3]
+      # runs on the scenario cards that are in training
+    scenario_card:
+      scenario_card_id: IN
+      # runs with the ID backends, H1-H3 and NC in the same proportions as training
+  quotas:
+    # Train-only nested milestones 2k c 5k c 10k; evaluation sets are fixed and shared.
+    train_nested_sizes: [2000, 5000, 10000]
+    val_id: 500
+    test_id: 500
+    test_ood:
+      backend: 500
+      scenario_card: 500
+  over_collection:
+    # Infrastructure rejection rate measured at the pilot (TASK 09.13). Until it is set, the
+    # plan has no reserve families and says so in its header.
+    pilot_infra_reject_rate: null
+qa:
+  # Three classes (D18-QA). Mission failures are kept; only simulator/infrastructure defects
+  # are excluded; the interaction measure is a flag, never a filter.
+  exclude_reasons:
+    - invalid_infra
+    - schema_or_provenance_mismatch
+    - human_penetration
+    - unclassified_solver_contact
+    - non_finite_state
+    - teleport
+    - sensor_invalid
+    - human_motion_guard_blocked
+  keep_outcomes: [SUCCESS, DELAYED_SUCCESS, COLLISION, TIMEOUT, INCOMPLETE]
+  human_response_flag:
+    # Final displacement of the humans between the advance and stop branches at the end of
+    # the common valid horizon (measure_branch_response_divergence: final_human_delta_m).
+    compare_branches: [scripted_advance, scripted_stop]
+    metric: final_human_delta_m
+    threshold_m: 0.25
+    # NC humans ignore the robot by design: their value is near zero for that reason, so they
+    # carry their own flag and are never labelled "no interaction".
+    noncooperative_class: NC
+  # Largest plausible per-tick displacement. Not decided by the researcher yet: the teleport
+  # check reports "not_evaluated" until this is set.
+  teleport_max_step_m: null
+  # D13-PROD addendum (2026-12-06): per human, the episode total of 2 ms substeps in which the
+  # pose-dependent motion guard held that human back; the rule takes the maximum over humans,
+  # never a group total. Below 25 normal; 25-249 kept with the flag guard_blocked_minor; 250 or
+  # more is a simulator defect (Exclude, slot refilled from the reserve). Never raised. At the
+  # pilot, a stratum with more than 20 % of its families excluded by the guard gets a
+  # root-cause task; if it cannot be fixed the cell is excluded by version with a limitation.
+  human_motion_guard:
+    unit: substep_2ms
+    aggregation: max_over_humans
+    flag_minor_min: 25
+    exclude_min: 250
+    stratum_root_cause_fraction: 0.20
+  # DATA_QA_PROTOCOL: only infrastructure-invalid or interrupted attempts may be retried.
+  retry_only_for: exclude_reasons

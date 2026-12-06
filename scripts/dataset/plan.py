@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 
 from narrow_nav.dataset.master_plan import (
-    Coverage,
     MasterEpisodePlan,
+    StratifiedMasterPlan,
     write_new_jsonlines,
 )
 
@@ -24,6 +24,11 @@ def main(argv=None):
     for name in ("dry-run", "build", "extend", "inspect"):
         command = sub.add_parser(name)
         command.add_argument("--catalog", type=Path, required=True)
+        command.add_argument(
+            "--split-config",
+            type=Path,
+            help="D18 split/QA config (p1-v2 stratified splits); omit for the p1-v1 plan",
+        )
         if name != "inspect":
             command.add_argument("--size", type=int, required=True)
         if name in ("build", "extend"):
@@ -47,12 +52,16 @@ def main(argv=None):
                 "qualification": catalog["qualification"],
             }
         else:
-            plan = MasterEpisodePlan(
-                json.loads(args.catalog.read_text(encoding="utf-8"))
-            )
+            catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
+            if args.split_config is None:
+                plan = MasterEpisodePlan(catalog)
+            else:
+                from narrow_nav.dataset.splits import load_split_qa_config
+
+                plan = StratifiedMasterPlan(catalog, load_split_qa_config(args.split_config))
             if args.command == "dry-run":
                 header = plan.header(args.size)
-                coverage = Coverage(plan, header["record_count"])
+                coverage = plan.new_coverage(header["record_count"])
                 for record in plan.records(1, header["record_count"]):
                     coverage.add(record)
                 result = {"header": header, "coverage": coverage.report()}

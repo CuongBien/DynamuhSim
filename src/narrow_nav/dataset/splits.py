@@ -1,0 +1,416 @@
+"""D18 fixed splits: stratified family allocation, held-out OOD axes and nested training order.
+
+The split unit is the family (one natural episode and its branches, ``split_group_id``).
+Every split part is stratified by scenario card x corridor width x backend x cooperation class
+(H1-H3 or NC), with the same class proportions as training:
+
+* ``train``, ``val_id``, ``test_id``: in-distribution cards and backends, NC at its decided
+  family fraction, the cooperative remainder shared equally by backend x H1-H3;
+* ``test_ood`` axis ``backend``: the held-out backend (H1-H3) on the in-distribution cards;
+* ``test_ood`` axis ``scenario_card``: the held-out card with the in-distribution classes.
+
+Families of a part are interleaved in two levels, so that every prefix (in particular each
+nested training milestone) is balanced:
+
+1. the class (backend x H, or NC) follows a smooth weighted round-robin over the class
+   weights, so each class count stays within one family of its target share;
+2. each class walks the card x width cells round-robin, in a diagonal order where both the
+   card and the width change at every step, starting at an offset spread over the classes.
+
+Inside one stratum, families are ordered by their ``family_id`` hash; when a cell holds
+several catalog cases (OT interactions, the ND counterexample), they rotate in that order.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import reduce
+from math import ceil, gcd
+from pathlib import Path
+from typing import Any
+
+from narrow_nav.evaluation.scenario_cards import fingerprint
+
+PART_ORDER = ("val_id", "test_id", "test_ood_backend", "test_ood_scenario_card", "train")
+PART_SPLIT = {
+    "val_id": ("val_id", None),
+    "test_id": ("test_id", None),
+    "test_ood_backend": ("test_ood", "backend"),
+    "test_ood_scenario_card": ("test_ood", "scenario_card"),
+    "train": ("train", None),
+}
+SPLIT_NAMES = ("train", "val_id", "test_id", "test_ood")
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class Stratum:
+    """One cell of scenario card x corridor width x backend x cooperation class."""
+
+    scenario_card_id: str
+    corridor_width_m: float
+    backend: str
+    cooperation_class: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "scenario_card_id": self.scenario_card_id,
+            "corridor_width_m": self.corridor_width_m,
+            "backend": self.backend,
+            "cooperation_class": self.cooperation_class,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedFamily:
+    """A family slot of the split plan, before its records are resolved."""
+
+    part: str
+    split: str
+    ood_axis: str | None
+    stratum: Stratum
+    stratum_rank: int  # 0-based position inside the stratum (family_id hash order)
+    part_rank: int  # 1-based position in the part's interleaved order
+    is_reserve: bool  # beyond the stratum quota: over-collection for rejected families
+    family_id: str
+    case_id: str
+
+
+def load_split_qa_config(path: Path) -> dict[str, Any]:
+    from omegaconf import OmegaConf
+
+    raw = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        raise ValueError("D18 split/QA config must have schema_version 1")
+    return validate_split_config(raw)
+
+
+def validate_split_config(config: dict[str, Any]) -> dict[str, Any]:
+    splits = config["splits"]
+    ind = splits["in_distribution"]
+    held = splits["held_out"]
+    quotas = splits["quotas"]
+    if held["backend"]["backend"] in ind["backends"]:
+        raise ValueError("the held-out backend must not be an in-distribution backend")
+    fraction = Fraction(str(ind["noncooperative"]["family_fraction"]))
+    if not 0 <= fraction < 1:
+        raise ValueError("noncooperative family_fraction must be in [0, 1)")
+    sizes = quotas["train_nested_sizes"]
+    if not sizes or any(type(s) is not int or s < 1 for s in sizes) or sorted(set(sizes)) != sizes:
+        raise ValueError("train_nested_sizes must be strictly increasing positive integers")
+    for name in ("val_id", "test_id"):
+        if type(quotas[name]) is not int or quotas[name] < 1:
+            raise ValueError(f"{name} quota must be a positive integer")
+    for axis in ("backend", "scenario_card"):
+        if type(quotas["test_ood"][axis]) is not int or quotas["test_ood"][axis] < 1:
+            raise ValueError(f"test_ood {axis} quota must be a positive integer")
+    rate = splits["over_collection"]["pilot_infra_reject_rate"]
+    if rate is not None and not 0 <= Fraction(str(rate)) < 1:
+        raise ValueError("pilot_infra_reject_rate must be null or in [0, 1)")
+    return config
+
+
+def diagonal_order(rows: Sequence[Any], cols: Sequence[Any]) -> list[tuple[Any, Any]]:
+    """All (row, col) pairs, ordered so that both coordinates change at every step.
+
+    Step ``k`` takes row ``k mod R`` and column ``(k + k // lcm(R, C)) mod C``: a bijection on
+    the R x C grid whose every window of R (resp. C) consecutive steps meets distinct rows
+    (resp. columns).
+    """
+    n_rows, n_cols = len(rows), len(cols)
+    period = n_rows * n_cols // gcd(n_rows, n_cols)
+    out = [(rows[k % n_rows], cols[(k + k // period) % n_cols]) for k in range(n_rows * n_cols)]
+    if len(set(out)) != len(out):
+        raise AssertionError("diagonal order is not a bijection")
+    return out
+
+
+def _integer_weights(fractions: Sequence[Fraction]) -> tuple[int, ...]:
+    common = reduce(lambda a, b: a * b // gcd(a, b), (f.denominator for f in fractions), 1)
+    ints = [int(f * common) for f in fractions]
+    divisor = reduce(gcd, ints)
+    return tuple(v // divisor for v in ints)
+
+
+def weighted_round_robin(weights: Sequence[int]) -> Iterator[int]:
+    """Smooth weighted round-robin over indices; ties go to the lower index."""
+    total = sum(weights)
+    if total <= 0 or any(w < 0 for w in weights):
+        raise ValueError("weighted round-robin needs non-negative weights with a positive sum")
+    current = [0] * len(weights)
+    indices = range(len(weights))
+    while True:
+        for i in indices:
+            current[i] += weights[i]
+        best = max(indices, key=lambda i: (current[i], -i))
+        current[best] -= total
+        yield best
+
+
+@dataclass(frozen=True, slots=True)
+class PartDesign:
+    """Classes with integer weights x card-width cells in diagonal order."""
+
+    classes: tuple[tuple[str, str], ...]  # (backend, cooperation class)
+    class_weights: tuple[int, ...]
+    cells: tuple[tuple[str, float], ...]
+
+    def strata(self) -> list[Stratum]:
+        return [Stratum(c[0], c[1], b, h) for b, h in self.classes for c in self.cells]
+
+    def target_share(self, stratum: Stratum) -> Fraction:
+        index = self.classes.index((stratum.backend, stratum.cooperation_class))
+        return Fraction(self.class_weights[index], sum(self.class_weights) * len(self.cells))
+
+    def sequence(self) -> Iterator[Stratum]:
+        """Infinite interleaved stratum sequence (see the module docstring)."""
+        n_cells, n_classes = len(self.cells), len(self.classes)
+        offsets = [(i * n_cells) // n_classes for i in range(n_classes)]
+        walked = [0] * n_classes
+        for i in weighted_round_robin(self.class_weights):
+            cell = self.cells[(offsets[i] + walked[i]) % n_cells]
+            walked[i] += 1
+            backend, h_class = self.classes[i]
+            yield Stratum(cell[0], cell[1], backend, h_class)
+
+
+def stratum_quotas(design: PartDesign, quota: int) -> dict[Stratum, int]:
+    """Families per stratum for a part of ``quota`` families: its first ``quota`` picks."""
+    counts = dict.fromkeys(design.strata(), 0)
+    picks = design.sequence()
+    for _ in range(quota):
+        counts[next(picks)] += 1
+    return counts
+
+
+def interleave(design: PartDesign, available: dict[Stratum, int]) -> list[Stratum]:
+    """Picks of the design sequence until every stratum has used its ``available`` families.
+
+    Exhausted strata are skipped. When ``available`` holds the counts of the first ``quota``
+    picks plus reserves, the first ``quota`` picks are those of the plain sequence.
+    """
+    remaining = {s: n for s, n in available.items() if n > 0}
+    need = sum(remaining.values())
+    out: list[Stratum] = []
+    if need == 0:
+        return out
+    for s in design.sequence():
+        if remaining.get(s, 0) > 0:
+            remaining[s] -= 1
+            out.append(s)
+            if len(out) == need:
+                break
+    return out
+
+
+class SplitAllocation:
+    """Deterministic family allocation of a catalog under the D18 split configuration."""
+
+    def __init__(self, catalog: dict[str, Any], config: dict[str, Any], plan_id: str) -> None:
+        validate_split_config(config)
+        self.config = config
+        self.plan_id = plan_id
+        splits = config["splits"]
+        ind, held, quotas = splits["in_distribution"], splits["held_out"], splits["quotas"]
+        nc = ind["noncooperative"]
+        held_card = held["scenario_card"]["scenario_card_id"]
+        held_backend = held["backend"]["backend"]
+
+        cells: dict[tuple[str, float], list[str]] = {}
+        for case in catalog["cases"]:
+            cell = (case["scenario_card_id"], float(case["corridor_geometry"]["corridor_width_m"]))
+            cells.setdefault(cell, []).append(case["case_id"])
+        self.cell_cases = {cell: sorted(ids) for cell, ids in cells.items()}
+        if held_card not in {card for card, _ in self.cell_cases}:
+            raise ValueError(f"held-out scenario card {held_card!r} is not in the catalog")
+        needed = {*ind["backends"], held_backend}
+        nc_fraction = Fraction(str(nc["family_fraction"]))
+        if nc_fraction:
+            needed.add(nc["backend"])
+        for case in catalog["cases"]:
+            missing = needed - set(case["backend_configs"])
+            if missing:
+                raise ValueError(
+                    f"case {case['case_id']} lacks backend configs {sorted(missing)}; "
+                    "requalify the catalog"
+                )
+
+        coop = [(b, h) for b in ind["backends"] for h in ind["cooperation_classes"]]
+        id_classes = list(coop)
+        id_fracs = [(1 - nc_fraction) / len(coop)] * len(coop)
+        if nc_fraction:
+            id_classes.append((nc["backend"], nc["candidate_class"]))
+            id_fracs.append(nc_fraction)
+        id_weights = _integer_weights(id_fracs)
+
+        def cells_of(cards: list[str]) -> tuple[tuple[str, float], ...]:
+            widths = sorted({w for c, w in self.cell_cases if c in cards})
+            return tuple(
+                cell for cell in diagonal_order(cards, widths) if cell in self.cell_cases
+            )
+
+        id_cards = sorted({c for c, _ in self.cell_cases if c != held_card})
+        id_design = PartDesign(tuple(id_classes), id_weights, cells_of(id_cards))
+        sfm_classes = tuple((held_backend, h) for h in held["backend"]["cooperation_classes"])
+        self.designs = {
+            "val_id": id_design,
+            "test_id": id_design,
+            "test_ood_backend": PartDesign(
+                sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards)
+            ),
+            "test_ood_scenario_card": PartDesign(
+                tuple(id_classes), id_weights, cells_of([held_card])
+            ),
+            "train": id_design,
+        }
+        self.part_quota = {
+            "val_id": quotas["val_id"],
+            "test_id": quotas["test_id"],
+            "test_ood_backend": quotas["test_ood"]["backend"],
+            "test_ood_scenario_card": quotas["test_ood"]["scenario_card"],
+            "train": max(quotas["train_nested_sizes"]),
+        }
+        self.train_nested_sizes = tuple(quotas["train_nested_sizes"])
+        rate = splits["over_collection"]["pilot_infra_reject_rate"]
+        self.reject_rate = None if rate is None else Fraction(str(rate))
+
+        self.families: list[PlannedFamily] = []
+        self.by_part: dict[str, list[PlannedFamily]] = {}
+        self.stratum_quota: dict[str, dict[Stratum, int]] = {}
+        for part in PART_ORDER:
+            design = self.designs[part]
+            counts = stratum_quotas(design, self.part_quota[part])
+            self.stratum_quota[part] = counts
+            pools = {s: self._pool_size(n) for s, n in counts.items()}
+            ordered = {s: self._stratum_order(part, s, pools[s]) for s in counts}
+            cursor = dict.fromkeys(counts, 0)
+            split, axis = PART_SPLIT[part]
+            families: list[PlannedFamily] = []
+            for rank, s in enumerate(interleave(design, pools), 1):
+                position = cursor[s]
+                cursor[s] += 1
+                cases = self.cell_cases[(s.scenario_card_id, s.corridor_width_m)]
+                families.append(
+                    PlannedFamily(
+                        part=part,
+                        split=split,
+                        ood_axis=axis,
+                        stratum=s,
+                        stratum_rank=position,
+                        part_rank=rank,
+                        is_reserve=position >= counts[s],
+                        family_id=ordered[s][position],
+                        case_id=cases[position % len(cases)],
+                    )
+                )
+            self.by_part[part] = families
+            self.families.extend(families)
+        ids = [f.family_id for f in self.families]
+        if len(set(ids)) != len(ids):
+            raise ValueError("family_id collision in the split allocation")
+
+    def _pool_size(self, quota: int) -> int:
+        if self.reject_rate is None or quota == 0:
+            return quota
+        return ceil(Fraction(quota) / (1 - self.reject_rate))
+
+    def _stratum_order(self, part: str, stratum: Stratum, pool: int) -> list[str]:
+        return sorted(
+            fingerprint((self.plan_id, "family", part, stratum.as_dict(), ordinal))
+            for ordinal in range(pool)
+        )
+
+    def summary(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for part in PART_ORDER:
+            families = self.by_part[part]
+            out[part] = {
+                "quota": self.part_quota[part],
+                "families_including_reserve": len(families),
+                "reserve_families": sum(f.is_reserve for f in families),
+                "strata": len(self.designs[part].strata()),
+            }
+        out["over_collection"] = (
+            "PENDING_PILOT_REJECT_RATE"
+            if self.reject_rate is None
+            else f"pool = ceil(quota / (1 - {self.reject_rate}))"
+        )
+        return out
+
+
+def select_release(
+    families: Sequence[PlannedFamily],
+    design: PartDesign,
+    quota: int,
+    excluded: set[str],
+) -> list[PlannedFamily]:
+    """First ``quota`` QA-kept families of a part, in the design's interleaved order.
+
+    An excluded (infrastructure-rejected) family is skipped and the next family of the same
+    stratum takes its slot, so the stratum proportions survive rejections while reserves last.
+    Raises when a stratum runs out before the quota is met.
+    """
+    kept: dict[Stratum, list[PlannedFamily]] = {}
+    for family in sorted(families, key=lambda f: (f.stratum, f.stratum_rank)):
+        if family.family_id not in excluded:
+            kept.setdefault(family.stratum, []).append(family)
+    cursor: dict[Stratum, int] = {}
+    out: list[PlannedFamily] = []
+    picks = design.sequence()
+    while len(out) < quota:
+        s = next(picks)
+        bucket = kept.get(s, [])
+        position = cursor.get(s, 0)
+        if position >= len(bucket):
+            raise ValueError(
+                f"stratum {s.as_dict()} has no QA-kept family left for the quota; "
+                "collect reserve families"
+            )
+        out.append(bucket[position])
+        cursor[s] = position + 1
+    return out
+
+
+def nested_train_subsets(
+    allocation: SplitAllocation, excluded: set[str]
+) -> dict[int, list[PlannedFamily]]:
+    """Train subsets for every milestone; each one is a prefix of the next (2k c 5k c 10k)."""
+    largest = select_release(
+        allocation.by_part["train"],
+        allocation.designs["train"],
+        max(allocation.train_nested_sizes),
+        excluded,
+    )
+    return {size: largest[:size] for size in allocation.train_nested_sizes}
+
+
+def check_split_isolation(records: Sequence[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
+    """T09-style check on plan records: no family in two splits, held-out conditions only OOD."""
+    splits = config["splits"]
+    held_backend = splits["held_out"]["backend"]["backend"]
+    held_card = splits["held_out"]["scenario_card"]["scenario_card_id"]
+    family_split: dict[str, str] = {}
+    for record in records:
+        family, split = record["branch_family_id"], record["split"]
+        if family_split.setdefault(family, split) != split:
+            raise ValueError(f"family {family} appears in two splits")
+        if record["split_group_id"] != family:
+            raise ValueError("split_group_id must equal branch_family_id")
+        axis = record["split_assignment"]["ood_axis"]
+        if split != "test_ood" and (
+            record["backend"] == held_backend or record["scenario_card_id"] == held_card
+        ):
+            raise ValueError(f"held-out condition leaked into {split}: {record['case_id']}")
+        if axis == "backend" and (
+            record["backend"] != held_backend or record["scenario_card_id"] == held_card
+        ):
+            raise ValueError("OOD backend axis must use the held-out backend on ID cards only")
+        if axis == "scenario_card" and (
+            record["scenario_card_id"] != held_card or record["backend"] == held_backend
+        ):
+            raise ValueError("OOD card axis must use the held-out card with ID backends only")
+    per_split: dict[str, int] = {}
+    for split in family_split.values():
+        per_split[split] = per_split.get(split, 0) + 1
+    return {"verified": True, "families_per_split": per_split}

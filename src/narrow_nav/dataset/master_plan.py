@@ -14,6 +14,8 @@ from narrow_nav.core.seed import derive_seed, make_rng
 from narrow_nav.core.validation import integer, uint64
 from narrow_nav.evaluation.scenario_cards import fingerprint
 
+from .human_lanes import validate_catalog_human_lanes
+
 GENERATOR_VERSION = "p1-v1"
 STREAMS = ("spawn", "sensor", "robot_policy", "human_backend", "engine")
 
@@ -37,6 +39,8 @@ class MasterEpisodePlan:
             )
         ):
             raise ValueError("catalog schema or fingerprint mismatch")
+        # D13-PROD lane rule: no human endpoint inside the inflated walls.
+        validate_catalog_human_lanes(catalog)
         self.catalog = deepcopy(catalog)
         profile = self.catalog["profile"]
         self.catalog_sha256 = self.catalog["catalog_sha256"]
@@ -114,7 +118,6 @@ class MasterEpisodePlan:
                 else "train"
             )
         )
-        name, intervention = self.schedules[member]
         family_id = fingerprint((self.plan_id, "family", family_index + 1))
         seed = int.from_bytes(
             sha256(
@@ -122,6 +125,22 @@ class MasterEpisodePlan:
             ).digest()[:8],
             "big",
         )
+        return self._member_record(
+            index=index,
+            member=member,
+            case=case,
+            backend=backend,
+            profile=profile,
+            split=split,
+            family_id=family_id,
+            seed=seed,
+        )
+
+    def _member_record(
+        self, *, index, member, case, backend, profile, split, family_id, seed
+    ):
+        """Resolve one family member from its locked case, assignment, split and seed."""
+        name, intervention = self.schedules[member]
         scope_seeds = {
             stream: {"global": derive_seed(seed, stream)} for stream in STREAMS
         }
@@ -244,7 +263,7 @@ class MasterEpisodePlan:
                 raise ValueError("snapshot header does not match the frozen plan")
             if window is not None and not 1 <= window <= header["record_count"]:
                 raise ValueError("prefix is outside the snapshot")
-            counts = Coverage(self, window or header["record_count"])
+            counts = self.new_coverage(window or header["record_count"])
             for index, line in enumerate(snapshot, 1):
                 if index > header["record_count"]:
                     raise ValueError("snapshot contains extra records")
@@ -266,6 +285,9 @@ class MasterEpisodePlan:
             "coverage": counts.report(),
             "verified_records": len(seen),
         }
+
+    def new_coverage(self, size):
+        return Coverage(self, size)
 
     def write_snapshot(self, destination, requested_size, *, previous=None):
         header = self.header(requested_size)
@@ -333,6 +355,138 @@ class Coverage:
             "out_of_catalog_interaction_width_combinations": sorted(outside),
             "fixed_eval_included": self.size
             >= sum(self.plan.evaluation_families.values()) * len(self.plan.schedules),
+            "cooperation_qualification": "All H1/H2/H3 allocations are candidates until TASK 09.02. NC allocations are the scripted_noncoop control.",
+        }
+
+
+SPLIT_GENERATOR_VERSION = "p1-v2"
+
+
+class StratifiedMasterPlan(MasterEpisodePlan):
+    """D18 plan: fixed stratified splits, held-out OOD axes and a nested training order.
+
+    The catalog and per-family record content are those of ``p1-v1``; only the assignment of
+    case, backend, cooperation class, split and seed to each family differs (see
+    ``narrow_nav.dataset.splits``). Logical order: ``val_id``, ``test_id``, ``test_ood``
+    (backend axis, then scenario-card axis), then ``train`` in its interleaved order. The
+    members of a family stay contiguous, as in ``p1-v1``. The plan is finite.
+    """
+
+    def __init__(self, catalog, split_config):
+        from narrow_nav.dataset.splits import SplitAllocation, validate_split_config
+
+        super().__init__(catalog)
+        self.split_config = validate_split_config(deepcopy(split_config))
+        self.split_config_sha256 = fingerprint(self.split_config)
+        self.plan_id = fingerprint(
+            (
+                SPLIT_GENERATOR_VERSION,
+                self.catalog_sha256,
+                self.master_seed,
+                self.split_config_sha256,
+            )
+        )
+        self.allocation = SplitAllocation(self.catalog, self.split_config, self.plan_id)
+        self.cases_by_id = {case["case_id"]: case for case in self.cases}
+        self.total_records = len(self.allocation.families) * len(self.schedules)
+
+    def snapshot_size(self, requested_size):
+        size = super().snapshot_size(requested_size)
+        if size > self.total_records:
+            raise ValueError(f"the plan holds {self.total_records} records")
+        return size
+
+    def record(self, logical_index):
+        index = integer(logical_index, "logical index", minimum=1)
+        if index > self.total_records:
+            raise ValueError("logical index is outside the plan")
+        family_index, member = divmod(index - 1, len(self.schedules))
+        family = self.allocation.families[family_index]
+        seed = int.from_bytes(
+            sha256(
+                f"narrow_nav/{SPLIT_GENERATOR_VERSION}/{self.master_seed}/{family.family_id}".encode()
+            ).digest()[:8],
+            "big",
+        )
+        result = self._member_record(
+            index=index,
+            member=member,
+            case=self.cases_by_id[family.case_id],
+            backend=family.stratum.backend,
+            profile=family.stratum.cooperation_class,
+            split=family.split,
+            family_id=family.family_id,
+            seed=seed,
+        )
+        result["schema_version"] = 2
+        result["generator_version"] = SPLIT_GENERATOR_VERSION
+        result["split_config_sha256"] = self.split_config_sha256
+        result["split_assignment"] = {
+            "part": family.part,
+            "ood_axis": family.ood_axis,
+            "stratum": family.stratum.as_dict(),
+            "stratum_rank": family.stratum_rank,
+            "part_rank": family.part_rank,
+            "is_reserve": family.is_reserve,
+        }
+        return result
+
+    def header(self, requested_size):
+        return {
+            "schema_version": 2,
+            "generator_version": SPLIT_GENERATOR_VERSION,
+            "plan_id": self.plan_id,
+            "catalog_sha256": self.catalog_sha256,
+            "split_config_sha256": self.split_config_sha256,
+            "requested_size": requested_size,
+            "record_count": self.snapshot_size(requested_size),
+            "family_size": len(self.schedules),
+            "total_records": self.total_records,
+            "split_parts": self.allocation.summary(),
+            "train_nested_sizes": list(self.allocation.train_nested_sizes),
+            "qualification": "PROVISIONAL_LOCAL",
+        }
+
+    def new_coverage(self, size):
+        return SplitCoverage(self, size)
+
+
+class SplitCoverage:
+    """Per-split marginals of a v2 snapshot prefix."""
+
+    def __init__(self, plan, size):
+        self.plan = plan
+        self.size = size
+        self.marginals = defaultdict(lambda: defaultdict(Counter))
+        self.families = defaultdict(set)
+
+    def add(self, record):
+        split = record["split"]
+        values = {
+            "card": record["scenario_card_id"],
+            "width_m": str(record["corridor_geometry"]["corridor_width_m"]),
+            "backend": record["backend"],
+            "cooperation_class": record["cooperation_profile_candidate"],
+            "ood_axis": str(record["split_assignment"]["ood_axis"]),
+            "case": record["case_id"],
+        }
+        for name, value in values.items():
+            self.marginals[split][name][value] += 1
+        self.families[split].add(record["branch_family_id"])
+
+    def report(self):
+        evaluation = sum(
+            len(self.plan.allocation.by_part[part])
+            for part in ("val_id", "test_id", "test_ood_backend", "test_ood_scenario_card")
+        ) * len(self.plan.schedules)
+        return {
+            "record_count": self.size,
+            "families_by_split": {split: len(ids) for split, ids in self.families.items()},
+            "marginals_by_split": {
+                split: {name: dict(counter) for name, counter in names.items()}
+                for split, names in self.marginals.items()
+            },
+            "fixed_eval_included": self.size >= evaluation,
             "cooperation_qualification": "All H1/H2/H3 allocations are candidates until TASK 09.02. NC allocations are the scripted_noncoop control.",
         }
 
