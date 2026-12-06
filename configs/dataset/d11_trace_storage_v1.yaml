@@ -1,0 +1,24 @@
+schema_version: 1
+policy_id: d11_split_trace_storage_v1
+# D11-STORAGE (decided 2026-12-05, implemented 2026-12-06): the writer picks the MPPI trace
+# storage profile of each episode when it writes it, from the split already in the plan.
+trace_config: configs/navigation/mppi_trace_v1.yaml
+full_profile: pilot_full_p23
+compact_profile: compact_train_topk_random
+# D11-STORAGE addendum (2026-12-06): during the pilot (09.13) every episode of every split is
+# recorded with the full profile; the split rules below apply from production (09.14) on.
+phases:
+  pilot: all_full
+  production: by_split
+# Fixed evaluation splits keep every candidate. p1-v1 plans use validation/test.
+full_splits: [val_id, test_id, test_ood, validation, test]
+compact_splits: [train]
+train_audit:
+  # 5 % audit sample of train, chosen by hash, never by RNG, so Local and Colab pick the same
+  # families and a resumed run picks them again:
+  # int(sha256(utf-8(branch_family_id)).hexdigest(), 16) % modulus == residue.
+  key: branch_family_id
+  modulus: 20
+  residue: 0
+# Every anchor tick keeps the full trace (all candidates, native dtype), compact shards included.
+anchor_tick_full_retention: true

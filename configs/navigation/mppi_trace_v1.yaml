@@ -1,14 +1,15 @@
 schema_version: 1
 profile_id: mppi_trace_v1
 # Versioned P2.3 MPPI planning trace storage & retention specification (TASK 09.08).
-# Production storage profile selection is deferred until after pilot storage measurements.
+# D11-STORAGE addendum (2026-12-06): pilot_full_p23 and compact_train_topk_random are approved
+# for production; candidate costs are stored in float64 in every profile (trace schema 2).
 
 default_profile: pilot_full_p23
 
 profiles:
   pilot_full_p23:
     description: Full lossless P2.3 trace retaining all 21 fields for pilot audit and QA.
-    researcher_approved_for_production: false
+    researcher_approved_for_production: true
     tensor_dtype: float32
     compress_npz: true
     retain_sampled_controls: true
@@ -27,6 +28,8 @@ profiles:
       Provisional reduced-retention training profile retaining top-K lowest-cost
       candidates and explicitly declaring subsampled/unavailable P2.3 batch fields
       in manifest.json. Requires explicit researcher approval before production use.
+    # Superseded by compact_train_topk_random (D11-STORAGE addendum 2026-12-06).
+    deprecated: true
     researcher_approved_for_production: false
     tensor_dtype: float32
     compress_npz: true
@@ -40,6 +43,42 @@ profiles:
     candidate_retention_mode: top_k_by_cost
     candidate_retention_k: 16
     sampling_policy_version: top_k_lowest_cost_v1
+
+  # D11-STORAGE (2026-12-06): training-shard profile. Keeps the top-K lowest-cost candidates
+  # plus M candidates drawn uniformly from the rest, each with its original batch index
+  # (candidate_indices), so poor candidates stay available for scoring MPPI candidates later.
+  # Every declared anchor tick is kept in full whatever the profile (anchor_* tensors).
+  # K is measured, not chosen: candidate_retention_k_rule on the pilot_full_p23 traces of the
+  # pilot (TASK 09.13, topk_weight_mass_rule). K and M stay null until then, and the profile
+  # refuses to load while they are null.
+  compact_train_topk_random:
+    description: >-
+      Training-shard profile: top-K by cost (K measured at the pilot) plus M uniformly drawn
+      candidates with original indices; anchor ticks in full.
+    researcher_approved_for_production: true
+    tensor_dtype: float32
+    compress_npz: true
+    retain_sampled_controls: true
+    retain_sampled_trajectories: false
+    retain_candidate_costs: true
+    retain_cost_components: true
+    retain_candidate_weights: true
+    retain_local_costmap: true
+    retain_iteration_traces: false
+    candidate_retention_mode: top_k_by_cost_plus_random
+    # Set once by scripts/diagnostics/d11_topk_weight_mass.py --freeze-k after the pilot, then
+    # frozen for the whole production (the script refuses to overwrite it).
+    candidate_retention_k: null
+    candidate_retention_k_evidence: null
+    candidate_retention_k_rule:
+      measured_on: pilot_full_p23 traces of the pilot episodes in split train (TASK 09.13)
+      top_k_weight_mass_min: 0.99
+      tick_fraction_min: 0.95
+      # K = min(ceil_to_multiple_of_8(K_rule), B - M), B = num_samples of the MPPI config.
+      round_up_to_multiple_of: 8
+      batch_size_source: configs/navigation/mppi_baseline_v1.yaml num_samples
+    candidate_retention_random_m: 16
+    sampling_policy_version: top_k_lowest_cost_plus_uniform_random_v1
 
 horizon_contract:
   horizon_steps: 30

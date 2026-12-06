@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 from math import hypot
@@ -34,7 +35,24 @@ from narrow_nav.perception.policy_view import assert_policy_view_clean
 from .config import CRITIC_NAMES, MPPIBaselineConfig
 from .mppi import MPPIPlanResult
 
-TRACE_SCHEMA_VERSION = 1
+# 2 (D11-STORAGE addendum 2026-12-06): candidate costs are stored in float64 in every profile
+# (full, compact, anchor); other tensors keep the profile dtype. 1 = float32 costs (legacy).
+TRACE_SCHEMA_VERSION = 2
+SUPPORTED_TRACE_SCHEMA_VERSIONS = (1, 2)
+COST_DTYPE = np.float64
+LEGACY_FLOAT32_COSTS = "legacy_float32_costs"
+RETENTION_MODES = ("all", "top_k_by_cost", "top_k_by_cost_plus_random")
+RANDOM_RETENTION_POLICY = "uniform_without_replacement_outside_top_k_seeded_by_plan_id_v1"
+# Per-candidate arrays kept in full, at native dtype, for every declared anchor tick.
+ANCHOR_FULL_KEYS = (
+    "anchor_optimized_controls",
+    "anchor_sampled_controls",
+    "anchor_sampled_trajectories",
+    "anchor_candidate_costs",
+    "anchor_cost_components",
+    "anchor_candidate_weights",
+    "anchor_action_feasibility_mask",
+)
 TRACE_FORMAT_ID = "narrow_nav_mppi_trace_v1"
 
 P23_ALL_21_FIELDS: tuple[str, ...] = (
@@ -77,8 +95,11 @@ class MPPITraceStorageProfile:
     retain_candidate_weights: bool = True
     retain_local_costmap: bool = True
     retain_iteration_traces: bool = True
-    candidate_retention_mode: Literal["all", "top_k_by_cost"] = "all"
+    candidate_retention_mode: Literal["all", "top_k_by_cost", "top_k_by_cost_plus_random"] = "all"
     candidate_retention_k: int | None = None
+    # Extra uniformly drawn candidates beyond the top-K (``top_k_by_cost_plus_random``), kept
+    # with their original batch index so that poor candidates stay available (D11-STORAGE).
+    candidate_retention_random_m: int | None = None
     sampling_policy_version: str = "full_all_candidates_v1"
     expected_horizon_steps: int | None = 30
     expected_model_dt_s: float | None = 0.10
@@ -88,16 +109,28 @@ class MPPITraceStorageProfile:
         identifier(self.profile_name, "profile_name")
         if self.tensor_dtype not in ("float32", "float64"):
             raise ConfigurationError(f"unsupported tensor_dtype {self.tensor_dtype!r}")
-        if self.candidate_retention_mode not in ("all", "top_k_by_cost"):
+        if self.candidate_retention_mode not in RETENTION_MODES:
             raise ConfigurationError(
                 f"unsupported candidate_retention_mode {self.candidate_retention_mode!r}"
             )
-        if self.candidate_retention_mode == "top_k_by_cost":
+        if self.candidate_retention_mode != "all":
             if self.candidate_retention_k is None:
                 raise ConfigurationError(
-                    "candidate_retention_k is required for top_k_by_cost mode"
+                    f"candidate_retention_k is required for {self.candidate_retention_mode} "
+                    "mode; under D11-STORAGE it is measured on the pilot full traces "
+                    "(topk_weight_mass_rule), not chosen by hand"
                 )
             integer(self.candidate_retention_k, "candidate_retention_k", minimum=1)
+        if self.candidate_retention_mode == "top_k_by_cost_plus_random":
+            if self.candidate_retention_random_m is None:
+                raise ConfigurationError(
+                    "candidate_retention_random_m is required for top_k_by_cost_plus_random"
+                )
+            integer(self.candidate_retention_random_m, "candidate_retention_random_m", minimum=1)
+        elif self.candidate_retention_random_m is not None:
+            raise ConfigurationError(
+                "candidate_retention_random_m only applies to top_k_by_cost_plus_random"
+            )
         if self.expected_horizon_steps is not None:
             integer(self.expected_horizon_steps, "expected_horizon_steps", minimum=1)
         if self.expected_model_dt_s is not None and self.expected_model_dt_s <= 0.0:
@@ -143,6 +176,8 @@ class MPPITraceStorageProfile:
             "retain_iteration_traces": self.retain_iteration_traces,
             "candidate_retention_mode": self.candidate_retention_mode,
             "candidate_retention_k": self.candidate_retention_k,
+            "candidate_retention_random_m": self.candidate_retention_random_m,
+            "anchor_tick_full_retention": True,
             "sampling_policy_version": self.sampling_policy_version,
             "expected_horizon_steps": self.expected_horizon_steps,
             "expected_model_dt_s": self.expected_model_dt_s,
@@ -207,6 +242,11 @@ def load_mppi_trace_profile(
                 if p["candidate_retention_k"] is not None
                 else None
             ),
+            candidate_retention_random_m=(
+                int(p["candidate_retention_random_m"])
+                if p.get("candidate_retention_random_m") is not None
+                else None
+            ),
             sampling_policy_version=str(p["sampling_policy_version"]),
             expected_horizon_steps=expected_h,
             expected_model_dt_s=expected_dt,
@@ -229,17 +269,39 @@ def _fsync_file(path: Path) -> None:
         os.fsync(fh.fileno())
 
 
+def _random_retention_seed(plan_id: str) -> int:
+    digest = sha256(f"narrow_nav/mppi_trace/random_retention/v1/{plan_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
 def _select_candidate_indices(
     plan: MPPIPlanResult,
     profile: MPPITraceStorageProfile,
-) -> np.ndarray:
+) -> tuple[np.ndarray, int]:
+    """Retained batch indices and how many of them (a prefix) are the top-K by cost.
+
+    ``top_k_by_cost_plus_random`` appends ``M`` indices drawn uniformly without replacement
+    from the candidates outside the top-K, with a generator seeded by the plan ID, so the
+    draw is the same on every platform and on every replay. They are stored in ascending
+    order after the top-K; ``candidate_indices`` keeps the original batch index of each.
+    """
     b = int(plan.sampled_controls.shape[0])
     if profile.candidate_retention_mode == "all":
-        return np.arange(b, dtype=np.int32)
+        return np.arange(b, dtype=np.int32), b
     k = min(b, int(profile.candidate_retention_k or b))
+    m = int(profile.candidate_retention_random_m or 0)
+    total = min(b, k + m)
     if not plan.optimizer_executed or not np.all(np.isfinite(plan.candidate_costs)):
-        return np.arange(k, dtype=np.int32)
-    return np.argsort(plan.candidate_costs, kind="stable")[:k].astype(np.int32)
+        # No costs to rank: keep a fixed prefix of the batch and say no top-K exists.
+        return np.arange(total if m else k, dtype=np.int32), 0
+    order = np.argsort(plan.candidate_costs, kind="stable")
+    top = order[:k]
+    if not m:
+        return top.astype(np.int32), k
+    rest = np.sort(order[k:])
+    rng = np.random.Generator(np.random.PCG64(_random_retention_seed(plan.plan_id)))
+    extra = np.sort(rng.choice(rest, size=min(m, rest.size), replace=False))
+    return np.concatenate([top, extra]).astype(np.int32), k
 
 
 class MPPITraceRecorder:
@@ -253,7 +315,10 @@ class MPPITraceRecorder:
         storage_profile: MPPITraceStorageProfile | None = None,
         trace_config_sha256: str = "",
         mppi_seed: int | None = None,
+        full_retention_ticks: Iterable[int] = (),
     ) -> None:
+        """``full_retention_ticks``: anchor ticks whose plan is kept in full (every candidate,
+        native dtype) whatever the profile, so 4a provenance can be checked (D11-STORAGE)."""
         identifier(episode_id, "episode_id")
         require_type(mppi_config, MPPIBaselineConfig, "mppi_config")
         self._episode_id = episode_id
@@ -281,6 +346,12 @@ class MPPITraceRecorder:
             )
         self._trace_config_sha256 = trace_config_sha256
         self._mppi_seed = mppi_seed
+        self._full_retention_ticks = frozenset(
+            integer(t, "full_retention_tick", minimum=0) for t in full_retention_ticks
+        )
+        self._anchor_full: dict[str, list[np.ndarray]] = {k: [] for k in ANCHOR_FULL_KEYS}
+        self._anchor_rows: list[int] = []
+        self._anchor_hashes: list[dict[str, Any]] = []
 
         self._plan_records: list[dict[str, Any]] = []
         self._exec_records: list[dict[str, Any]] = []
@@ -409,7 +480,34 @@ class MPPITraceRecorder:
 
         row_idx = len(self._plan_records)
         dtype = self._profile.np_dtype
-        sel_idx = _select_candidate_indices(plan, self._profile)
+        sel_idx, top_k_count = _select_candidate_indices(plan, self._profile)
+        full_anchor = tick in self._full_retention_ticks
+        if full_anchor:
+            native = {
+                "anchor_optimized_controls": plan.optimized_controls,
+                "anchor_sampled_controls": plan.sampled_controls,
+                "anchor_sampled_trajectories": plan.sampled_trajectories,
+                "anchor_candidate_costs": plan.candidate_costs,
+                "anchor_cost_components": plan.cost_components,
+                "anchor_candidate_weights": plan.candidate_weights,
+                "anchor_action_feasibility_mask": plan.action_feasibility_mask,
+            }
+            for key, value in native.items():
+                self._anchor_full[key].append(np.array(value, copy=True))
+            self._anchor_rows.append(row_idx)
+            self._anchor_hashes.append(
+                {
+                    "row_index": row_idx,
+                    "tick": tick,
+                    # Same byte hashes as the MPPI part of the branch prefix_fingerprint.
+                    **{
+                        f"{key}_sha256": sha256(
+                            np.ascontiguousarray(native[key]).tobytes()
+                        ).hexdigest()
+                        for key in ANCHOR_FULL_KEYS
+                    },
+                }
+            )
 
         self._opt_controls.append(plan.optimized_controls.astype(dtype, copy=True))
         self._sel_controls.append(plan.selected_control_sequence.astype(dtype, copy=True))
@@ -428,7 +526,7 @@ class MPPITraceRecorder:
             )
         if self._profile.retain_candidate_costs:
             self._cand_costs.append(
-                plan.candidate_costs[sel_idx].astype(dtype, copy=True)
+                plan.candidate_costs[sel_idx].astype(COST_DTYPE, copy=True)
             )
         if self._profile.retain_cost_components:
             self._cost_comps.append(
@@ -460,7 +558,7 @@ class MPPITraceRecorder:
                 self._iter_cand_costs.append(
                     np.stack(
                         [
-                            it.candidate_costs[sel_idx].astype(dtype)
+                            it.candidate_costs[sel_idx].astype(COST_DTYPE)
                             for it in plan.iteration_traces
                         ],
                         axis=0,
@@ -493,6 +591,8 @@ class MPPITraceRecorder:
             "horizon_steps": h,
             "num_samples_total": b,
             "num_samples_retained": len(sel_idx),
+            "num_top_k_retained": int(top_k_count),
+            "full_retention_anchor": full_anchor,
             "num_critics": c,
             "critic_names": list(plan.critic_names),
             "temperature": float(plan.temperature),
@@ -693,6 +793,13 @@ class MPPITraceRecorder:
                 arrays["iteration_candidate_costs"] = np.stack(
                     self._iter_cand_costs, axis=0
                 )
+            # Anchor tensors have their own axis 0 (one row per retained anchor plan).
+            anchor_arrays: dict[str, np.ndarray] = {}
+            if self._anchor_rows:
+                anchor_arrays["anchor_row_index"] = np.asarray(self._anchor_rows, dtype=np.int64)
+                for key in ANCHOR_FULL_KEYS:
+                    anchor_arrays[key] = np.stack(self._anchor_full[key], axis=0)
+            arrays.update(anchor_arrays)
 
             if self._profile.compress_npz:
                 np.savez_compressed(tensors_path, **arrays)
@@ -726,6 +833,17 @@ class MPPITraceRecorder:
                 "num_plans": len(self._plan_records),
                 "num_executions_joined": len(self._exec_records),
                 "tensor_shapes": {k: list(v.shape) for k, v in arrays.items()},
+                "anchor_full_retention": {
+                    "declared_ticks": sorted(self._full_retention_ticks),
+                    "rows": list(self._anchor_hashes),
+                    "tensor_keys": sorted(anchor_arrays),
+                    "random_retention_policy": (
+                        RANDOM_RETENTION_POLICY
+                        if self._profile.candidate_retention_mode
+                        == "top_k_by_cost_plus_random"
+                        else None
+                    ),
+                },
                 "tensor_dtypes": {k: str(v.dtype) for k, v in arrays.items()},
                 "uncompressed_tensor_bytes": uncompressed_tensor_bytes,
                 "payload_disk_bytes": int(
@@ -765,6 +883,10 @@ class MPPITraceReader:
         if self._manifest.get("format_id") != TRACE_FORMAT_ID:
             raise ContractError(
                 f"unexpected MPPI trace format_id {self._manifest.get('format_id')!r}"
+            )
+        if self._manifest.get("schema_version") not in SUPPORTED_TRACE_SCHEMA_VERSIONS:
+            raise ContractError(
+                f"unsupported MPPI trace schema_version {self._manifest.get('schema_version')!r}"
             )
         self._plans: tuple[dict[str, Any], ...] | None = None
         self._executions: tuple[dict[str, Any], ...] | None = None
@@ -863,6 +985,52 @@ class MPPITraceReader:
             "mppi.planning_status": rec["planning_status"],
         }
 
+    def anchor_plan(self, tick: int) -> dict[str, Any]:
+        """Full anchor-tick plan (every candidate, native dtype) recorded at ``tick``."""
+        self._ensure_loaded()
+        assert self._plans is not None and self._tensors is not None
+        if "anchor_row_index" not in self._tensors:
+            raise ContractError("trace has no full-retention anchor plan")
+        rows = [int(r) for r in self._tensors["anchor_row_index"]]
+        hits = [i for i, r in enumerate(rows) if self._plans[r]["tick"] == tick]
+        if len(hits) != 1:
+            raise ContractError(f"no unique full-retention anchor plan at tick {tick}")
+        i = hits[0]
+        out: dict[str, Any] = {"plan_record": self._plans[rows[i]], "row_index": rows[i]}
+        for key in ANCHOR_FULL_KEYS:
+            out[key.removeprefix("anchor_")] = self._tensors[key][i]
+        return out
+
+    def _verify_anchor_full_retention(self, n_plans: int) -> None:
+        assert self._plans is not None and self._tensors is not None
+        meta = self._manifest.get("anchor_full_retention")
+        if meta is None:
+            return  # traces published before D11-STORAGE anchor retention
+        declared = set(meta["declared_ticks"])
+        rows = (
+            [int(r) for r in self._tensors["anchor_row_index"]]
+            if "anchor_row_index" in self._tensors
+            else []
+        )
+        flagged = [i for i, rec in enumerate(self._plans) if rec.get("full_retention_anchor")]
+        if rows != flagged or len(rows) != len(meta["rows"]):
+            raise ContractError("anchor rows disagree between plans, tensors and manifest")
+        for i, row in enumerate(rows):
+            if not 0 <= row < n_plans or self._plans[row]["tick"] not in declared:
+                raise ContractError(f"anchor row {row} is not a declared anchor tick")
+            info = meta["rows"][i]
+            if info["row_index"] != row:
+                raise ContractError("anchor manifest row order mismatch")
+            for key in ANCHOR_FULL_KEYS:
+                if self._tensors[key].shape[0] != len(rows):
+                    raise ContractError(f"anchor tensor {key!r} axis-0 mismatch")
+                digest = sha256(np.ascontiguousarray(self._tensors[key][i]).tobytes()).hexdigest()
+                if digest != info[f"{key}_sha256"]:
+                    raise ContractError(f"anchor tensor {key!r} hash mismatch at row {row}")
+            b = int(self._plans[row]["num_samples_total"])
+            if self._tensors["anchor_sampled_controls"].shape[1] != b:
+                raise ContractError("anchor plan does not retain every candidate")
+
     def verify_integrity(self) -> dict[str, Any]:
         """Verify SHA-256 checksums, 21 P2.3 contracts, shapes, causality, and joins."""
         files_meta = self._manifest["files"]
@@ -926,6 +1094,8 @@ class MPPITraceReader:
                 raise ContractError(
                     f"shape mismatch for {key!r}: {list(self._tensors[key].shape)} != {expected_shape}"
                 )
+            if key.startswith("anchor_"):
+                continue  # anchor tensors are indexed by anchor_row_index (checked below)
             if self._tensors[key].shape[0] != n_plans:
                 raise ContractError(f"tensor {key!r} axis-0 does not match num_plans")
         for key in ("optimized_controls", "selected_control_sequence"):
@@ -957,6 +1127,22 @@ class MPPITraceReader:
         seen_ids: set[str] = set()
         plan_map: dict[str, dict[str, Any]] = {}
         max_weight_recomp_err = 0.0
+        warnings: list[str] = []
+        schema = int(self._manifest["schema_version"])
+        legacy_costs = False
+        for key in ("candidate_costs", "iteration_candidate_costs", "anchor_candidate_costs"):
+            if key not in self._tensors:
+                continue
+            dtype = self._tensors[key].dtype
+            if dtype == np.float64:
+                continue
+            if schema >= 2:
+                raise ContractError(f"{key} must be float64 in trace schema {schema}, got {dtype}")
+            legacy_costs = True
+        if legacy_costs:
+            # Old traces stay readable; their float32 costs cannot reproduce the float64
+            # softmax to 1e-4, so that one check becomes a warning (components still checked).
+            warnings.append(LEGACY_FLOAT32_COSTS)
         max_cost_sum_err = 0.0
         optimizer_executed_count = 0
 
@@ -1021,7 +1207,7 @@ class MPPITraceReader:
                     w_ref = exp_w / float(np.sum(exp_w))
                     w_err = float(np.max(np.abs(w - w_ref)))
                     max_weight_recomp_err = max(max_weight_recomp_err, w_err)
-                    if w_err > 1e-4:
+                    if w_err > 1e-4 and not legacy_costs:
                         raise ContractError(
                             f"softmax weight mismatch ({w_err:.4e}) in plan {pid!r}"
                         )
@@ -1046,6 +1232,8 @@ class MPPITraceReader:
                         raise ContractError(
                             f"fabricated candidate_costs found on fallback plan {pid!r}"
                         )
+
+        self._verify_anchor_full_retention(n_plans)
 
         # Verify post-execution join consistency.
         for ex in self._executions:
@@ -1075,7 +1263,85 @@ class MPPITraceReader:
             "optimizer_executed_count": optimizer_executed_count,
             "max_cost_sum_err": max_cost_sum_err,
             "max_weight_recomp_err": max_weight_recomp_err,
+            "trace_schema_version": schema,
+            "warnings": warnings,
             "total_disk_bytes": self._manifest["total_disk_bytes"],
             "directory_disk_bytes": directory_disk_bytes,
             "uncompressed_tensor_bytes": self._manifest["uncompressed_tensor_bytes"],
         }
+
+
+def topk_weight_mass_rule(
+    weight_rows: Iterable[np.ndarray],
+    *,
+    mass_min: float,
+    tick_fraction_min: float,
+) -> dict[str, Any]:
+    """D11-STORAGE rule for K: the smallest K whose top-K candidates keep ``>= mass_min`` of
+    the total MPPI weight on at least ``tick_fraction_min`` of the ticks.
+
+    ``weight_rows`` holds the full normalised weight vector of every optimizer-executed tick
+    (from ``pilot_full_p23`` traces). Top-K by cost and top-K by weight are the same set, as
+    the weights are a softmax of ``-cost / temperature``. Per tick, ``k_t`` is the smallest
+    count reaching ``mass_min``; K is the ``ceil(tick_fraction_min * n)``-th smallest ``k_t``.
+    """
+    if not 0.0 < mass_min <= 1.0 or not 0.0 < tick_fraction_min <= 1.0:
+        raise ConfigurationError("mass_min and tick_fraction_min must lie in (0, 1]")
+    per_tick: list[int] = []
+    batch: int | None = None
+    for row in weight_rows:
+        w = np.asarray(row, dtype=np.float64)
+        if w.ndim != 1 or not np.all(np.isfinite(w)) or float(np.min(w)) < 0.0:
+            raise ContractError("weight rows must be finite, non-negative vectors")
+        total = float(np.sum(w))
+        if abs(total - 1.0) > 1e-4:
+            raise ContractError(f"weight row is not normalised (sum={total:.6f})")
+        if batch is None:
+            batch = int(w.size)
+        elif w.size != batch:
+            raise ContractError("weight rows must share one batch size")
+        cumulative = np.cumsum(np.sort(w)[::-1]) / total
+        per_tick.append(int(np.searchsorted(cumulative, mass_min - 1e-12)) + 1)
+    if not per_tick:
+        raise ContractError("no optimizer-executed tick to measure")
+    k_t = np.sort(np.asarray(per_tick, dtype=np.int64))
+    n = int(k_t.size)
+    rank = int(np.ceil(tick_fraction_min * n - 1e-9))
+    k = int(k_t[max(rank, 1) - 1])
+    quantiles = {f"p{q}": int(np.percentile(k_t, q, method="higher")) for q in (50, 90, 95, 99)}
+    return {
+        "rule": "smallest K with top-K weight mass >= mass_min on >= tick_fraction_min of ticks",
+        "mass_min": mass_min,
+        "tick_fraction_min": tick_fraction_min,
+        "ticks": n,
+        "batch_size": batch,
+        "k": k,
+        "fraction_of_ticks_meeting_mass_at_k": float(np.mean(k_t <= k)),
+        "k_per_tick_quantiles": quantiles,
+        "k_per_tick_max": int(k_t[-1]),
+    }
+
+
+def freeze_compact_k(k_rule: int, *, batch_size: int, random_m: int, multiple: int = 8) -> int:
+    """D11-STORAGE addendum: ``K = min(ceil_to_multiple_of_8(K_rule), B - M)``."""
+    integer(k_rule, "K_rule", minimum=1)
+    integer(batch_size, "batch_size B", minimum=1)
+    integer(random_m, "random M", minimum=0)
+    integer(multiple, "multiple", minimum=1)
+    if batch_size - random_m < 1:
+        raise ConfigurationError("B - M must leave room for at least one top-K candidate")
+    rounded = -(-k_rule // multiple) * multiple
+    return min(rounded, batch_size - random_m)
+
+
+def trace_weight_rows(reader: MPPITraceReader) -> list[np.ndarray]:
+    """Full weight vectors of the optimizer-executed ticks of a ``candidate_retention_mode=all``
+    trace (the input of ``topk_weight_mass_rule``)."""
+    if reader.manifest["storage_profile"]["candidate_retention_mode"] != "all":
+        raise ContractError("the K rule needs traces that keep every candidate")
+    weights = reader.tensors["candidate_weights"]
+    return [
+        weights[i]
+        for i, rec in enumerate(reader.plans)
+        if rec["optimizer_executed"]
+    ]

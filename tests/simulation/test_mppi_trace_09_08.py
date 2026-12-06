@@ -1043,7 +1043,9 @@ def test_t07_storage_ram_io_benchmark_and_atomic_integrity(tmp_path: Path) -> No
     compact_profile, _ = load_mppi_trace_profile(
         TRACE_CFG_PATH, "compact_training_candidate_provisional"
     )
-    assert full_profile.researcher_approved_for_production is False
+    # D11-STORAGE addendum (2026-12-06): pilot_full_p23 approved; the provisional compact
+    # profile stays unapproved and is deprecated.
+    assert full_profile.researcher_approved_for_production is True
     assert compact_profile.researcher_approved_for_production is False
     assert full_profile.unavailable_p23_fields() == ()
     assert compact_profile.unavailable_p23_fields() == ("mppi.sampled_trajectories",)
