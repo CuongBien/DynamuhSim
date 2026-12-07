@@ -112,8 +112,26 @@ BRANCH_SET_FIXED = ("natural_closed_loop_mppi", "scripted_advance", "scripted_st
 
 
 @dataclass(frozen=True, slots=True)
+class StallPolicy:
+    """D-ENV E6 (2026-12-06): anchor when the natural MPPI run stalls, profile v3.
+
+    Robot speed on the 10 Hz grid is the displacement over the previous 100 ms divided by
+    100 ms. A stall is ``speed < speed_threshold_mps`` on consecutive grid samples covering
+    ``duration_ns`` while the robot is not at its goal; its anchor is the grid time at which the
+    duration is complete. One anchor per stall; the next needs ``rearm_moving_ns`` of motion.
+    """
+
+    definition_id: str
+    speed_threshold_mps: float
+    duration_ns: int
+    rearm_moving_ns: int
+    speed_estimate: str
+
+
+@dataclass(frozen=True, slots=True)
 class AnchorPolicy:
-    """D12b-MIX interaction-event anchors (decided 2026-12-05/06), profile v2."""
+    """D12b-MIX interaction-event anchors (decided 2026-12-05/06), profile v2; profile v3 adds
+    the D-ENV E6 stall anchor."""
 
     definition_id: str
     distance: str
@@ -127,6 +145,7 @@ class AnchorPolicy:
     insufficient_history_policy: str
     late_offset_ns: int
     require_full_history: bool
+    stall: StallPolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,8 +205,8 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
     data = OmegaConf.to_container(
         OmegaConf.load(path), resolve=True, throw_on_missing=True
     )
-    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2):
-        raise ConfigurationError("action_branching config requires schema_version 1 or 2")
+    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3):
+        raise ConfigurationError("action_branching config requires schema_version 1, 2 or 3")
     schema = int(data["schema_version"])
     t = data["timing"]
     c = data["conditioning"]
@@ -324,6 +343,26 @@ def _parse_anchor_policy(data: dict[str, Any], schema: int, *, grid_dt: int) -> 
         )
     if not policy.require_full_history:
         raise ConfigurationError("anchor_policy.require_full_history=false is not implemented")
+    stall = a.get("stall")
+    if (stall is None) != (schema < 3):
+        raise ConfigurationError("anchor_policy.stall is required from schema_version 3 only")
+    if stall is not None:
+        duration = integer(int(stall["duration_ns"]), "anchor_policy.stall.duration_ns", minimum=grid_dt)
+        rearm = integer(int(stall["rearm_moving_ns"]), "anchor_policy.stall.rearm_moving_ns", minimum=grid_dt)
+        if duration % grid_dt or rearm % grid_dt:
+            raise ConfigurationError("anchor_policy.stall durations must align to dataset_grid_dt_ns")
+        if stall["speed_estimate"] != "grid_displacement_over_previous_100ms":
+            raise ConfigurationError("anchor_policy.stall.speed_estimate is not implemented")
+        policy = replace(
+            policy,
+            stall=StallPolicy(
+                definition_id=identifier(str(stall["definition_id"]), "anchor_policy.stall.definition_id"),
+                speed_threshold_mps=positive(float(stall["speed_threshold_mps"]), "stall speed"),
+                duration_ns=duration,
+                rearm_moving_ns=rearm,
+                speed_estimate=str(stall["speed_estimate"]),
+            ),
+        )
     return policy
 
 
@@ -1291,6 +1330,9 @@ class InteractionEvent:
 
 
 TRIGGER_THRESHOLD_CROSSING = "threshold_crossing"
+TRIGGER_STALL_ONSET = "stall_onset"
+STALL_ENTITY_ID = "robot"
+DROP_STALL_INSUFFICIENT_HISTORY = "stall_insufficient_history"
 TRIGGER_ALREADY_WITHIN_AT_MIN_HISTORY = "already_within_at_min_history"
 DROP_INSUFFICIENT_HISTORY_AT_CROSSING = "insufficient_history_at_crossing"
 DROP_ANCHOR_AT_OR_AFTER_TERMINAL = "anchor_at_or_after_natural_terminal"
@@ -1318,12 +1360,75 @@ def _triggered(dist: dict[int, float], t_ns: int, grid_dt_ns: int, threshold_m: 
     return d_now <= threshold_m and d_now < d_prev
 
 
+def detect_stall_anchors(
+    reference: NaturalReferenceTrajectory,
+    stall: StallPolicy,
+    *,
+    grid_dt_ns: int,
+    min_prefix_history_ns: int,
+    goal_xy: tuple[float, float] | None,
+    goal_tolerance_m: float | None,
+) -> list[dict[str, Any]]:
+    """D-ENV E6 stall anchors on the 10 Hz grid (see ``StallPolicy``).
+
+    A stall complete before ``min_prefix_history_ns`` is anchored at that time when it still
+    holds there (``stall_onset_at_min_history``, as the approach rule does); otherwise it is
+    dropped with ``stall_insufficient_history``."""
+    t = np.asarray(reference.time_ns, dtype=np.int64)
+    r = np.asarray(reference.robot_xy, dtype=np.float64)
+    index = {int(ti): k for k, ti in enumerate(t) if ti % grid_dt_ns == 0}
+    need = stall.duration_ns // grid_dt_ns
+    rearm = stall.rearm_moving_ns // grid_dt_ns
+    out: list[dict[str, Any]] = []
+    slow_run, moving_run, armed, pending = 0, 0, True, None
+    for g in sorted(index):
+        prev = index.get(g - grid_dt_ns)
+        if prev is None:
+            continue
+        here = index[g]
+        speed = float(np.hypot(*(r[here] - r[prev]))) / (grid_dt_ns / 1e9)
+        at_goal = (
+            goal_xy is not None
+            and goal_tolerance_m is not None
+            and float(np.hypot(r[here][0] - goal_xy[0], r[here][1] - goal_xy[1])) <= goal_tolerance_m
+        )
+        if speed < stall.speed_threshold_mps and not at_goal:
+            slow_run += 1
+            moving_run = 0
+        else:
+            if pending is not None:
+                out.append({**pending, "status": "dropped", "reason": DROP_STALL_INSUFFICIENT_HISTORY})
+                pending = None
+            slow_run = 0
+            if speed >= stall.speed_threshold_mps:
+                moving_run += 1
+                if moving_run >= rearm:
+                    armed = True
+            continue
+        if pending is not None and g >= min_prefix_history_ns:
+            out.append({**pending, "stall_time_ns": g, "trigger_rule": "stall_onset_at_min_history"})
+            pending = None
+        elif armed and slow_run >= need:
+            row = {"entity_id": STALL_ENTITY_ID, "stall_time_ns": g,
+                   "stall_started_ns": g - need * grid_dt_ns, "trigger_rule": TRIGGER_STALL_ONSET}
+            armed = False
+            if g >= min_prefix_history_ns:
+                out.append(row)
+            else:
+                pending = row
+    if pending is not None:
+        out.append({**pending, "status": "dropped", "reason": DROP_STALL_INSUFFICIENT_HISTORY})
+    return out
+
+
 def detect_interaction_events(
     reference: NaturalReferenceTrajectory,
     policy: AnchorPolicy,
     *,
     min_prefix_history_ns: int,
     grid_dt_ns: int,
+    goal_xy: tuple[float, float] | None = None,
+    goal_tolerance_m: float | None = None,
 ) -> dict[str, Any]:
     """Locate interaction events and their early/late anchors on the natural trajectory.
 
@@ -1390,6 +1495,27 @@ def detect_interaction_events(
             candidates.append(row)
         per_human.append(row)
 
+    stalls: list[dict[str, Any]] = []
+    if policy.stall is not None:
+        # D-ENV E6: stall anchors join the same candidate list, so they merge with approach
+        # anchors less than merge_window_ns apart (earlier anchor kept, no chaining).
+        for stall in detect_stall_anchors(
+            reference, policy.stall, grid_dt_ns=grid_dt_ns,
+            min_prefix_history_ns=min_prefix_history_ns, goal_xy=goal_xy,
+            goal_tolerance_m=goal_tolerance_m,
+        ):
+            anchor = stall["stall_time_ns"]
+            row = {**stall, "early_anchor_time_ns": anchor,
+                   "crossing_time_ns": stall["stall_started_ns"], "crossing_distance_m": None}
+            if row.get("status") == "dropped":
+                pass
+            elif anchor >= terminal:
+                row.update(status="dropped", reason=DROP_ANCHOR_AT_OR_AFTER_TERMINAL)
+            else:
+                row["status"] = "candidate"
+                candidates.append(row)
+            stalls.append(row)
+
     candidates.sort(key=lambda c: (c["early_anchor_time_ns"], c["entity_id"]))
     groups: list[list[dict[str, Any]]] = []
     for c in candidates:
@@ -1404,7 +1530,10 @@ def detect_interaction_events(
         early = int(group[0]["early_anchor_time_ns"])
         late: int | None = early + policy.late_offset_ns
         reason = None
-        if late >= terminal:
+        if all(c["entity_id"] == STALL_ENTITY_ID for c in group):
+            # A pure stall event has one anchor; the late offset belongs to approach events.
+            late, reason = None, "stall_event_single_anchor"
+        elif late >= terminal:
             late, reason = None, DROP_LATE_AT_OR_AFTER_TERMINAL
         event_id = f"event_{k:03d}"
         for c in group:
@@ -1413,7 +1542,9 @@ def detect_interaction_events(
         events.append(
             InteractionEvent(
                 interaction_event_id=event_id,
-                member_entity_ids=tuple(c["entity_id"] for c in group),
+                member_entity_ids=tuple(
+                    c["entity_id"] for c in group if c["entity_id"] != STALL_ENTITY_ID
+                ),
                 member_onsets=tuple(
                     {
                         "entity_id": c["entity_id"],
@@ -1435,6 +1566,7 @@ def detect_interaction_events(
         "end_reason": reference.end_reason,
         "events": events,
         "per_human": per_human,
+        **({"stall_anchors": stalls} if policy.stall is not None else {}),
     }
 
 
