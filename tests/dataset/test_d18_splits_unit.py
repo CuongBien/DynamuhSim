@@ -320,7 +320,8 @@ def test_s12_real_catalog_allocation(p1_catalog, config):
     plan = StratifiedMasterPlan(p1_catalog, config)
     a = plan.allocation
     train_cards = {f.stratum.scenario_card_id for f in a.by_part["train"]}
-    assert train_cards == {"FA", "ND", "BC", "OT", "MG"}
+    # D-ENV E7: OS (open space) is an ID card next to FA, ND, BC, OT and MG.
+    assert train_cards == {"FA", "ND", "BC", "OT", "MG", "OS"}
     ood_cases = {f.case_id for f in a.by_part["test_ood_scenario_card"]}
     assert ood_cases and all(case.startswith("in_") for case in ood_cases)
     # Every catalog case of a training card is used in training.

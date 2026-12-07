@@ -278,6 +278,8 @@ def validate_catalog_env_rules(catalog: Mapping[str, Any]) -> None:
         if record is None:
             raise ValueError(f"{case['case_id']}: missing env_rules")
         people = case["people_count"]
+        if record["roster_rule"] == "open_space":
+            continue  # E1 governs corridors; OS rooms are checked by their witness (E2/E4)
         if people > 1 and record["width_actual_m"] < record["w_multi_min_m"] - 1e-9:
             raise ValueError(
                 f"{case['case_id']}: {people} humans below W_multi_min "

@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from omegaconf import OmegaConf
 
 from narrow_nav.dataset.env_rules import validate_catalog_env_rules
 from narrow_nav.dataset.human_lanes import validate_catalog_human_lanes
@@ -27,6 +28,8 @@ def test_no_case_has_two_humans_below_w_multi_min(catalog):
     validate_catalog_human_lanes(catalog)
     for case in catalog["cases"]:
         rules = case["env_rules"]
+        if rules["roster_rule"] == "open_space":
+            continue  # E1 governs corridors only
         if rules["width_actual_m"] < rules["w_multi_min_m"]:
             assert case["people_count"] == 1, case["case_id"]
         # The recorded value is the E0 formula over the humans sharing a cross-section.
@@ -67,12 +70,10 @@ def test_narrower_characters_open_more_mg_cells(tmp_path, catalog):
     profile = tmp_path / "profile.yaml"
     profile.write_text(text, encoding="utf-8")
     p1 = tmp_path / "p1.yaml"
-    p1.write_text(
-        P1.read_text(encoding="utf-8").replace(
-            "configs/dataset/d13_articulated_v4.yaml", str(profile)
-        ),
-        encoding="utf-8",
-    )
+    settings = OmegaConf.load(P1)
+    settings.human_articulation_profile = str(profile)
+    settings.d_env.open_space = None  # corridors only: E1 does not govern OS rooms
+    OmegaConf.save(settings, p1)
     narrow = compile_catalog(ROOT, p1)
     mg = {c["case_id"] for c in narrow["cases"] if c["scenario_card_id"] == "MG"}
     assert len(mg) > 1

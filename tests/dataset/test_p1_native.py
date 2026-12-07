@@ -50,17 +50,18 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
     catalog = p1_catalog
     cases = catalog["cases"]
     widths = {0.9, 1.2, 1.5, 1.7, 1.9, 2.1}
-    cards = {"FA", "ND", "BC", "IN", "OT", "MG"}
+    cards = {"FA", "ND", "BC", "IN", "OT", "MG", "OS"}
     assert {case["scenario_card_id"] for case in cases} == cards
     assert {case["world_id"] for case in cases} == {
         "corridor",
         "benchmark_doorway",
         "blind_corner",
         "benchmark_intersection",
+        "open_space",
     }
     # D-ENV (2026-12-06): E1 keeps MG only where W >= W_multi_min (w210); E2 excludes the
     # cells without a witness (FA and BC at w090). Strata use the nominal width.
-    expected = {"MG": {2.1}, "FA": widths - {0.9}, "BC": widths - {0.9}}
+    expected = {"MG": {2.1}, "FA": widths - {0.9}, "BC": widths - {0.9}, "OS": {6.0, 8.0, 10.0}}
     for card in cards:
         assert {
             case["width_nominal_m"] for case in cases if case["scenario_card_id"] == card
@@ -69,7 +70,9 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
         "corridor_below_multi_min",
         "no_witness",
     }
-    assert {case["people_count"] for case in cases} == {1, 5}
+    corridor_cases = [c for c in cases if c["scenario_card_id"] != "OS"]
+    assert {case["people_count"] for case in corridor_cases} == {1, 5}
+    assert {c["people_count"] for c in cases if c["scenario_card_id"] == "OS"} <= {2, 3, 4, 5, 6}
     groups = Counter(case["feasibility"]["classification"] for case in cases)
     assert set(groups) == {
         "SPATIALLY_FEASIBLE",
@@ -149,9 +152,10 @@ def test_t02_native_collision_geometry_and_all_static_paths(p1_catalog, emit_evi
         polygon = Polygon(shape["exterior"], shape["holes"])
         assert polygon.area == pytest.approx(geometry["navigable_area_m2"])
         corridor = case["corridor_geometry"]
-        assert min(
-            section["min_width_m"] for section in corridor["bottlenecks"]
-        ) == pytest.approx(corridor["corridor_width_m"])
+        if case["scenario_card_id"] != "OS":  # OS rooms have no corridor bottleneck
+            assert min(
+                section["min_width_m"] for section in corridor["bottlenecks"]
+            ) == pytest.approx(corridor["corridor_width_m"])
         assert geometry["robot_reference_centre_area_m2"] < polygon.area
         min_wall = float("inf")
         for actor_id, actor in case["actors"].items():
@@ -479,12 +483,14 @@ def test_t08_first_prefix_reports_coverage_and_missing_combinations(
 
     plan = MasterEpisodePlan(p1_catalog)
     reports = {}
-    for count in (12, 100, 2000):
+    # D-ENV: 88 catalog cases (OS added) need a 3000-record prefix for full coverage.
+    for count in (12, 100, 3000):
         coverage = Coverage(plan, count)
         for record in plan.records(1, count):
             coverage.add(record)
         reports[count] = coverage.report()
-        assert len(reports[count]["marginals"]["card"]) == 6
+        # 6 P1 cards + OS (D-ENV E4); the first 12 records reach the 6 corridor cards only.
+        assert len(reports[count]["marginals"]["card"]) == (6 if count == 12 else 7)
         # 4 native human engines + the scripted_noncoop control (NC, 20% of slots).
         assert len(reports[count]["marginals"]["backend"]) == 5
         # H1/H2/H3 candidates + the NC ground-truth class.
@@ -493,7 +499,7 @@ def test_t08_first_prefix_reports_coverage_and_missing_combinations(
     assert reports[100]["observed_combinations"] < reports[100]["eligible_combinations"]
     assert reports[100]["out_of_catalog_interaction_width_combinations"]
     assert (
-        reports[2000]["observed_combinations"] == reports[2000]["eligible_combinations"]
+        reports[3000]["observed_combinations"] == reports[3000]["eligible_combinations"]
     )
     emit_evidence("t08_coverage", reports)
 

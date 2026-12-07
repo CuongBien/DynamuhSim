@@ -464,6 +464,16 @@ def resolve_cooperation_settings(
             "pause": resolved_pause,
             "turn": resolved_turn,
         }
+        if case_actor.get("route_legs"):
+            # D-ENV E4: scheduled route (waypoints and departures) of the nominal trajectory.
+            runtime_actors[entity_id]["route_legs"] = [
+                {
+                    "target_xy_m": list(leg["target_xy_m"]),
+                    "depart_ns": round(leg["depart_s"] * NS_PER_SECOND / human_dt_ns)
+                    * human_dt_ns,
+                }
+                for leg in case_actor["route_legs"]
+            ]
 
         if reaction_class == "H3":
             reaction_delay_s = None

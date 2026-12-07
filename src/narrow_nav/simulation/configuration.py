@@ -263,6 +263,10 @@ def _world_spec(
         passing_bay_length_m=OmegaConf.select(world, "passing_bay_length_m"),
         passing_bay_center_x_m=OmegaConf.select(world, "passing_bay_center_x_m"),
         yield_bay_opening_height_m=bay_opening_height_m,
+        pillars_xy_m=tuple(
+            (float(x), float(y)) for x, y in (OmegaConf.select(world, "pillars_xy_m") or ())
+        ),
+        pillar_radius_m=float(OmegaConf.select(world, "pillar_radius_m", default=0.2)),
     )
     if width is None:
         return base, None

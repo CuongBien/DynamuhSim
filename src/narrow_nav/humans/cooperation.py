@@ -146,8 +146,23 @@ class CooperationController:
                 x, y = turn["goal_xy_m"]
                 finite(x, "turn x")
                 finite(y, "turn y")
+        for entity_id, actor in self._actors.items():
+            legs = actor.get("route_legs") or ()
+            previous = 0
+            for leg in legs:
+                x, y = leg["target_xy_m"]
+                finite(x, "route leg x")
+                finite(y, "route leg y")
+                depart = integer(leg["depart_ns"], "route leg depart_ns")
+                if depart % self._dt or depart < previous:
+                    raise ConfigurationError(
+                        "route legs need nondecreasing departures on the human clock"
+                    )
+                previous = depart
         self._encounters = {entity_id: _Encounter() for entity_id in entity_ids}
         self._turn_completed = set()
+        # D-ENV E4 route schedule: current leg per human (waypoints, scheduled departures).
+        self._leg_index = {entity_id: 0 for entity_id in entity_ids}
         self.last_intents: tuple[Intent, ...] = ()
         self.last_time_ns = None
 
@@ -165,6 +180,9 @@ class CooperationController:
                     raise ConfigurationError(
                         "scheduled waypoint does not fit the actor's footprint"
                     )
+                for leg in actor.get("route_legs") or ():
+                    if not self._centre_space.contains(Point(leg["target_xy_m"])):
+                        raise ConfigurationError("route waypoint does not fit the actor's footprint")
         stamp_ns = context.stamp.timestamp.time_ns
         intents = []
         for human in context.humans:
@@ -178,6 +196,19 @@ class CooperationController:
             speed = actor["preferred_speed_mps"]
             pause, turn = actor["pause"], actor["turn"]
             event = None
+            legs = actor.get("route_legs") or ()
+            if legs:
+                # Walk the scheduled legs in order; hold in place before a leg's departure.
+                index = self._leg_index[entity_id]
+                while index < len(legs) - 1 and hypot(
+                    legs[index]["target_xy_m"][0] - source[0],
+                    legs[index]["target_xy_m"][1] - source[1],
+                ) <= self._goal_tolerance:
+                    index += 1
+                self._leg_index[entity_id] = index
+                goal = tuple(legs[index]["target_xy_m"])
+                if stamp_ns < legs[index]["depart_ns"]:
+                    speed, event = 0.0, "scheduled_route_hold"
             if (
                 turn
                 and stamp_ns >= turn["start_ns"]

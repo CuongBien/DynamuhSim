@@ -1,0 +1,15 @@
+id: open_space
+world_id: ${worlds.id}
+# D-ENV E4: robot, humans and their scheduled routes are written by the catalog compiler.
+robot:
+  id: robot
+  initial_pose: [-2.5, 0.0, 0.0]
+  goal: [2.5, 0.0]
+humans:
+  - id: human_01
+    initial_pose: [2.0, 1.0, 3.141592653589793]
+    goal: [-2.0, 1.0]
+human_profile:
+  radius_m: 0.25
+  max_speed_mps: 1.4
+  max_acceleration_mps2: 1.5

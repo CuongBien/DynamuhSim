@@ -1008,7 +1008,13 @@ def _extract_cooperation_state(backend: Any) -> dict[str, Any]:
     if coop is None:
         return {"cooperation_active": False}
     enc = getattr(coop, "_encounters", {})
+    route = (
+        {"route_leg_index": dict(sorted(coop._leg_index.items()))}
+        if any(actor.get("route_legs") for actor in getattr(coop, "_actors", {}).values())
+        else {}
+    )
     return {
+        **route,
         "cooperation_active": True,
         "last_time_ns": getattr(coop, "last_time_ns", None),
         "turn_completed": sorted(getattr(coop, "_turn_completed", set())),

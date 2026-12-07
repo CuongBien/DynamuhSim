@@ -364,6 +364,9 @@ class WorldSpec:
     passing_bay_length_m: float | None = None
     passing_bay_center_x_m: float | None = None
     yield_bay_opening_height_m: float = DEFAULT_YIELD_BAY_OPENING_HEIGHT_M
+    # D-ENV E4: upright static pillars (cylinders) inside a corridor/room layout.
+    pillars_xy_m: tuple[tuple[float, float], ...] = ()
+    pillar_radius_m: float = 0.2
 
     def collision(self) -> WorldCollision:
         """Extrude the exterior of a counterclockwise floor boundary into solid walls."""
@@ -482,7 +485,18 @@ class WorldSpec:
                 boundary[-1],
             )
 
-        return WorldCollision(floors, _wall_boxes(boundary, thickness))
+        pillars = tuple(Circle(float(x), float(y), self.pillar_radius_m) for x, y in self.pillars_xy_m)
+        if pillars:
+            if self.layout != "corridor":
+                raise ConfigurationError("pillars are supported in the corridor/room layout only")
+            positive(self.pillar_radius_m, "pillar_radius_m")
+            for pillar in pillars:
+                if not (
+                    left + pillar.radius_m < pillar.x < right - pillar.radius_m
+                    and south + pillar.radius_m < pillar.y < north - pillar.radius_m
+                ):
+                    raise ConfigurationError("pillar must lie inside the floor")
+        return WorldCollision(floors, (*_wall_boxes(boundary, thickness), *pillars))
 
 
 def _convex(previous: XY, corner: XY, following: XY) -> bool:

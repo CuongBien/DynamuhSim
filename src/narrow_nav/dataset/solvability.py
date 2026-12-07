@@ -550,8 +550,12 @@ def case_problem(
         route = case["actor_route_checks"][human]["interaction_route_xy_m"]
         legs = actor.get("route_legs")
         if mode == "noncooperative":
+            # scripted_noncoop: one backend speed for every human, straight to the goal.
+            nc_speed = float(
+                case.get("backend_configs", {}).get("scripted_noncoop", {}).get("speed_mps", speed)
+            )
             tracks[human] = straight_until_contact(
-                polygon, route[0], route[-1], speed, float(hws[human]), horizon
+                polygon, route[0], route[-1], nc_speed, float(hws[human]), horizon
             )
         else:
             schedule = (

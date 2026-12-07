@@ -12,6 +12,7 @@ from pathlib import Path
 from omegaconf import OmegaConf, read_write
 from shapely.geometry import LineString, Polygon
 
+from narrow_nav.core.errors import ConfigurationError
 from narrow_nav.core.validation import finite, positive
 from narrow_nav.evaluation.scenario_cards import CARD_IDS, compile_plan, fingerprint
 from narrow_nav.humans.jupedsim_bridge.geometry import build_walkable
@@ -764,6 +765,277 @@ def _compile_case(
     return case, geometry
 
 
+def _actor_override(actor):
+    fields = ",".join(
+        f"{key}:{json.dumps(value) if not isinstance(value, str) else value}"
+        for key, value in actor.items()
+    )
+    return "{" + fields + "}"
+
+
+def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
+    """D-ENV E4: compile one OS candidate (room, pillars, robot, humans with route legs)."""
+    width, length = candidate.room_m
+    humans = candidate.humans
+    mean_speed = sum(h["speed_mps"] for h in humans) / len(humans)
+    robot = {
+        "id": "robot",
+        "initial_pose": list(candidate.robot_start),
+        "goal": list(candidate.robot_goal),
+    }
+    people = [
+        {"id": h["id"], "initial_pose": [*h["start"], h["yaw"]], "goal": list(h["legs"][-1]["target_xy_m"])}
+        for h in humans
+    ]
+    base = compose_config(
+        repo / "configs",
+        overrides=(
+            "worlds=open_space",
+            f"worlds.length_m={length}",
+            f"worlds.width_m={width}",
+            f"worlds.pillars_xy_m={json.dumps([list(p) for p in candidate.pillars_xy_m])}",
+            "scenarios=open_space",
+            f"humans={settings['backends'][0]}",
+            "robots=mecanum_robot",
+            "simulation.observation_sensors=[]",
+            "simulation.human_visuals=proxy",
+            f"scenarios.robot={_actor_override(robot)}",
+            f"scenarios.humans=[{','.join(_actor_override(person) for person in people)}]",
+            f"humans.speed_mps={mean_speed}",
+        ),
+    )
+    human_profile = base.scenarios.human_profile
+    radius, max_speed = float(human_profile.radius_m), float(human_profile.max_speed_mps)
+    wall_margin = episode_wall_margin(lane_profile, max_speed_mps=max_speed, human_radius_m=radius)
+    lane_from_wall = human_lane_from_wall(lane_profile, max_speed_mps=max_speed, human_radius_m=radius)
+    world = build_world(base)
+    actors = (world.scene.robot, *world.scene.humans)
+    collision, measured = inspect_actors(world)
+    walkable = build_walkable(collision.planar_world())
+    polygon = walkable.native_polygon()
+    footprints = {
+        actor.entity_id: Footprint.from_measurement(measured[actor.entity_id], actor.radius_m)
+        for actor in actors
+    }
+    margin = settings["planning_margin_m"]
+    spaces = {
+        actor: centre_space(polygon, footprint.radius_m + margin)
+        for actor, footprint in footprints.items()
+    }
+    routes = {"robot": [tuple(robot["initial_pose"][:2]), tuple(robot["goal"])]}
+    for human in humans:
+        routes[human["id"]] = [tuple(human["start"]), *(tuple(leg["target_xy_m"]) for leg in human["legs"])]
+    paths, jitter = _scene_checks(
+        actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
+    )
+    robot_path = paths["robot"]
+    dt = base.simulation.control_dt_ns
+    ticks = ceil(
+        settings["timeout_factor"] * robot_path["static_shortest_path_m"]
+        / settings["timeout_reference_speed_mps"] * 1e9 / dt
+    )
+    with read_write(base):
+        base.experiments.duration_ns = ticks * dt
+    runtime = OmegaConf.to_container(base, resolve=True, throw_on_missing=True)
+    backend_configs = {}
+    control = settings.get("noncooperative")
+    for backend in (*settings["backends"], *([control["backend"]] if control else [])):
+        backend_config = OmegaConf.to_container(
+            OmegaConf.load(repo / "configs/humans" / f"{backend}.yaml"), resolve=True
+        )
+        speed_key = "speed_mps" if backend in ("orca", NONCOOPERATIVE_ENGINE) else "desired_speed"
+        backend_config[speed_key] = mean_speed
+        backend_configs[backend] = backend_config
+    runtime["humans"] = backend_configs[settings["backends"][0]]
+    by_id = {h["id"]: h for h in humans}
+    actor_metadata = {}
+    for actor in actors:
+        actor_id = actor.entity_id
+        compiled = measured[actor_id]
+        entry = {
+            "entity_id": actor_id,
+            "pose_world_m_rad": [*routes[actor_id][0], actor.pose.yaw],
+            "goal_world_m": list(routes[actor_id][-1]),
+            "initial_velocity_world_mps_radps": compiled["initial_velocity_world"],
+            "footprint": {
+                **compiled,
+                "runtime_guard_radius_m": actor.radius_m,
+                "outer_disc_radius_m": footprints[actor_id].radius_m,
+            },
+            "preferred_speed_mps": by_id[actor_id]["speed_mps"]
+            if actor_id in by_id
+            else settings["timeout_reference_speed_mps"],
+            "group_id": by_id[actor_id]["group_id"] if actor_id in by_id else None,
+        }
+        if actor_id in by_id:
+            entry["route_legs"] = [
+                {"target_xy_m": list(leg["target_xy_m"]), "depart_s": leg["depart_s"]}
+                for leg in by_id[actor_id]["legs"]
+            ]
+        actor_metadata[actor_id] = entry
+    jitter_directions = {}
+    for human in humans:
+        a, b = routes[human["id"]][:2]
+        norm = dist(a, b)
+        jitter_directions[human["id"]] = [(b[0] - a[0]) / norm, (b[1] - a[1]) / norm]
+    geometry_id = walkable.geometry_hash
+    layout_id = f"open_space_{geometry_id[:16]}"
+    geometry = {
+        "schema_version": 1,
+        "frame_id": "world",
+        "length_unit": "m",
+        "world_id": "open_space",
+        "layout_id": layout_id,
+        "geometry_sha256": geometry_id,
+        "static_projection_error_m": walkable.projection_error_m,
+        "navigable_area_m2": polygon.area,
+        "area_definition": "Compiled planar floor union minus static collision solids (zero-radius map).",
+        "robot_reference_centre_area_m2": centre_space(polygon, footprints["robot"].radius_m).area,
+        "polygon_buffer_guard_m": BUFFER_GUARD_M,
+        "free_space_polygon_world_m": {
+            "exterior": tuple(polygon.exterior.coords),
+            "holes": [tuple(ring.coords) for ring in polygon.interiors],
+        },
+    }
+    ids = [h["id"] for h in humans]
+    case = {
+        "case_id": candidate.case_id,
+        "scenario_card_id": "OS",
+        "benchmark_card_id": "OS_Open_Space",
+        "benchmark_binding_ref": None,
+        "benchmark_binding_approval": "docs/research/RESEARCHER_DECISION_REGISTER.md (D-ENV E4, 2026-12-06)",
+        "interaction": candidate.pattern.lower(),
+        "os_pattern": candidate.pattern,
+        "os_room_id": candidate.params["room_id"],
+        "os_trial": candidate.trial,
+        "os_parameters": candidate.params,
+        "world_id": "open_space",
+        "layout_id": layout_id,
+        "geometry_sha256": geometry_id,
+        "corridor_geometry": {
+            "corridor_width_m": width,
+            "room_length_m": length,
+            "pillars_xy_m": [list(p) for p in candidate.pillars_xy_m],
+            "pillar_diameter_m": settings["d_env"]["open_space"]["pillar_diameter_m"],
+            "planning_margin_per_actor_m": margin,
+        },
+        "width_nominal_m": width,
+        "width_actual_m": width,
+        "shortest_feasible_path_m": robot_path["static_shortest_path_m"],
+        "timeout_s": runtime["experiments"]["duration_ns"] / 1e9,
+        "people_count": len(humans),
+        "actors": actor_metadata,
+        "actor_route_checks": paths,
+        "spawn_jitter_m": jitter,
+        "spawn_jitter_direction": jitter_directions,
+        "base_runtime_config": runtime,
+        "backend_configs": backend_configs,
+        "mjcf_sources_sha256": dict(world.source_sha256),
+        "prototype_model_sha256": hashlib.sha256(world.mjcf.encode()).hexdigest(),
+        "env_rules": {
+            "decision": "D-ENV 2026-12-06",
+            "width_nominal_m": width,
+            "width_actual_m": width,
+            "width_delta_m": 0.0,
+            "d_robot_m": env.d_robot_m,
+            "planning_margin_m": env.planning_margin_m,
+            "character_by_human": {h: env.character(k) for k, h in enumerate(ids)},
+            "hw_by_human_m": env.hw_by_human(ids),
+            "shared_cross_section_humans": [],
+            "w_multi_min_m": None,
+            "multi_human_allowed": True,
+            "roster_rule": "open_space",
+            "humans_removed": [],
+            "spawn_shift_m": 0.0,
+        },
+    }
+    lane_rule = {
+        "profile_id": lane_profile["profile_id"],
+        "profile_version": lane_profile["profile_version"],
+        "profile_sha256": lane_profile["profile_sha256"],
+        "human_radius_m": radius,
+        "human_max_speed_mps": max_speed,
+        "wall_margin_m": wall_margin,
+        "lane_from_wall_m": lane_from_wall,
+        "required_min_wall_distance_m": radius + wall_margin,
+    }
+    waypoints = [
+        (h["id"], "waypoint", *leg["target_xy_m"]) for h in humans for leg in h["legs"][:-1]
+    ]
+    lane_rule["min_human_endpoint_wall_distance_m"] = check_human_endpoints(
+        polygon,
+        [*case_human_endpoints(case), *waypoints],
+        lane_rule["required_min_wall_distance_m"],
+        label=case["case_id"],
+    )
+    case["human_lane_rule"] = lane_rule
+    nominal = _solve(case, polygon, env, "nominal")
+    if nominal["status"] != "WITNESS":
+        raise ExcludedCase("no_witness", {"nominal": nominal})
+    control_result = _solve(case, polygon, env, "noncooperative")
+    case["solvability"] = {
+        "decision": "D-ENV E2 2026-12-06",
+        "status": "WITNESS",
+        "method": "space_time_lattice_search_v1 (0.05 m x 0.1 s, initial heading, exact re-check)",
+        "nominal": nominal,
+        "noncooperative": control_result,
+        "noncooperative_wall_blocked_humans": noncooperative_wall_blocked(case, polygon),
+        "noncooperative_allowed": control_result["status"] == "WITNESS"
+        and not noncooperative_wall_blocked(case, polygon),
+        "attempts": [{"width_delta_m": 0.0, "spawn_shift_m": 0.0, "people_count": len(humans),
+                      "status": "WITNESS", "reason": None}],
+    }
+    kind = nominal["witness"]["type"]
+    case["feasibility"] = {
+        "classification": "SPATIALLY_FEASIBLE" if kind == "spatial" else "TEMPORALLY_FEASIBLE",
+        "source": "D-ENV E2 witness",
+        "witness": None,
+    }
+    return case, geometry
+
+
+def _compile_open_space(repo, settings, env, lane_profile):
+    """E4 card OS: per pattern x room, take candidates in trial (hash) order. Without an E5
+    screening record the first ``cases_per_cell`` solvable candidates are taken (unscreened)."""
+    from .open_space import Rejected, generate
+
+    rules = settings["d_env"]["open_space"]
+    per_cell = int(rules["cases_per_cell"])
+    hw = [env.hw_by_human([f"human_{k + 1:02d}" for k in range(8)])[f"human_{k + 1:02d}"] for k in range(8)]
+    profile = OmegaConf.load(repo / "configs/scenarios/open_space.yaml").human_profile
+    max_speed, radius = float(profile.max_speed_mps), float(profile.radius_m)
+    lane = human_lane_from_wall(lane_profile, max_speed_mps=max_speed, human_radius_m=radius)
+    cases, layouts, rejected = [], {}, []
+    for pattern in rules["patterns"]:
+        budget = int(rules["max_trials_per_pattern"])
+        for room in rules["rooms_m"]:
+            accepted = 0
+            for trial in range(budget):
+                if accepted >= per_cell:
+                    break
+                try:
+                    candidate = generate(
+                        pattern, room, trial, rules, hw,
+                        lane_from_wall_m=lane, robot_radius_m=env.limits.radius_m,
+                        margin_m=env.planning_margin_m, max_human_speed_mps=max_speed,
+                        spawn_jitter_m=float(settings["spawn_jitter_m"]),
+                    )
+                    case, geometry = _compile_open_space_case(repo, settings, env, lane_profile, candidate)
+                except (Rejected, ExcludedCase, ValueError, ConfigurationError) as exc:
+                    rejected.append({"pattern": pattern, "room_m": list(room), "trial": trial,
+                                     "reason": getattr(exc, "reason", None) or str(exc)[:160]})
+                    continue
+                case["selection"] = {
+                    "mppi_screened": False,
+                    "mppi_hard_reason": None,
+                    "rule": "first solvable candidates in hash order (E4, before E5)",
+                }
+                cases.append(case)
+                layouts[geometry["layout_id"]] = geometry
+                accepted += 1
+    return cases, layouts, rejected
+
+
 def _compile_solvable_case(
     repo, settings, card, binding_id, binding, interaction, width, lane_profile, env
 ):
@@ -949,6 +1221,14 @@ def compile_catalog(repo: Path, profile: Path):
             cases.append(case)
             layouts[geometry["layout_id"]] = geometry
 
+    open_space_rejections = []
+    if env is not None and settings["d_env"].get("open_space"):
+        os_cases, os_layouts, open_space_rejections = _compile_open_space(
+            repo, settings, env, lane_profile
+        )
+        cases.extend(os_cases)
+        layouts.update(os_layouts)
+
     def git(*args):
         return subprocess.check_output(
             ("git", "-C", str(repo), *args), text=True
@@ -962,6 +1242,7 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/human_articulation_profile.py",
         "src/narrow_nav/dataset/env_rules.py",
         "src/narrow_nav/dataset/solvability.py",
+        "src/narrow_nav/dataset/open_space.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
@@ -1002,7 +1283,11 @@ def compile_catalog(repo: Path, profile: Path):
         },
         "cases": cases,
         **(
-            {"env_quantities": env.record(), "excluded_cases": excluded}
+            {
+                "env_quantities": env.record(),
+                "excluded_cases": excluded,
+                "open_space_rejected_trials": open_space_rejections,
+            }
             if env is not None
             else {}
         ),

@@ -19,6 +19,31 @@ d_env:
   width_deltas_m: [0.05, 0.10, 0.15]
   # E3.2 per-case widening for the motion guard (filled by the JuPedSim tuning run).
   width_delta_overrides_m: {}
+  # E4 card OS: open rooms (width x length), groups, MPPI weak spots. Every parameter of a case
+  # is drawn from a hash of (pattern, room, trial) and recorded in the catalog.
+  open_space:
+    rooms_m: [[6.0, 8.0], [8.0, 10.0], [10.0, 12.0]]
+    patterns: [OS_DISPERSE, OS_CONVERGE, OS_PARALLEL, OS_SPLIT]
+    pillar_diameter_m: 0.4
+    pillar_count: [0, 2]
+    # Pillars keep this much beyond robot disc + margin from the robot start and goal.
+    pillar_endpoint_clearance_m: 0.3
+    robot_wall_clearance_m: 1.0
+    robot_min_straight_m: 5.0
+    group_size: {OS_DISPERSE: [3, 5], OS_CONVERGE: [3, 5], OS_SPLIT: [2, 4]}
+    group_speed_mps: [0.6, 1.2]
+    member_speed_jitter_mps: 0.1
+    group_lateral_extra_m: 0.10
+    group_longitudinal_m: 0.8
+    disperse: {center_ahead_m: [1.5, 3.5], center_offset_m: [0.0, 1.0], wait_s: [0.0, 2.0], angle_noise_deg: 15.0}
+    converge: {rendezvous_along_fraction: [0.35, 0.65], rendezvous_offset_m: [0.0, 1.0], arrival_spread_s: 1.5, dwell_s: [2.0, 6.0]}
+    parallel: {lanes: [2, 3], lane_spacing_m: [1.0, 2.0], crossing_angle_deg: [60.0, 90.0], gap_m: [0.8, 3.0], humans_per_lane: 2, max_humans: 5}
+    # The split point is placed for a robot advancing at the D14 reference speed.
+    split: {split_distance_m: [2.0, 3.0], split_lateral_m: [1.0, 1.5], robot_reference_speed_mps: 0.35}
+    # E5: accepted cases per pattern x room, the hard share window and the trial cap.
+    cases_per_cell: 4
+    hard_fraction: [0.4, 0.6]
+    max_trials_per_pattern: 200
 # Social evaluation belongs to TASK 09.10/09.13.
 personal_space_m: null
 timeout_factor: 2.0

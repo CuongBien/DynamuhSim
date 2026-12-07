@@ -44,7 +44,7 @@ from .proprioception_config import (
 )
 from .robot_controller import DriveProfile
 from .world_assets import MJCF_ROOT, WorldAsset
-from .world_geometry import Rectangle
+from .world_geometry import Circle, Rectangle
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +127,18 @@ def _add_environment(
         for index, floor in enumerate(scene.collision.floors):
             _add_box(worldbody, f"floor_{index}", "floor", floor, -0.1, 0)
         for index, wall in enumerate(scene.collision.walls):
+            if isinstance(wall, Circle):
+                # D-ENV E4 pillar: a static obstacle (SC), named so the GT classifies it.
+                ET.SubElement(
+                    worldbody,
+                    "geom",
+                    name=f"pillar_{index}",
+                    attrib={"class": "wall"},
+                    type="cylinder",
+                    pos=_numbers(wall.x, wall.y, spec.wall_height_m / 2),
+                    size=_numbers(wall.radius_m, spec.wall_height_m / 2),
+                )
+                continue
             _add_box(worldbody, f"wall_{index}", "wall", wall, 0, spec.wall_height_m)
         if spec.layout in ("blind_corner", "passing_bay"):
             _add_box(
