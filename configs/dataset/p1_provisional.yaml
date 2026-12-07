@@ -25,7 +25,7 @@ d_env:
   guard_record: configs/dataset/d_env_guard_v1.json
   # B2/B4/B5 (2026-12-07): native open-loop witness replay of every case on every backend
   # (scripts/dataset/witness_replay.py); null = pending (the catalog cannot be released).
-  witness_replay_record: null
+  witness_replay_record: configs/dataset/witness_replay_v1.json
   # Pre-collection complexity tag of every case (researcher 2026-12-07 PM): a report / stratified
   # evaluation tag, never used to select or exclude a case (src/narrow_nav/dataset/complexity.py).
   complexity:

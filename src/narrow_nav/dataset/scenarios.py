@@ -1261,6 +1261,7 @@ def compile_catalog(repo: Path, profile: Path):
         layouts.update(os_layouts)
 
     qualification_records = None
+    excluded_pairs = []
     if env is not None:
         from .qualification_records import (
             apply_records,
@@ -1275,7 +1276,7 @@ def compile_catalog(repo: Path, profile: Path):
             if d_env.get("witness_replay_record")
             else None
         )
-        cases, replay_excluded = apply_records(
+        cases, replay_excluded, excluded_pairs = apply_records(
             cases, guard=guard, replay=replay, nc_backend=NONCOOPERATIVE_ENGINE
         )
         excluded.extend(replay_excluded)
@@ -1362,6 +1363,7 @@ def compile_catalog(repo: Path, profile: Path):
                 "qualification_records": qualification_records,
                 "complexity": complexity,
                 "excluded_cases": excluded,
+                "excluded_pairs": excluded_pairs,
                 "open_space_rejected_trials": open_space_rejections,
             }
             if env is not None

@@ -73,6 +73,7 @@ def test_narrower_characters_open_more_mg_cells(tmp_path, catalog):
     settings = OmegaConf.load(P1)
     settings.human_articulation_profile = str(profile)
     settings.d_env.open_space = None  # corridors only: E1 does not govern OS rooms
+    settings.d_env.witness_replay_record = None  # a fixture catalog: the record covers the real one
     OmegaConf.save(settings, p1)
     narrow = compile_catalog(ROOT, p1)
     mg = {c["case_id"] for c in narrow["cases"] if c["scenario_card_id"] == "MG"}

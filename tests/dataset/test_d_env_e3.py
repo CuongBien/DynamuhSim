@@ -19,6 +19,7 @@ def widened(tmp_path_factory):
 
     settings = OmegaConf.load(P1)
     settings.d_env.width_delta_overrides_m = OVERRIDES
+    settings.d_env.witness_replay_record = None  # a fixture catalog: the record covers the real one
     if "open_space" in settings.d_env:
         settings.d_env.open_space = None  # corridors only
     path = tmp_path_factory.mktemp("p1") / "p1_widened.yaml"

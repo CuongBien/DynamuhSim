@@ -6,8 +6,9 @@
 * Witness replay record (B2, B4, B5): ``scripts/dataset/witness_replay.py`` replays every
   case's witness natively on every backend.
 
-  - ``scripted_noncoop`` (NC witness) must pass where NC is allowed, else the case is excluded
-    (``witness_replay_fail``);
+  - ``scripted_noncoop`` (NC witness) must pass where NC is allowed, else the (case, NC) pair is
+    excluded (``witness_replay_fail``; NC no longer allowed, the case stays for the
+    cooperative backends: provisional decision 2026-12-07);
   - the other backends only record ``witness_replay_ok`` per backend;
   - a human held >= 250 substeps on any backend sets ``guard_limit`` (OS guard dry-run);
   - OS_CONVERGE: a backend whose measured arrival spread exceeds the designed spread + 0.3 s
@@ -90,9 +91,10 @@ def apply_records(
     guard: dict[str, Any] | None,
     replay: dict[str, Any] | None,
     nc_backend: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Flag, exclude and annotate ``cases`` in place; returns (kept, excluded rows)."""
-    kept, excluded = [], []
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Flag, exclude and annotate ``cases`` in place; returns (kept, excluded case rows,
+    excluded (case, backend) pair rows)."""
+    kept, excluded, pairs = [], [], []
     flagged = set(guard["flagged_cases"]) if guard else set()
     for case in cases:
         cid = case["case_id"]
@@ -135,18 +137,44 @@ def apply_records(
         }
         if exclusions:
             case["backend_exclusions"] = exclusions
+            pairs.extend(
+                {"case_id": cid, "backend": b, "scenario_card_id": case["scenario_card_id"],
+                 "interaction": case["interaction"], "width_nominal_m": case["width_nominal_m"],
+                 "reason": reason, "details": runs[b]["rendezvous"]}
+                for b, reason in exclusions.items()
+            )
         if case["solvability"]["noncooperative_allowed"] and nc_ok is not True:
-            excluded.append(
+            # Quyết định tạm (2026-12-07): the NC variant of the case does not replay (several NC
+            # humans walking straight into each other in OS groups); the (case, scripted_noncoop)
+            # pair is excluded like a B4 pair, the case keeps its nominal witness for the
+            # cooperative backends. Alternative: exclude the whole case.
+            case["solvability"]["noncooperative_allowed"] = False
+            case["solvability"]["noncooperative_disallowed_reason"] = "witness_replay_fail"
+            case.setdefault("backend_exclusions", {})[nc_backend] = "witness_replay_fail"
+            pairs.append(
                 {
                     "case_id": cid,
+                    "backend": nc_backend,
                     "scenario_card_id": case["scenario_card_id"],
                     "interaction": case["interaction"],
                     "width_nominal_m": case["width_nominal_m"],
                     "reason": "witness_replay_fail",
-                    "details": {k: runs[nc_backend].get(k) for k in ("end_reason", "contacts", "max_deviation_from_witness_m")}
+                    "details": {k: runs[nc_backend].get(k) for k in (
+                        "end_reason", "contacts", "max_deviation_from_witness_m", "guard_blocked_max")}
                     if nc_backend in runs else {"missing": nc_backend},
                 }
             )
+        usable = [b for b in runs if b not in case.get("backend_exclusions", {})
+                  and (b != nc_backend or case["solvability"]["noncooperative_allowed"])]
+        if not usable:
+            # Every replayed backend is excluded for this case: no episode can run it.
+            excluded.append({
+                "case_id": cid, "scenario_card_id": case["scenario_card_id"],
+                "interaction": case["interaction"], "width_nominal_m": case["width_nominal_m"],
+                "reason": "all_backends_excluded",
+                "details": {"backend_exclusions": case.get("backend_exclusions", {})},
+            })
+            pairs[:] = [p for p in pairs if p["case_id"] != cid]
             continue
         kept.append(case)
-    return kept, excluded
+    return kept, excluded, pairs

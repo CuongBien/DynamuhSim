@@ -112,7 +112,14 @@ def test_catalog_os_cells_complete_and_all_with_witness(catalog):
     os_cases = [c for c in catalog["cases"] if c["scenario_card_id"] == "OS"]
     cells = Counter((c["os_pattern"], c["os_room_id"]) for c in os_cases)
     assert set(cells) == {(p, f"{w:g}x{length:g}") for p in PATTERNS for w, length in RULES["rooms_m"]}
-    assert set(cells.values()) == {RULES["cases_per_cell"]}
+    # Every cell takes cases_per_cell candidates; the witness replay (B2/B4) may then exclude a
+    # case whose every backend pair failed (all_backends_excluded).
+    after_replay = Counter(
+        (e["case_id"].split("_")[1], e["case_id"].split("_")[2]) for e in catalog["excluded_cases"]
+        if e["reason"] == "all_backends_excluded"
+    )
+    for (pattern, room), n in cells.items():
+        assert n + after_replay[(pattern.removeprefix("OS_").lower(), room)] == RULES["cases_per_cell"]
     for case in os_cases:
         assert case["solvability"]["status"] == "WITNESS"
         assert case["os_parameters"]["room_id"] == case["os_room_id"]

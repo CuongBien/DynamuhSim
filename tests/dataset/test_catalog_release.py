@@ -22,11 +22,23 @@ ROOT = Path(__file__).resolve().parents[2]
 def release(tmp_path_factory):
     catalog = compile_catalog(ROOT, ROOT / "configs/dataset/p1_provisional.yaml")
     release_dir = tmp_path_factory.mktemp("catalogs") / "p1" / "v1"
-    # The provisional catalog still waits for the E5 screening and the witness replay records.
+    # A copy whose witness replay is pending (or without complexity tags) cannot be released.
+    from copy import deepcopy
+
+    from narrow_nav.dataset.catalog_release import release_blockers
+    from narrow_nav.evaluation.scenario_cards import fingerprint
+
+    pending = deepcopy(catalog)
+    pending["cases"][0]["witness_replay"] = {"status": "pending"}
+    del pending["cases"][1]["complexity"]
+    pending["catalog_sha256"] = fingerprint({k: v for k, v in pending.items() if k != "catalog_sha256"})
+    assert len(release_blockers(pending)) == 2
     with pytest.raises(ValueError, match="not ready for a release"):
-        write_catalog_release(catalog, release_dir, repo=ROOT, command="test")
+        write_catalog_release(pending, release_dir, repo=ROOT, command="test")
     assert not release_dir.exists()
-    manifest = write_catalog_release(catalog, release_dir, repo=ROOT, command="test", require_ready=False)
+    # The P1 catalog carries the replay record and the complexity tags: ready.
+    assert release_blockers(catalog) == []
+    manifest = write_catalog_release(catalog, release_dir, repo=ROOT, command="test")
     return catalog, release_dir, manifest
 
 
@@ -41,6 +53,9 @@ def test_manifest_pins_catalog_and_inputs(release):
     }
     assert inputs["robot_mjcf"]["path"].endswith("mecanum_robot/robot.xml")
     assert len(manifest["git"]["commit"]) == 40 and manifest["command"] == "test"
+    # 2026-12-07 PM: the complexity cut points are frozen with the release.
+    assert manifest["complexity_thresholds"]["thresholds"] == catalog["complexity"]["thresholds"]
+    assert set(manifest["complexity_tier_counts"]) == {"easy", "medium", "hard"}
     checked = verify_catalog_release(release_dir / "catalog.json", repo=ROOT)
     assert checked["catalog_sha256"] == catalog["catalog_sha256"]
 
@@ -48,7 +63,7 @@ def test_manifest_pins_catalog_and_inputs(release):
 def test_release_directory_is_immutable(release):
     catalog, release_dir, _ = release
     with pytest.raises(ValueError, match="immutable"):
-        write_catalog_release(catalog, release_dir, repo=ROOT, command="again", require_ready=False)
+        write_catalog_release(catalog, release_dir, repo=ROOT, command="again")
 
 
 def test_preflight_refuses_changed_bytes_or_inputs(release, tmp_path):

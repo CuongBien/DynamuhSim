@@ -80,7 +80,14 @@ def test_excluded_cells_hand_their_share_to_the_card(plan, p1_catalog):
     mg = {k: v for k, v in shares.items() if k[0] == "MG"}
     assert list(mg) == [("MG", 2.1, "")] and set(mg.values()) == {one_class / 6}
     os_cells = {k for k in shares if k[0] == "OS"}
-    assert len(os_cells) == 12  # 3 rooms x 4 patterns
+    # 3 rooms x 4 patterns, minus the cells where ORCA is excluded on every case (B4: an
+    # OS_CONVERGE cell whose rendezvous timing fails on ORCA); their share stays in the card.
+    orca_cells = {
+        ("OS", float(c["width_nominal_m"]), c["os_pattern"]) for c in p1_catalog["cases"]
+        if c["scenario_card_id"] == "OS" and "orca" not in c.get("backend_exclusions", {})
+    }
+    assert os_cells == orca_cells and 10 <= len(os_cells) <= 12
+    assert sum(v for k, v in shares.items() if k[0] == "OS") == one_class / 6
     assert plan.allocation.summary()["cards_without_cells"] == []
 
 

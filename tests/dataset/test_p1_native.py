@@ -69,6 +69,8 @@ def test_t01_catalog_covers_interactions_six_widths_and_four_feasibility_classes
     assert {e["reason"] for e in catalog["excluded_cases"]} == {
         "corridor_below_multi_min",
         "no_witness",
+        # B4 + B2 (2026-12-07): an OS case whose every backend pair is excluded by the replay.
+        "all_backends_excluded",
     }
     corridor_cases = [c for c in cases if c["scenario_card_id"] != "OS"]
     assert {case["people_count"] for case in corridor_cases} == {1, 5}

@@ -51,7 +51,15 @@ def _job(args: tuple[str, str, str]) -> dict[str, Any]:
             goal_tolerance_m=float(catalog["env_quantities"]["goal_tolerance_m"]), polygon=polygon,
         )
         out["status"] = "done"
-    except Exception as exc:  # noqa: BLE001 - recorded, retried on resume
+    except RuntimeError as exc:
+        # The simulation itself refused a step (e.g. the JuPedSim coupling: "synchronization
+        # footprint intersects geometry" when the open-loop robot is squeezed against a wall or a
+        # human). Deterministic, so it is the run's outcome (not ok), not an infrastructure error.
+        out = {"case_id": case_id, "backend": backend, "status": "done", "ok": False,
+               "end_reason": "simulation_error", "reason": f"{type(exc).__name__}: {exc}"[:300],
+               "contacts": [], "reached_goal": False, "guard_blocked_max": 0,
+               "max_deviation_from_witness_m": None, "rendezvous": None}
+    except Exception as exc:  # noqa: BLE001 - infrastructure: recorded, retried on resume
         out = {"case_id": case_id, "backend": backend, "status": "replay_error",
                "reason": f"{type(exc).__name__}: {exc}"[:300]}
     out["diagnostics"] = {"wall_s": round(time.perf_counter() - t0, 1),
