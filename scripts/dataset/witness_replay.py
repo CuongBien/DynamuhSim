@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         replay_case_fingerprint,
         source_fingerprints,
     )
-    from scripts.dataset.os_screening import (
+    from scripts.dataset.d_env_common import (
         _copy_atomic,
         _platform,
         _restore_journal,

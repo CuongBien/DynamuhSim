@@ -1,6 +1,6 @@
 # Dataset card template: NarrowNav World Model dataset
 
-Copy this file for each release and fill the `<…>` fields from the frozen release manifest. Keep the **Known limitations** section word for word: it quotes [release_scope_v3.yaml](../../configs/dataset/release_scope_v3.yaml), and the release manifest carries the same block (`release_scope`, with its SHA-256). Change a statement only through a new `release_scope_vN.yaml` and a researcher decision.
+Copy this file for each release and fill the `<…>` fields from the frozen release manifest. Keep the **Known limitations** section word for word: it quotes [release_scope_v4.yaml](../../configs/dataset/release_scope_v4.yaml), and the release manifest carries the same block (`release_scope`, with its SHA-256). Change a statement only through a new `release_scope_vN.yaml` and a researcher decision.
 
 ## Identity
 
@@ -9,7 +9,7 @@ Copy this file for each release and fill the `<…>` fields from the frozen rele
 | Release ID | `<release_id>` |
 | Plan | `<plan_id>` (split config `<split_config_sha256>`) |
 | Code | commit `<sha>`, dirty `<true/false>` |
-| Release scope | `release_scope_v3`, SHA-256 `<sha256 of the file>` |
+| Release scope | `release_scope_v4`, SHA-256 `<sha256 of the file>` |
 | Human collider mode | `<fixed_cylinder / articulated>` (articulated profile `<id, version, SHA-256>` or none) |
 
 ## Composition
@@ -34,11 +34,11 @@ Record both columns. The simulation column is what every result uses.
 
 ## Known limitations
 
-- **Actor dimensions (D01).** `<researcher's D01 text from release_scope_v3.yaml; pending — the export refuses a pending statement>`
+- **Actor dimensions (D01).** `<researcher's D01 text from release_scope_v4.yaml; pending — the export refuses a pending statement>`
 - **Hesitation realism (P4.11).** The late_hesitant variant (500 ms delayed onset and 1000 ms hesitation, H1/H2, four human backends) is verified only inside the simulator. It has not been compared with real human data, so the release makes no claim that it reproduces real human hesitation.
 - **Path irregularity and comfort (P4.12).** Path Irregularity (PI) and surveyed human comfort ratings are not part of release v1: PI has no approved definition or independent evidence in the benchmark, and no human survey was run. Social and comfort claims of release v1 rest only on the P5 metrics it reports.
 - **Evaluation model vs deployed model (D18-DEPLOY).** All reported metrics, the 2k/5k/10k data-scaling study included, come from evaluation models trained on the train split only; test_ood (SFM backend, IN_Crossing_Paths card) and the fixed evaluation splits were never used to train them. The model deployed on the real robot (TASK 09.15) is trained once more after the reported metrics are frozen, on train + test_ood (and val/test once they no longer select models); its performance is not part of the reported metrics.
-- **Open-space card (D-ENV).** The OS (open space) card was selected on purpose to contain cases that are hard for MPPI; every case has a solution.
+- **Balance and difficulty (D-ENV).** The OS card and every other card are balanced by type; nothing is selected on MPPI results; difficulty is described by complexity_tier (computed before collection) and mppi_hard (a label assigned after collection).
 - `<other limitations from the 09.13 pilot report>`
 
 ## Quality assurance

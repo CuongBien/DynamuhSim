@@ -63,20 +63,17 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
 
 
 def release_blockers(catalog: dict[str, Any]) -> list[str]:
-    """D-ENV (2026-12-07): a release needs every OS case screened (E5) and every case's
-    witness replayed natively (B2); a pending record blocks the release."""
+    """D-ENV (2026-12-07): a release needs every case's witness replayed natively (B2) and the
+    complexity tags; a pending record blocks the release. (OS cases are not MPPI-screened:
+    the E5 screening was dropped on 2026-12-07 PM.)"""
     if "env_quantities" not in catalog:
         return []
     out = []
     pending = sorted(c["case_id"] for c in catalog["cases"] if c.get("witness_replay", {}).get("status") != "done")
     if pending:
         out.append(f"witness replay pending for {len(pending)} cases (e.g. {pending[0]})")
-    unscreened = sorted(
-        c["case_id"] for c in catalog["cases"]
-        if c["scenario_card_id"] == "OS" and not c.get("selection", {}).get("mppi_screened")
-    )
-    if unscreened:
-        out.append(f"{len(unscreened)} OS cases not MPPI-screened (e.g. {unscreened[0]})")
+    if not catalog.get("complexity") or any("complexity" not in c for c in catalog["cases"]):
+        out.append("complexity tags missing")
     return out
 
 
@@ -110,6 +107,13 @@ def write_catalog_release(
         "catalog_sha256": catalog["catalog_sha256"],
         "cases": len(catalog["cases"]),
         "qualification": catalog["qualification"],
+        # 2026-12-07 PM: the complexity cut points of this catalog, frozen with the release.
+        **(
+            {"complexity_thresholds": {k: catalog["complexity"][k] for k in ("version", "source", "definitions", "thresholds", "rule")},
+             "complexity_tier_counts": catalog["complexity"]["tier_counts"]}
+            if catalog.get("complexity")
+            else {}
+        ),
         "inputs": _inputs(catalog, repo),
         "git": {
             "commit": _git(repo, "rev-parse", "HEAD"),

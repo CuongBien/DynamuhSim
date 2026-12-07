@@ -1299,6 +1299,9 @@ class NaturalReferenceTrajectory:
     terminal_time_ns: int  # end time of the last executed tick
     end_reason: str
     status: str
+    # (T - 1,) filtered command vy issued at each tick (outcome label mppi_hard, 2026-12-07 PM);
+    # None for trajectories built without the command log.
+    cmd_vy: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1707,6 +1710,7 @@ def run_natural_reference_episode(
         humans.append([by_id.get(eid, (np.nan, np.nan)) for eid in human_ids])
 
     past_actions: list[ActionSubtick] = []
+    cmd_vy: list[float] = []
     try:
         rt.engine.load(sim_cfg)
         obs = rt.engine.reset(seed=episode_seed)
@@ -1720,6 +1724,7 @@ def run_natural_reference_episode(
             view = rt.reader.build_view(t_ns, tick=tick, past_actions=past_actions)
             assert_policy_view_clean(view)
             plan = rt.controller.plan(view)
+            cmd_vy.append(float(plan.cmd_filtered.linear_y))
             res = rt.engine.step(
                 RobotAction(
                     entity_id=truth.robot.entity_id,
@@ -1751,6 +1756,7 @@ def run_natural_reference_episode(
         terminal_time_ns=times[-1],
         end_reason=str(meta.end_reason),
         status=str(meta.status),
+        cmd_vy=np.asarray(cmd_vy, dtype=np.float64),
     )
 
 

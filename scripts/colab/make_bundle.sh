@@ -18,7 +18,9 @@ branch=${BRANCH:-$(git rev-parse --abbrev-ref HEAD)}
 git merge-base --is-ancestor "$commit" "refs/heads/$branch" || { echo "$commit is not on $branch" >&2; exit 1; }
 git bundle create "$out/DynamuhSim_${commit:0:12}.bundle" "refs/heads/$branch"
 git bundle verify "$out/DynamuhSim_${commit:0:12}.bundle" > /dev/null
-tar -czf "$out/d_env_inputs_${commit:0:12}.tar.gz" runs/task_09_01_local/catalog.json
+# Local test inputs not in git, plus the local side of the C12 parity subset when present.
+extra=(); [ -f runs/d_env_c/parity_subset.json ] && extra+=(runs/d_env_c/parity_subset.json)
+tar -czf "$out/d_env_inputs_${commit:0:12}.tar.gz" runs/task_09_01_local/catalog.json "${extra[@]}"
 (cd "$out" && sha256sum "DynamuhSim_${commit:0:12}.bundle" "d_env_inputs_${commit:0:12}.tar.gz" > "SHA256SUMS_${commit:0:12}")
 # The pinned native inputs of D19 (uploaded once to MyDrive/DynamuhSim/native-inputs/).
 mkdir -p "$out/native-inputs"

@@ -5,8 +5,8 @@
 # pytest suite in parallel shards (by test file, separate temp dirs; pytest-xdist is not a
 # dependency, file shards give the same parallelism), a rerun of the failed tests and
 # pytest_summary.md, catalog compile and
-# parity with the committed release, release preflight + plan p1-v3 dry-run, OS screening
-# record checks, stall_onset anchor count on every catalog case. Writes summary.json.
+# parity with the committed release, release preflight + plan p1-v3 dry-run. (The natural-run
+# dry-run of every case is notebook cell 8.) Writes summary.json.
 set -uo pipefail
 cd "$REPO"
 res=${1:?results dir}
@@ -79,8 +79,6 @@ if [ -f "$release/catalog.json" ]; then
 else
   cat_for_stall="$res/catalog_colab.json"
 fi
-step stall_dryrun "$PY" -B scripts/diagnostics/d_env_stall_dryrun.py --catalog "$cat_for_stall" \
-  --out "$res/stall_dryrun.json" --workers "$cpus"
 
 "$PY" - "$res" <<'PY'
 import json, re, sys

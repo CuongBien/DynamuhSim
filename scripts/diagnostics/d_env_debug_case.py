@@ -1,15 +1,15 @@
 """D-ENV C10: debug one case (or one test) and keep everything needed to look at it.
 
-    # a catalog case: natural MPPI screening run (seed index 0..2) or witness replay
+    # a catalog case: natural MPPI run (labelled mppi_hard) or witness replay
     python scripts/diagnostics/d_env_debug_case.py --case bc_blind_corner_w150 --mode replay \\
         --backend scripted_noncoop --out-dir /content/work/debug
     # an OS candidate that is not in the catalog
-    python scripts/diagnostics/d_env_debug_case.py --os "OS_SPLIT|6x8|3" --mode screening --out-dir ...
+    python scripts/diagnostics/d_env_debug_case.py --os "OS_SPLIT|6x8|3" --mode natural --out-dir ...
     # one pytest node
     python scripts/diagnostics/d_env_debug_case.py --test tests/dataset/test_d_env_a2_nc.py::test_x --out-dir ...
 
 Writes ``<out-dir>/<case>_<mode>_<backend>/``: ``summary.json`` (witness type / clearance,
-run outcome, hard reasons, anchors with their rules or drop reasons), ``trajectory.npz``,
+run outcome, mppi_hard label and reasons, complexity tag, anchors with their rules or drop reasons), ``trajectory.npz``,
 ``trajectory.png`` (walls, robot and human paths, witness path, robot-human distance over time)
 and ``trajectory.gif`` (top-down animation, every 4th control tick).
 """
@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
 
 def _case(args) -> tuple[dict[str, Any], dict[str, Any], float]:
     if args.os:
-        from scripts.dataset.os_screening import compile_candidate
+        from scripts.dataset.d_env_common import compile_candidate
 
         pattern, room, trial = args.os.split("|")
         w, length = (float(x) for x in room.split("x"))
@@ -155,9 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--os", metavar="PATTERN|WxL|TRIAL")
     target.add_argument("--test", metavar="PYTEST_NODE")
     parser.add_argument("--catalog", type=Path, default=None)
-    parser.add_argument("--mode", choices=("screening", "replay"), default="screening")
-    parser.add_argument("--backend", default=None, help="screening: orca (default); replay: any backend")
-    parser.add_argument("--seed-index", type=int, default=0)
+    parser.add_argument("--mode", choices=("natural", "replay"), default="natural")
+    parser.add_argument("--backend", default=None, help="natural: orca (default); replay: any backend")
+    parser.add_argument("--reaction-class", default="H2", help="natural: H1/H2/H3")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.test:
@@ -170,21 +170,23 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"exit": proc.returncode, "log": str(out / "pytest.log")}))
         return proc.returncode
     case, geometry, goal_tol = _case(args)
-    backend = args.backend or ("orca" if args.mode == "screening" else "scripted_noncoop")
+    backend = args.backend or ("orca" if args.mode == "natural" else "scripted_noncoop")
     out = args.out_dir / f"{case['case_id']}_{args.mode}_{backend}"
     out.mkdir(parents=True, exist_ok=True)
     summary: dict[str, Any] = {"case_id": case["case_id"], "mode": args.mode, "backend": backend,
                                "witness": _witness_info(case)}
     witness_xy = None
-    if args.mode == "screening":
-        from narrow_nav.dataset.mppi_screening import mppi_seed, run_screening_episode
+    summary["complexity"] = case.get("complexity")
+    if args.mode == "natural":
+        from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
 
-        run = run_screening_episode(case, repo=ROOT, backend_id=backend,
-                                    mppi_seed_override=mppi_seed(case["case_id"], args.seed_index),
-                                    keep_trajectory=True)
-        traj = run.pop("trajectory")
+        run = run_labelled_natural_episode(case, repo=ROOT, backend_id=backend,
+                                           reaction_class=args.reaction_class, keep_trajectory=True)
+        ref = run.pop("reference")
+        traj = {"time_s": ref.time_ns / 1e9, "robot_xy": ref.robot_xy, "human_xy": ref.human_xy,
+                "cmd_vy": ref.cmd_vy}
         summary["run"] = run
-        summary["anchors"] = _anchors(case, traj, goal_tol)
+        summary["anchors"] = _anchors(case, traj, run["goal_tolerance_m"])
     else:
         from narrow_nav.dataset.human_lanes import free_space_polygon
         from narrow_nav.dataset.witness_replay import (
@@ -206,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
     print(json.dumps({"out": str(out), "files": sorted(p.name for p in out.iterdir()),
                       "run": {k: v for k, v in summary["run"].items() if k in (
-                          "end_reason", "ok", "mppi_hard", "mppi_hard_reasons", "first_event", "guard_blocked_max",
+                          "end_reason", "ok", "mppi_hard", "mppi_hard_reason", "mppi_hard_reasons", "guard_blocked_max",
                           "max_deviation_from_witness_m", "human_min_wall_centre_m")}}, default=str))
     return 0
 

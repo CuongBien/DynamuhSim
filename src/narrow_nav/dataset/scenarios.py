@@ -998,54 +998,14 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     return case, geometry
 
 
-def _load_screening_record(repo, rules):
-    """E5 selection record; refused when the OS rules or the generator changed since."""
-    from hashlib import sha256
-
-    path = repo / rules["screening_record"]
-    raw = path.read_bytes()
-    record = json.loads(raw)
-    if record.get("partial", False):
-        raise ValueError(f"OS screening record {path.name} is a partial (smoke) run")
-    current_rules = {k: v for k, v in rules.items() if k != "screening_record"}
-    checks = {
-        "p1_open_space_sha256": sha256(json.dumps(current_rules, sort_keys=True).encode()).hexdigest(),
-        "generator_sha256": sha256((repo / "src/narrow_nav/dataset/open_space.py").read_bytes()).hexdigest(),
-    }
-    stale = [k for k, v in checks.items() if record.get(k) != v]
-    if record.get("schema_version") != 2:
-        stale.append("schema_version (B5 needs the 3-seed record)")
-    else:
-        # A4: the MPPI / sensor / backend / generator fingerprints must match the current code.
-        from .mppi_screening import screening_fingerprints
-
-        current = screening_fingerprints(repo)
-        stale.extend(f"fingerprint {k}" for k, v in current.items() if record["fingerprints"].get(k) != v)
-    if stale:
-        raise ValueError(f"OS screening record {path.name} is stale ({', '.join(stale)}); rescreen")
-    record = {**record, "sha256": sha256(raw).hexdigest()}
-    selected = {
-        key: {
-            "trials": cell["selected_trials"],
-            "rows": {row["trial"]: row for row in cell["trials"]},
-            "hard_fraction": cell["hard_fraction"],
-            "window_reached": cell["window_reached"],
-        }
-        for key, cell in record["cells"].items()
-    }
-    return record, selected
-
-
 def _compile_open_space(repo, settings, env, lane_profile):
-    """E4 card OS: per pattern x room, take candidates in trial (hash) order. Without an E5
-    screening record the first ``cases_per_cell`` solvable candidates are taken (unscreened)."""
+    """E4 card OS: per pattern x room, the first ``cases_per_cell`` solvable candidates in trial
+    (hash) order. No selection on MPPI results (researcher 2026-12-07 PM: the E5 screening is
+    dropped; ``mppi_hard`` is a post-collection label)."""
     from .open_space import Rejected, generate
 
     rules = settings["d_env"]["open_space"]
     per_cell = int(rules["cases_per_cell"])
-    record = selected = None
-    if rules.get("screening_record"):
-        record, selected = _load_screening_record(repo, rules)
     hw = [env.hw_by_human([f"human_{k + 1:02d}" for k in range(8)])[f"human_{k + 1:02d}"] for k in range(8)]
     profile = OmegaConf.load(repo / "configs/scenarios/open_space.yaml").human_profile
     max_speed, radius = float(profile.max_speed_mps), float(profile.radius_m)
@@ -1055,9 +1015,7 @@ def _compile_open_space(repo, settings, env, lane_profile):
         budget = int(rules["max_trials_per_pattern"])
         for room in rules["rooms_m"]:
             accepted = 0
-            key = f"{pattern}|{room[0]:g}x{room[1]:g}"
-            trials = selected[key]["trials"] if selected is not None else range(budget)
-            for trial in trials:
+            for trial in range(budget):
                 if accepted >= per_cell:
                     break
                 try:
@@ -1069,41 +1027,13 @@ def _compile_open_space(repo, settings, env, lane_profile):
                     )
                     case, geometry = _compile_open_space_case(repo, settings, env, lane_profile, candidate)
                 except (Rejected, ExcludedCase, ValueError, ConfigurationError) as exc:
-                    if selected is not None:
-                        # A screened selection must compile exactly as when it was screened.
-                        raise ValueError(f"screened OS trial {key} #{trial} no longer compiles: {exc}") from exc
                     rejected.append({"pattern": pattern, "room_m": list(room), "trial": trial,
                                      "reason": getattr(exc, "reason", None) or str(exc)[:160]})
                     continue
-                if selected is None:
-                    case["selection"] = {
-                        "mppi_screened": False,
-                        "mppi_hard_reason": None,
-                        "rule": "first solvable candidates in hash order (E4, before E5)",
-                    }
-                else:
-                    screened = selected[key]["rows"][trial]
-                    if screened["case_id"] != case["case_id"]:
-                        raise ValueError(f"screening record disagrees for {case['case_id']}")
-                    case["selection"] = {
-                        "mppi_screened": True,
-                        "mppi_hard": screened["mppi_hard"],
-                        "mppi_hard_reason": screened["mppi_hard_reasons"] or None,
-                        # B5: >= 2 of 3 fixed MPPI seeds (seed 3 only when 1-2 disagree).
-                        "mppi_hard_rate": screened["mppi_hard_rate"],
-                        "seeds_run": screened["seeds_run"],
-                        "early_stop": screened["early_stop"],
-                        "screening": {k: screened[k] for k in ("backend", "reaction_class", "sensor_mode")},
-                        "seeds": [
-                            {k: run[k] for k in ("episode_seed", "mppi_seed", "end_reason", "mppi_hard",
-                                                 "mppi_hard_reasons", "first_event", "ticks", "duration_s")}
-                            for run in screened["seeds"]
-                        ],
-                        "screening_record_sha256": record["sha256"],
-                        "cell_hard_fraction": selected[key]["hard_fraction"],
-                        "cell_window_reached": selected[key]["window_reached"],
-                        "rule": "E5: hash-ordered candidates accepted to keep the hard share in the window",
-                    }
+                case["selection"] = {
+                    "rule": "first solvable candidates in hash order (E4); not selected on MPPI results",
+                    "mppi_screened": False,
+                }
                 cases.append(case)
                 layouts[geometry["layout_id"]] = geometry
                 accepted += 1
@@ -1351,6 +1281,20 @@ def compile_catalog(repo: Path, profile: Path):
         excluded.extend(replay_excluded)
         used = {case["layout_id"] for case in cases}
         layouts = {k: v for k, v in layouts.items() if k in used}
+    complexity = None
+    if env is not None and settings["d_env"].get("complexity"):
+        # Pre-collection complexity tag (2026-12-07 PM): computed on the final case set, a
+        # report / stratification tag only (never selects or excludes).
+        from .complexity import assign, case_factors
+        from .human_lanes import free_space_polygon
+
+        factors = {
+            case["case_id"]: case_factors(
+                case, free_space_polygon(layouts[case["layout_id"]]["free_space_polygon_world_m"]), env, settings
+            )
+            for case in cases
+        }
+        complexity = assign(cases, factors, settings["d_env"]["complexity"])
         qualification_records = {
             name: None if rec is None else {"path": rec["path"], "sha256": rec["sha256"]}
             for name, rec in (("guard_record", guard), ("witness_replay_record", replay))
@@ -1372,6 +1316,7 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/open_space.py",
         "src/narrow_nav/dataset/nc_paths.py",
         "src/narrow_nav/dataset/qualification_records.py",
+        "src/narrow_nav/dataset/complexity.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
@@ -1415,6 +1360,7 @@ def compile_catalog(repo: Path, profile: Path):
             {
                 "env_quantities": env.record(),
                 "qualification_records": qualification_records,
+                "complexity": complexity,
                 "excluded_cases": excluded,
                 "open_space_rejected_trials": open_space_rejections,
             }

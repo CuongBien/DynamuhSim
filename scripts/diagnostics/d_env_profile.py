@@ -1,7 +1,7 @@
-"""D-ENV C1: time per phase of OS screening episodes (cProfile).
+"""D-ENV C1: time per phase of OS natural MPPI episodes (cProfile).
 
-Compiles OS candidates (witness search timed as its own phase) and runs the natural screening
-episode of each under cProfile. Phases:
+Compiles OS candidates (witness search timed as its own phase) and runs the natural closed-loop
+MPPI episode of each (production runtime, ORCA H2) under cProfile. Phases:
 
 * ``witness``: candidate compile, space-time witness search included (wall time);
 * ``physics``: ``mujoco.mj_step`` (self time);
@@ -63,8 +63,8 @@ def _phases(stats: pstats.Stats, episode_s: float) -> dict[str, float]:
 
 
 def profile_trial(pattern: str, room: list[float], trial: int, *, sensors: str) -> dict[str, Any]:
-    from narrow_nav.dataset.mppi_screening import run_screening_episode
-    from scripts.dataset.os_screening import compile_candidate
+    from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
+    from scripts.dataset.d_env_common import compile_candidate
 
     t0 = time.perf_counter()
     try:
@@ -75,7 +75,7 @@ def profile_trial(pattern: str, room: list[float], trial: int, *, sensors: str) 
     profiler = cProfile.Profile()
     t1 = time.perf_counter()
     profiler.enable()
-    summary = run_screening_episode(case, repo=ROOT, sensors=sensors)
+    summary = run_labelled_natural_episode(case, repo=ROOT, sensors=sensors)
     profiler.disable()
     episode_s = time.perf_counter() - t1
     stats = pstats.Stats(profiler)

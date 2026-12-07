@@ -230,6 +230,12 @@ class MasterEpisodePlan:
                 if "width_nominal_m" in case
                 else {}
             ),
+            # Pre-collection complexity tag (2026-12-07 PM), copied to the episode summary.
+            **(
+                {"complexity": {k: case["complexity"][k] for k in ("version", "complexity_score", "complexity_tier", "factor_scores")}}
+                if "complexity" in case
+                else {}
+            ),
             "navigable_area_m2": geom["navigable_area_m2"],
             "shortest_feasible_path_m": case["shortest_feasible_path_m"],
             "timeout_s": case["timeout_s"],

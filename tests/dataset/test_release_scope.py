@@ -43,7 +43,22 @@ def test_v3_adds_the_open_space_statement_and_pins_profile_v4():
         assert v3["statements"][name] == text
     statement = v3["statements"]["D_ENV_open_space_selection"]
     assert v3["statement_status"]["D_ENV_open_space_selection"] == "FINAL"
-    assert "selected on purpose" in statement and statement in CARD.read_text(encoding="utf-8")
+    assert "selected on purpose" in statement
     pinned = v3["actor_dimensions"]["release_human_articulation_profile"]
     profile = load_profile(ROOT / pinned["path"])
     assert (pinned["profile_version"], pinned["profile_sha256"]) == (4, profile["profile_sha256"])
+
+
+def test_v4_replaces_the_os_statement_with_balance_and_difficulty():
+    """Researcher 2026-12-07 PM: no selection on MPPI results; v4 = v3 with that one change."""
+    v3 = load_release_scope(ROOT / "configs/dataset/release_scope_v3.yaml")
+    v4 = load_release_scope(ROOT / "configs/dataset/release_scope_v4.yaml")
+    assert "D_ENV_open_space_selection" not in v4["statements"]
+    statement = v4["statements"]["D_ENV_balance_and_difficulty"]
+    assert v4["statement_status"]["D_ENV_balance_and_difficulty"] == "FINAL"
+    assert "nothing is selected on MPPI results" in statement and "complexity_tier" in statement
+    assert statement in CARD.read_text(encoding="utf-8")
+    for name, text in v3["statements"].items():
+        if name != "D_ENV_open_space_selection":
+            assert v4["statements"][name] == text
+    assert v4["actor_dimensions"] == v3["actor_dimensions"]

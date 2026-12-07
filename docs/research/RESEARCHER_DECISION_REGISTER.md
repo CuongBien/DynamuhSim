@@ -148,6 +148,14 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
   - `A3` `/Claude outputs/` trong `.gitignore` đã commit; mọi file untracked khác vẫn làm cây dirty; notebook Colab ghi ra ngoài cây repo (`/content/work`, Drive).
   - `A4` sàng E5 trên Colab: chấp nhận; bản ghi mang platform, commit, fingerprint MPPI / cảm biến / backend / generator, bundle, số worker, GPU; compiler từ chối bản ghi có fingerprint lệch.
   - `B1`–`B6` (đối chiếu bản vá D-ENV) và `C0`–`C13` (Colab tăng tốc): trạng thái từng mục ở [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md#phản-hồi-researcher-2026-12-07).
+- **Thay đổi researcher `2026-12-07` chiều (bản chốt, theo thông lệ Waymo Open Motion, nuPlan, Argoverse 2, SONG): KHÔNG chọn mẫu theo kết quả MPPI.**
+  - Bỏ sàng E5 (và `B5`, `C4`, `C5`, `C9`); bỏ vòng hiệu chỉnh quota theo pilot. Card OS sinh thẳng từ các khoảng E4, tham số theo hash; quota đều theo loại (mẫu × phòng × backend × H/NC).
+  - **Thẻ độ phức tạp trước thu** cho mọi case (catalog + bản ghi episode): (a) độ dài đường tham chiếu, (b) số lần đổi hướng > 40°, (c) số người trong 3 m quanh robot theo quỹ đạo danh định, (d) bề rộng tự do trung bình; mỗi yếu tố 3 nhóm theo phân vị, điểm 0/1/2, `complexity_score` 0–8, `complexity_tier` easy/medium/hard; ngưỡng chốt trên catalog v1, ghi vào MANIFEST. Chỉ để báo cáo/phân tầng đánh giá, không chọn hay loại case.
+  - **Thẻ kết quả sau thu** `mppi_hard` + `mppi_hard_reason` (sự kiện đầu tiên) từ log nhánh tự nhiên bằng 4 tiêu chí E5; mã công cụ sàng thành bộ gán nhãn offline (`outcome_labels.py`). Chỉ để báo cáo.
+  - `release_scope_v4`: "card OS và mọi card được cân bằng theo loại; không chọn lọc theo kết quả của MPPI; độ khó được mô tả bằng complexity_tier (tính trước) và mppi_hard (nhãn sau thu)."
+  - Pilot 09.13 chỉ đo dung lượng, chốt K, kiểm parity Local–Colab (12 trial); không hiệu chỉnh quota.
+  - Giữ nguyên: NC ở BC, E2 witness, E6 `stall_onset`, bản vá B (trừ B5), công cụ Colab C2, C3, C6–C8, C10–C13. Thứ tự: B + NC-BC → qualify `p1/v1` → dry-run 1 episode mỗi ô OS → 09.11 → 09.11B → 09.12 → 09.13 pilot → đóng băng K → production.
+  - Cài đặt và số đo: [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md#bản-chốt-2026-12-07-chiều-không-chọn-mẫu-theo-mppi).
 
 ### 4. `D01` & `P4.11 / P4.12` — Xác nhận phạm vi công bố khoa học · Đợt 3 (`TASK 09.13`)
 

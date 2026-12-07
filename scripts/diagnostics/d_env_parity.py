@@ -1,13 +1,14 @@
-"""D-ENV C12: Local-Colab parity on a fixed subset of the E5 screening (closes part of D19).
+"""D-ENV C12: Local-Colab parity on a fixed subset of natural MPPI episodes (part of D19).
 
-    # Colab: 12 trials (the first selected trial of every cell) with their per-seed results
-    python scripts/diagnostics/d_env_parity.py extract --record os_screening_v1.json --out parity_subset.json
-    # Local (4 GB cgroup, 1 worker): run the same trials again and compare
-    python scripts/diagnostics/d_env_parity.py check --subset parity_subset.json --out parity_check.json
+    # side A: 12 trials (one per OS cell) from a dry-run output
+    python scripts/diagnostics/d_env_parity.py extract --dryrun dryrun_os.json --out parity_subset.json
+    # side B (the other platform): run the same episodes again and compare
+    python scripts/diagnostics/d_env_parity.py check --subset parity_subset.json \\
+        --catalog data/catalogs/p1/v1/catalog.json --out parity_check.json
 
-Compared per seed: hard / not hard, number of ticks, final robot position (bit for bit) and
-the trajectory digest. 12/12 equal -> ``parity_subset_ok``; any difference is listed and the
-Colab record stays authoritative with the flag ``platform_mismatch``.
+Compared per episode: mppi_hard and its first reason, end reason, number of ticks, final
+robot position (bit for bit) and the trajectory digest. 12/12 equal -> ``parity_subset_ok``;
+any difference is listed and flagged ``platform_mismatch`` (researcher: pilot 09.13 checks it).
 """
 
 from __future__ import annotations
@@ -21,51 +22,39 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-FIELDS = ("mppi_hard", "ticks", "final_robot_xy", "trajectory_sha256", "first_event", "end_reason")
+FIELDS = ("mppi_hard", "mppi_hard_reason", "end_reason", "ticks", "final_robot_xy", "trajectory_sha256")
 
 
-def extract(record_path: Path, out: Path) -> int:
-    record = json.loads(record_path.read_text())
-    subset = []
-    for key, cell in sorted(record["cells"].items()):
-        rows = {r["trial"]: r for r in cell["trials"]}
-        if not cell["selected_trials"]:
-            continue
-        row = rows[cell["selected_trials"][0]]
-        subset.append({
-            "cell": key, "pattern": row["pattern"], "room_m": row["room_m"], "trial": row["trial"],
-            "case_id": row["case_id"], "mppi_hard": row["mppi_hard"],
-            "seeds": [{k: s.get(k) for k in (*FIELDS, "mppi_seed")} for s in row["seeds"]],
-        })
-    out.write_text(json.dumps({"platform": record["platform"], "commit": record["git"]["commit"],
-                               "early_stop": record["screening_runtime"]["early_stop"], "trials": subset}, indent=1) + "\n")
-    print(json.dumps({"trials": len(subset), "out": str(out)}))
+def extract(dryrun_path: Path, out: Path) -> int:
+    dryrun = json.loads(dryrun_path.read_text())
+    trials = [{"case_id": r["case_id"], **{k: r[k] for k in (*FIELDS, "episode_seed", "mppi_seed")}}
+              for r in dryrun["rows"] if r["status"] == "ok"]
+    out.write_text(json.dumps({"platform": dryrun["platform"], "catalog_sha256": dryrun["catalog_sha256"],
+                               "trials": trials}, indent=1) + "\n")
+    print(json.dumps({"trials": len(trials), "out": str(out)}))
     return 0
 
 
-def check(subset_path: Path, out: Path) -> int:
-    from narrow_nav.dataset.mppi_screening import run_screening_episode
-    from scripts.dataset.os_screening import _platform, compile_candidate
+def check(subset_path: Path, catalog_path: Path, out: Path) -> int:
+    from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
+    from scripts.dataset.d_env_common import _platform
 
     subset = json.loads(subset_path.read_text())
+    catalog = json.loads(catalog_path.read_text())
+    if catalog["catalog_sha256"] != subset["catalog_sha256"]:
+        raise SystemExit("the subset was run on another catalog")
+    by_id = {c["case_id"]: c for c in catalog["cases"]}
     rows = []
     for item in subset["trials"]:
-        case = compile_candidate(item["pattern"], item["room_m"], item["trial"])
-        assert case["case_id"] == item["case_id"], item
-        diffs = []
-        for colab in item["seeds"]:
-            local = run_screening_episode(case, repo=ROOT, mppi_seed_override=colab["mppi_seed"],
-                                          early_stop=subset["early_stop"])
-            for field in FIELDS:
-                if local.get(field) != colab.get(field):
-                    diffs.append({"mppi_seed": colab["mppi_seed"], "field": field,
-                                  "colab": colab.get(field), "local": local.get(field)})
-        rows.append({"cell": item["cell"], "case_id": item["case_id"], "equal": not diffs, "diffs": diffs})
+        mine = run_labelled_natural_episode(by_id[item["case_id"]], repo=ROOT,
+                                            seeds=(item["episode_seed"], item["mppi_seed"]))
+        diffs = [{"field": f, "other": item[f], "here": mine[f]} for f in FIELDS if mine[f] != item[f]]
+        rows.append({"case_id": item["case_id"], "equal": not diffs, "diffs": diffs})
         print(json.dumps(rows[-1])[:400], flush=True)
     ok = all(r["equal"] for r in rows) and len(rows) == 12
     result = {"parity_subset_ok": ok, "platform_mismatch": not ok, "trials": len(rows),
-              "equal": sum(r["equal"] for r in rows), "colab_platform": subset["platform"],
-              "local_platform": _platform(), "rows": rows}
+              "equal": sum(r["equal"] for r in rows), "other_platform": subset["platform"],
+              "this_platform": _platform(), "rows": rows}
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "rows"}))
     return 0 if ok else 1
@@ -75,13 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("extract")
-    e.add_argument("--record", type=Path, required=True)
+    e.add_argument("--dryrun", type=Path, required=True)
     e.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("check")
     c.add_argument("--subset", type=Path, required=True)
+    c.add_argument("--catalog", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    return extract(args.record, args.out) if args.cmd == "extract" else check(args.subset, args.out)
+    return extract(args.dryrun, args.out) if args.cmd == "extract" else check(args.subset, args.catalog, args.out)
 
 
 if __name__ == "__main__":

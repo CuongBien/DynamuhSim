@@ -1,15 +1,15 @@
 """D-ENV C0: the speed-ups do not change any result (researcher feedback 2026-12-07).
 
-One comparison on >= 12 OS screening trials (first candidate of every pattern x room, MPPI
-seed 0) covers the three result-preserving changes at once:
+One comparison on >= 12 natural MPPI episodes (first case of every OS pattern x room,
+production runtime, seeds from the case ID) covers the result-preserving changes at once:
 
 * REF: reference code (``np.cross`` forward kinematics and the per-pair penetration loop of
-  the adapter), every run to its end, 1 worker, trials in order;
-* OPT: current code (C1 speed-ups), early stop at the first hard event (C5), N workers,
-  trials in reverse order (C2).
+  the adapter), 1 worker, trials in order;
+* OPT: current code (C1 speed-ups), N workers, trials in reverse order (C2).
 
 PASS when, for every trial, the OPT robot and human trajectories equal the REF ones bit for
-bit up to the OPT stop, and the hard label and the first hard event are identical.
+bit and the post-collection label (mppi_hard and its first reason) is identical. (C5 early stop
+was dropped with the E5 screening on 2026-12-07 PM.)
 
     python scripts/diagnostics/d_env_equivalence.py --out runs/d_env_c/equivalence.json --workers 2
 """
@@ -65,16 +65,14 @@ def _job(args: tuple[str, list[float], int, str]) -> dict[str, Any]:
     pattern, room, trial, mode = args
     if mode == "ref":
         _reference_code()
-    from narrow_nav.dataset.mppi_screening import mppi_seed, run_screening_episode
-    from scripts.dataset.os_screening import compile_candidate
+    from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
+    from scripts.dataset.d_env_common import compile_candidate
 
     case = compile_candidate(pattern, room, trial)
     t0 = time.perf_counter()
-    out = run_screening_episode(
-        case, repo=ROOT, mppi_seed_override=mppi_seed(case["case_id"], 0), early_stop=(mode == "opt"),
-        keep_trajectory=True,
-    )
-    traj = out.pop("trajectory")
+    out = run_labelled_natural_episode(case, repo=ROOT, keep_trajectory=True)
+    ref = out.pop("reference")
+    traj = {"robot_xy": ref.robot_xy, "human_xy": ref.human_xy}
     return {
         "key": [pattern, room, trial],
         "mode": mode,
@@ -88,7 +86,7 @@ def _job(args: tuple[str, list[float], int, str]) -> dict[str, Any]:
 
 
 def first_candidates(limit_per_cell: int = 30) -> list[tuple[str, list[float], int]]:
-    from scripts.dataset.os_screening import _context, compile_candidate
+    from scripts.dataset.d_env_common import _context, compile_candidate
 
     settings, _, _ = _context()
     rules = settings["d_env"]["open_space"]
@@ -112,19 +110,19 @@ def compare(ref: dict[str, Any], opt: dict[str, Any]) -> dict[str, Any]:
     robot_prefix = rb[: len(ob)] == ob and n <= ref["ticks"] + 1
     human_prefix = hb[: len(oh)] == oh
     same_label = ref["summary"]["mppi_hard"] == opt["summary"]["mppi_hard"]
-    same_first = ref["summary"]["first_event"] == opt["summary"]["first_event"]
-    full_when_not_hard = opt["summary"]["mppi_hard"] or opt["ticks"] == ref["ticks"]
+    same_first = ref["summary"]["mppi_hard_reason"] == opt["summary"]["mppi_hard_reason"]
+    full_when_not_hard = opt["ticks"] == ref["ticks"]
     return {
         "case_id": ref["case_id"],
         "ref_ticks": ref["ticks"],
         "opt_ticks": opt["ticks"],
         "mppi_hard": ref["summary"]["mppi_hard"],
-        "first_event": ref["summary"]["first_event"],
+        "mppi_hard_reason": ref["summary"]["mppi_hard_reason"],
         "robot_prefix_bit_identical": robot_prefix,
         "human_prefix_bit_identical": human_prefix,
         "same_hard_label": same_label,
         "same_first_event": same_first,
-        "not_hard_runs_to_the_end": full_when_not_hard,
+        "same_ticks": full_when_not_hard,
         "ref_wall_s": ref["wall_s"],
         "opt_wall_s": opt["wall_s"],
         "pass": robot_prefix and human_prefix and same_label and same_first and full_when_not_hard,
@@ -138,14 +136,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trials", type=int, default=12)
     args = parser.parse_args(argv)
     keys = first_candidates()[: args.trials]
-    from scripts.dataset.os_screening import map_fresh
+    from scripts.dataset.d_env_common import map_fresh
 
     ref = list(map_fresh(_job, [(p, r, t, "ref") for p, r, t in keys], 1))
     opt = list(map_fresh(_job, [(p, r, t, "opt") for p, r, t in reversed(keys)], args.workers))[::-1]
     rows = [compare(a, b) for a, b in zip(ref, opt, strict=True)]
     ref_s, opt_s = sum(r["ref_wall_s"] for r in rows), sum(r["opt_wall_s"] for r in rows)
     result = {
-        "check": "C0 equivalence: reference vs optimized + early stop + workers/order",
+        "check": "C0 equivalence: reference vs optimized code + workers/order",
         "trials": len(rows),
         "workers_opt": args.workers,
         "pass": all(r["pass"] for r in rows) and len(rows) >= 12,
