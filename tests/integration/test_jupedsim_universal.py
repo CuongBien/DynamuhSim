@@ -45,6 +45,15 @@ HUMAN_PAIR = (
     "scenarios.robot.initial_pose=[-4.5,-2.5,0]",
     "scenarios.robot.goal=[4,-2.5]",
 )
+_CSM_CONFIG = Path(__file__).resolve().parents[2] / "configs/humans/csm_jupedsim.yaml"
+# The 04U baseline deadlocks a perpendicular pair in front of a stationary robot under AVM and
+# CSM; CSM config_version >= 2 (D-ENV E3) no longer does.
+_CROSSING_DEADLOCK_BACKENDS = (
+    ("avm_jupedsim",)
+    if int(OmegaConf.load(_CSM_CONFIG).get("config_version", 1)) >= 2
+    else ("avm_jupedsim", "csm_jupedsim")
+)
+
 PAIR_HUMANS = {
     "head_on": "scenarios.humans=[{id:human_a,initial_pose:[-2,0,0],goal:[2,0]},"
     "{id:human_b,initial_pose:[2,0.2,-3.141592653589793],goal:[-2,0.2]}]",
@@ -422,11 +431,16 @@ def test_mujoco_human_pair_with_stationary_robot(backend, fixture, tmp_path):
         max(dist(row["robot"], trace["rows"][0]["robot"]) for row in trace["rows"])
         < 1e-3
     )
-    if fixture == "crossing" and backend in ("avm_jupedsim", "csm_jupedsim"):
+    if fixture == "crossing" and backend in _CROSSING_DEADLOCK_BACKENDS:
         assert trace["metadata"]["end_reason"] == "time_budget"
         assert not trace["goals_seen"]
         if backend == "avm_jupedsim":
             assert sum(row["guard_substeps"] for row in trace["rows"]) > 0
+    elif fixture == "crossing" and backend == "csm_jupedsim":
+        # D-ENV E3 (CSM config_version 2, range_geometry_repulsion 0.02 -> 0.04): the stronger
+        # wall range resolves the perpendicular deadlock of the 04U baseline; both humans
+        # reach their goals without penetrating each other (checked above).
+        assert sorted(trace["goals_seen"]) == ["human_a", "human_b"]
     _write(tmp_path, fixture, trace)
 
 

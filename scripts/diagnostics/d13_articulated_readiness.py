@@ -429,6 +429,7 @@ def _p1_job(job: tuple) -> dict[str, Any]:
             robot_twist=(0.35, 0.0, 0.0),
             robot_action_source="scripted_constant_twist_not_mppi",
             max_ticks=ticks,
+            catalog="production",
         ),
     )
     row = _corridor_job(

@@ -925,6 +925,10 @@ class PresetSpec:
     corridor_width_m: float | None = None
     reaction_class: str = "H2"
     max_ticks: int = 120
+    # "geometry_fixture": the P1 geometry the 09.02R/V and D13 fixtures were qualified on (P1
+    # compiled without the D-ENV head-count/solvability rules, so no case is excluded or
+    # widened). "production": the current D-ENV catalog (used by the p1sweep tooling).
+    catalog: str = "geometry_fixture"
 
 
 PRESET_CASES: dict[str, PresetSpec] = {
@@ -1010,15 +1014,34 @@ PRESET_CASES: dict[str, PresetSpec] = {
 }
 
 
-_CATALOG_CACHE: dict[Path, dict[str, Any]] = {}
+_CATALOG_CACHE: dict[tuple[Path, str], dict[str, Any]] = {}
 
 
-def _get_p1_catalog(repo_root: Path) -> dict[str, Any]:
-    key = repo_root.resolve()
+def _get_p1_catalog(repo_root: Path, kind: str = "production") -> dict[str, Any]:
+    """P1 catalog for diagnostics: ``production`` (current D-ENV catalog; ``NARROW_NAV_P1_PROFILE``
+    selects an alternative profile for widening trials) or ``geometry_fixture`` (the same P1
+    profile without its ``d_env`` block)."""
+    if kind not in ("production", "geometry_fixture"):
+        raise ValueError(f"unknown diagnostics catalog {kind!r}")
+    key = (repo_root.resolve(), kind)
     if key not in _CATALOG_CACHE:
-        # D-ENV E3 widening trials compile an alternative P1 profile (diagnostics only).
-        profile = os.environ.get("NARROW_NAV_P1_PROFILE", "configs/dataset/p1_provisional.yaml")
-        _CATALOG_CACHE[key] = compile_catalog(repo_root, repo_root / profile)
+        profile = repo_root / os.environ.get(
+            "NARROW_NAV_P1_PROFILE", "configs/dataset/p1_provisional.yaml"
+        )
+        if kind == "geometry_fixture":
+            import tempfile
+
+            from omegaconf import OmegaConf
+
+            settings = OmegaConf.load(profile)
+            if "d_env" in settings:
+                del settings["d_env"]
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = Path(tmp) / "p1_geometry_fixture.yaml"
+                OmegaConf.save(settings, fixture)
+                _CATALOG_CACHE[key] = compile_catalog(repo_root, fixture)
+        else:
+            _CATALOG_CACHE[key] = compile_catalog(repo_root, profile)
     return _CATALOG_CACHE[key]
 
 
@@ -1076,7 +1099,7 @@ def build_case_config(
         raise ValueError(
             f"backend must be a verified native backend from {NATIVE_BACKENDS}, got {backend_id!r}"
         )
-    catalog = _get_p1_catalog(repo_root)
+    catalog = _get_p1_catalog(repo_root, spec.catalog)
     coop_cfg = load_cooperation_config(repo_root / "configs/dataset/cooperation_v1.yaml")
     p1_case = next(c for c in catalog["cases"] if c["case_id"] == spec.p1_case_id)
     eff_rc = reaction_class or spec.reaction_class
