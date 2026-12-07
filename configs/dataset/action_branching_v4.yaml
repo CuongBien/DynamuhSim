@@ -1,0 +1,125 @@
+schema_version: 4
+profile_id: action_branching_v4
+# v4 = v3 + researcher feedback 2026-12-07 (B6): a stall counts only after the robot has
+# travelled 0.5 m since reset, and the natural / scripted_stop pair is flagged
+# branch_near_duplicate when their 3 s robot futures stay within 0.05 m (all 4 kept).
+# v3 = v2 + the D-ENV E6 stall anchor (researcher decision 2026-12-06): MPPI stalls on every card
+# get an anchor with the same K = 4 branch set; stall and approach anchors < 1 s apart merge.
+# D12b-MIX profile. Copies action_branching_v1 unchanged (timing, conditioning, scripted
+# profiles) and adds the interaction-event anchor policy and the K = 4 branch set decided on
+# 2026-12-05 / 2026-12-06 (docs/research/RESEARCHER_DECISION_REGISTER.md, D12b-MIX).
+# Versioned TASK 09.09 closed-loop interaction & counterfactual action branching specification.
+# Keeps natural observational closed-loop runs strictly separated from paired interventional branches.
+# Still provisional: the 4a diversity check (D12B-17) and the render budget (P4) are open.
+provisional_pending_researcher_approval: true
+
+timing:
+  native_control_dt_ns: 50000000    # 20 Hz native robot control
+  dataset_grid_dt_ns: 100000000     # 10 Hz grid for this action-branching protocol
+  min_prefix_history_ns: 2000000000 # 2.0 s = 21 observations / 20 past 100 ms intervals
+  branch_horizon_ns: 3000000000     # 3.0 s = 30 future 100 ms intervals / 30 future states
+  command_hold_convention: hold_100ms_two_50ms_subticks
+
+conditioning:
+  # D12a approved 2026-12-05 (docs/research/RESEARCHER_DECISION_REGISTER.md); the
+  # hold_100ms_two_50ms_subticks convention was verified natively by D12A-02..06.
+  provisional_pending_researcher_approval: false
+  # Main WM loss target; applied_sequence_conditioning is a secondary metric on matched steps.
+  primary_objective: requested_intervention_conditioning
+  applied_sequence_conditioning:
+    role: evaluation_only
+  # Tolerance for applied_limited_10hz vs proposed_candidate_10hz L2 match mask (m/s or rad/s).
+  # Raw per-step L2 and per-axis |error| are stored with every branch (D12A-08).
+  applied_match_tolerance_l2: 0.05
+  # Unified 3.0 s horizon (H=30, dt=0.10 s) between MPPI and World Model: no sequence extension allowed.
+  allow_mppi_candidate_extension: false
+  mppi_candidate_extension_policy: none_exact_horizon_match
+  require_known_before_anchor: true
+  forbid_unexecuted_candidate_labels: true
+  forbid_post_terminal_fabrication: true
+  # Default strictly keeps observable safety shield active on intervention branches.
+  safety_shield_active_on_interventions: true
+  stress_test_safety_disabled: false
+
+# Scripted intervention profiles (30 x 100 ms = 3.0 s in robot_base [vx, vy, omega]).
+# All respect Mecanum kinematic bounds (min_vx >= 0.0; no active reverse recovery in baseline scope).
+scripted_profiles:
+  scripted_advance:
+    segments:
+      - {intervals: 30, twist: [0.45, 0.0, 0.0], intentional_wait: false}
+  scripted_slow:
+    segments:
+      - {intervals: 30, twist: [0.15, 0.0, 0.0], intentional_wait: false}
+  scripted_stop:
+    segments:
+      - {intervals: 30, twist: [0.0, 0.0, 0.0], intentional_wait: true}
+  scripted_lateral_left:
+    segments:
+      - {intervals: 15, twist: [0.15, 0.30, 0.0], intentional_wait: false}
+      - {intervals: 15, twist: [0.30, 0.0, 0.0], intentional_wait: false}
+  scripted_lateral_right:
+    segments:
+      - {intervals: 15, twist: [0.15, -0.30, 0.0], intentional_wait: false}
+      - {intervals: 15, twist: [0.30, 0.0, 0.0], intentional_wait: false}
+  scripted_turn_left:
+    segments:
+      - {intervals: 10, twist: [0.15, 0.0, 0.45], intentional_wait: false}
+      - {intervals: 20, twist: [0.25, 0.0, 0.0], intentional_wait: false}
+
+# Interaction-event anchors, located on the natural closed-loop run of each logical episode.
+anchor_policy:
+  early:
+    definition_id: robot_human_center_distance_trigger_v2
+    # One rule for every scenario card.
+    same_rule_all_cards: true
+    # Robot base centre to human centre, world XY (same pairing as DH_min).
+    distance: center_to_center_xy
+    # Evaluated only on the 10 Hz dataset grid, so an anchor is the first grid time at or
+    # after the threshold crossing (rounded up to 100 ms).
+    trigger_grid: dataset_grid_10hz
+    threshold_m: 3.0              # trigger when d(t) <= 3.0 m ...
+    require_approaching: true     # ... while approaching: d(t) < d(t - 100 ms)
+    approach_rule: distance_strictly_decreasing_on_10hz_grid
+    # A crossing before min_prefix_history_ns (2.0 s) is checked again at t = 2.0 s: if the
+    # trigger still holds there, anchor = 2.0 s (trigger_rule already_within_at_min_history);
+    # otherwise no event (reason insufficient_history_at_crossing).
+    insufficient_history_policy: check_at_min_history
+    # Each human yields at most one event; humans whose anchors fall < 1 s after an event's
+    # FIRST anchor join that event (never chained).
+    one_event_per_human: true
+    merge_window_ns: 1000000000
+  # D-ENV E6: stall_onset. |v_robot| < 0.05 m/s on 10 consecutive grid samples (1.0 s) while
+  # not at the goal; anchor = the grid time the 1.0 s completes (>= 2 s history, else checked
+  # at 2.0 s like the approach rule). One anchor per stall; the next needs 2 s of motion. A
+  # pure stall event has one anchor (no late anchor).
+  stall:
+    definition_id: robot_stall_onset_v1
+    speed_threshold_mps: 0.05
+    duration_ns: 1000000000
+    rearm_moving_ns: 2000000000
+    speed_estimate: grid_displacement_over_previous_100ms
+    # v4: grid samples count only once the robot has travelled this path length since reset.
+    min_travel_m: 0.5
+  # Late anchor = early + 1.0 s on the natural run; dropped with a reason when it is not
+  # before the natural terminal.
+  late_offset_ns: 1000000000
+  require_full_history: true
+
+# K = 4 branches per intervention anchor (early and late).
+branch_set:
+  k: 4
+  # v4: natural vs scripted_stop robot positions over the 3 s horizon all closer than this
+  # -> branch_near_duplicate (flag only, the branch is kept).
+  near_duplicate_robot_deviation_m: 0.05
+  fixed_branches: [natural_closed_loop_mppi, scripted_advance, scripted_stop]
+  alternative:
+    # 50/50 4a/4b from SHA-256 of (logical_episode_id, interaction_event_id, anchor_role).
+    selection_version: d12b_mix_alternative_v1
+    # 4a mppi_sampled_candidate: one random MPPI sample of the anchor plan, never the
+    # structured candidates (0-6) or the warm-start nominal (7); uniform over the feasible
+    # ones, or over all random samples when none is feasible. Importance weights unused.
+    mppi_sampled_candidate:
+      rule: uniform_over_feasible_random_samples
+      fallback_when_none_feasible: uniform_over_all_random_samples
+    # 4b: one profile, uniform from the hash. Order fixes the hash-to-profile mapping.
+    scripted_pool: [scripted_slow, scripted_lateral_left, scripted_lateral_right, scripted_turn_left]

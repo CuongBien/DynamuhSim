@@ -19,3 +19,8 @@ __pycache__/
 /tmp/
 # thử nghiệm
 /orca_progress_tools
+
+# User workspace folder outside the project (researcher decision 2026-12-07, A3): ignored in the
+# committed .gitignore so Local and Colab clones are clean the same way. Every other untracked
+# file still makes the tree dirty.
+/Claude outputs/

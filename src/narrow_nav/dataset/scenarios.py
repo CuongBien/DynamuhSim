@@ -971,7 +971,11 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     case["human_lane_rule"] = lane_rule
     nominal = _solve(case, polygon, env, "nominal")
     if nominal["status"] != "WITNESS":
-        raise ExcludedCase("no_witness", {"nominal": nominal})
+        raise ExcludedCase(
+            "witness_timeout" if nominal.get("reason") == "witness_timeout" else "no_witness",
+            {"nominal": nominal},
+        )
+    _attach_noncooperative_paths(case, polygon)
     control_result = _solve(case, polygon, env, "noncooperative")
     case["solvability"] = {
         "decision": "D-ENV E2 2026-12-06",
@@ -1009,6 +1013,14 @@ def _load_screening_record(repo, rules):
         "generator_sha256": sha256((repo / "src/narrow_nav/dataset/open_space.py").read_bytes()).hexdigest(),
     }
     stale = [k for k, v in checks.items() if record.get(k) != v]
+    if record.get("schema_version") != 2:
+        stale.append("schema_version (B5 needs the 3-seed record)")
+    else:
+        # A4: the MPPI / sensor / backend / generator fingerprints must match the current code.
+        from .mppi_screening import screening_fingerprints
+
+        current = screening_fingerprints(repo)
+        stale.extend(f"fingerprint {k}" for k, v in current.items() if record["fingerprints"].get(k) != v)
     if stale:
         raise ValueError(f"OS screening record {path.name} is stale ({', '.join(stale)}); rescreen")
     record = {**record, "sha256": sha256(raw).hexdigest()}
@@ -1077,9 +1089,16 @@ def _compile_open_space(repo, settings, env, lane_profile):
                         "mppi_screened": True,
                         "mppi_hard": screened["mppi_hard"],
                         "mppi_hard_reason": screened["mppi_hard_reasons"] or None,
-                        "screening": {k: screened[k] for k in (
-                            "backend", "reaction_class", "episode_seed", "end_reason",
-                            "duration_s", "longest_stall_s", "max_vy_flips_3s")},
+                        # B5: >= 2 of 3 fixed MPPI seeds (seed 3 only when 1-2 disagree).
+                        "mppi_hard_rate": screened["mppi_hard_rate"],
+                        "seeds_run": screened["seeds_run"],
+                        "early_stop": screened["early_stop"],
+                        "screening": {k: screened[k] for k in ("backend", "reaction_class", "sensor_mode")},
+                        "seeds": [
+                            {k: run[k] for k in ("episode_seed", "mppi_seed", "end_reason", "mppi_hard",
+                                                 "mppi_hard_reasons", "first_event", "ticks", "duration_s")}
+                            for run in screened["seeds"]
+                        ],
                         "screening_record_sha256": record["sha256"],
                         "cell_hard_fraction": selected[key]["hard_fraction"],
                         "cell_window_reached": selected[key]["window_reached"],
@@ -1145,6 +1164,7 @@ def _compile_solvable_case(
             )
             if nominal["status"] != "WITNESS":
                 continue
+            _attach_noncooperative_paths(case, polygon)
             control = _solve(case, polygon, env, "noncooperative")
             case["solvability"] = {
                 "decision": "D-ENV E2 2026-12-06",
@@ -1158,7 +1178,33 @@ def _compile_solvable_case(
                 "attempts": attempts,
             }
             return case, geometry
-    raise ExcludedCase("no_witness", {"attempts": attempts})
+    timed_out = any(a.get("reason") == "witness_timeout" for a in attempts)
+    raise ExcludedCase("witness_timeout" if timed_out else "no_witness", {"attempts": attempts})
+
+
+def _attach_noncooperative_paths(case, polygon):
+    """NC reference paths (A2, 2026-12-07): stored per human in the case, and the bent ones in
+    the scripted_noncoop backend config the runtime reads."""
+    from .nc_paths import noncooperative_reference_path
+
+    nc = case["backend_configs"].get(NONCOOPERATIVE_ENGINE)
+    if nc is None:
+        return
+    lane = float(case["human_lane_rule"]["lane_from_wall_m"])
+    dt_s = int(case["base_runtime_config"]["simulation"]["human_control_dt_ns"]) / 1e9
+    paths = {}
+    for human in sorted(case["actors"]):
+        if human == "robot":
+            continue
+        route = case["actor_route_checks"][human]["interaction_route_xy_m"]
+        paths[human] = noncooperative_reference_path(
+            polygon, route[0], route[-1], lane_m=lane, speed_mps=float(nc["speed_mps"]), dt_s=dt_s
+        )
+    case["noncooperative_reference_paths"] = paths
+    bent = {h: p["path_xy_m"] for h, p in paths.items() if not p["straight"] and p["path_xy_m"]}
+    nc.pop("reference_paths_xy_m", None)
+    if bent:
+        nc["reference_paths_xy_m"] = bent
 
 
 def _solve(case, polygon, env, mode):
@@ -1284,6 +1330,32 @@ def compile_catalog(repo: Path, profile: Path):
         cases.extend(os_cases)
         layouts.update(os_layouts)
 
+    qualification_records = None
+    if env is not None:
+        from .qualification_records import (
+            apply_records,
+            load_guard_record,
+            load_replay_record,
+        )
+
+        d_env = settings["d_env"]
+        guard = load_guard_record(repo, d_env["guard_record"]) if d_env.get("guard_record") else None
+        replay = (
+            load_replay_record(repo, d_env["witness_replay_record"])
+            if d_env.get("witness_replay_record")
+            else None
+        )
+        cases, replay_excluded = apply_records(
+            cases, guard=guard, replay=replay, nc_backend=NONCOOPERATIVE_ENGINE
+        )
+        excluded.extend(replay_excluded)
+        used = {case["layout_id"] for case in cases}
+        layouts = {k: v for k, v in layouts.items() if k in used}
+        qualification_records = {
+            name: None if rec is None else {"path": rec["path"], "sha256": rec["sha256"]}
+            for name, rec in (("guard_record", guard), ("witness_replay_record", replay))
+        }
+
     def git(*args):
         return subprocess.check_output(
             ("git", "-C", str(repo), *args), text=True
@@ -1298,6 +1370,8 @@ def compile_catalog(repo: Path, profile: Path):
         "src/narrow_nav/dataset/env_rules.py",
         "src/narrow_nav/dataset/solvability.py",
         "src/narrow_nav/dataset/open_space.py",
+        "src/narrow_nav/dataset/nc_paths.py",
+        "src/narrow_nav/dataset/qualification_records.py",
         "src/narrow_nav/simulation/mujoco/geometry.py",
         "src/narrow_nav/simulation/geometry_inspector.py",
         "src/narrow_nav/simulation/world_builder.py",
@@ -1340,6 +1414,7 @@ def compile_catalog(repo: Path, profile: Path):
         **(
             {
                 "env_quantities": env.record(),
+                "qualification_records": qualification_records,
                 "excluded_cases": excluded,
                 "open_space_rejected_trials": open_space_rejections,
             }

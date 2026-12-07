@@ -62,10 +62,33 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
     return inputs
 
 
+def release_blockers(catalog: dict[str, Any]) -> list[str]:
+    """D-ENV (2026-12-07): a release needs every OS case screened (E5) and every case's
+    witness replayed natively (B2); a pending record blocks the release."""
+    if "env_quantities" not in catalog:
+        return []
+    out = []
+    pending = sorted(c["case_id"] for c in catalog["cases"] if c.get("witness_replay", {}).get("status") != "done")
+    if pending:
+        out.append(f"witness replay pending for {len(pending)} cases (e.g. {pending[0]})")
+    unscreened = sorted(
+        c["case_id"] for c in catalog["cases"]
+        if c["scenario_card_id"] == "OS" and not c.get("selection", {}).get("mppi_screened")
+    )
+    if unscreened:
+        out.append(f"{len(unscreened)} OS cases not MPPI-screened (e.g. {unscreened[0]})")
+    return out
+
+
 def write_catalog_release(
-    catalog: dict[str, Any], release_dir: Path, *, repo: Path, command: str
+    catalog: dict[str, Any], release_dir: Path, *, repo: Path, command: str, require_ready: bool = True
 ) -> dict[str, Any]:
-    """Write ``catalog.json`` and ``MANIFEST.json`` into a new, never-existing directory."""
+    """Write ``catalog.json`` and ``MANIFEST.json`` into a new, never-existing directory.
+
+    ``require_ready=False`` only serves tests of the release mechanics."""
+    blockers = release_blockers(catalog)
+    if blockers and require_ready:
+        raise ValueError("catalog is not ready for a release: " + "; ".join(blockers))
     if release_dir.exists():
         raise ValueError(f"{release_dir} exists: releases are immutable, qualify into v<N+1>")
     if catalog["catalog_sha256"] != fingerprint(

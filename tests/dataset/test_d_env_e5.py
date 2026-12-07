@@ -72,15 +72,22 @@ def test_catalog_uses_the_screening_record_and_refuses_a_stale_one(unscreened, t
         cell = cells.setdefault(key, {"selected_trials": [], "trials": [], "hard_fraction": 0.5, "window_reached": True})
         hard = len(cell["selected_trials"]) % 2 == 0
         cell["selected_trials"].append(case["os_trial"])
+        seed = {"episode_seed": 1, "mppi_seed": 100001, "end_reason": "screening_early_stop" if hard else "goal_reached",
+                "mppi_hard": hard, "mppi_hard_reasons": ["stall"] if hard else [],
+                "first_event": ["stall", 4.0] if hard else None, "ticks": 80, "duration_s": 4.0}
         cell["trials"].append({
             "trial": case["os_trial"], "case_id": case["case_id"], "status": "screened",
             "mppi_hard": hard, "mppi_hard_reasons": ["stall"] if hard else [], "backend": "orca",
-            "reaction_class": "H2", "episode_seed": 1, "end_reason": "goal_reached", "duration_s": 10.0,
-            "longest_stall_s": 2.5 if hard else 0.0, "max_vy_flips_3s": 0,
+            "reaction_class": "H2", "sensor_mode": "full", "mppi_hard_rate": 1.0 if hard else 0.0,
+            "seeds_run": 2, "early_stop": True, "seeds": [seed, seed],
         })
+    from narrow_nav.dataset.mppi_screening import screening_fingerprints
+
     record = {
+        "schema_version": 2,
         "p1_open_space_sha256": sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest(),
         "generator_sha256": sha256((ROOT / "src/narrow_nav/dataset/open_space.py").read_bytes()).hexdigest(),
+        "fingerprints": screening_fingerprints(ROOT),
         "cells": cells,
     }
     path = tmp_path / "record.json"
@@ -94,6 +101,13 @@ def test_catalog_uses_the_screening_record_and_refuses_a_stale_one(unscreened, t
     assert len(selection) == len(os_cases) and all(s["mppi_screened"] for s in selection)
     assert sum(s["mppi_hard"] for s in selection) == len(os_cases) // 2
     assert all(s["mppi_hard_reason"] == ["stall"] for s in selection if s["mppi_hard"])
+    assert all(s["seeds_run"] == 2 and len(s["seeds"]) == 2 for s in selection)
+    # A4: a record whose MPPI fingerprint differs from the current code is refused.
+    record["fingerprints"]["configs/navigation/mppi_baseline_v1.yaml"] = "0" * 64
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="fingerprint configs/navigation/mppi_baseline_v1.yaml"):
+        compile_catalog(ROOT, p1_path)
+    record["fingerprints"] = screening_fingerprints(ROOT)
     record["generator_sha256"] = "0" * 64
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="stale"):
@@ -119,3 +133,60 @@ def test_screening_record_window_and_selection():
         assert cell["window_reached"] == in_window, key
         if not in_window:  # budget spent: every trial of the cell's budget was screened
             assert len(cell["trials"]) >= rules["max_trials_per_pattern"] // len(rules["rooms_m"])
+
+
+@pytest.mark.parametrize(
+    ("labels", "early_stop", "runs", "hard"),
+    [
+        ((True, True, False), True, 2, True),     # two agree: seed 3 not run
+        ((False, False, True), True, 2, False),
+        ((True, False, True), True, 3, True),     # disagree: seed 3 decides
+        ((False, True, False), True, 3, False),
+        ((True, True, False), False, 3, True),    # reference: all three, majority
+        ((False, False, True), False, 3, False),
+    ],
+)
+def test_three_seed_majority_and_early_stop_agree(monkeypatch, labels, early_stop, runs, hard):
+    import narrow_nav.dataset.mppi_screening as ms
+
+    calls = []
+
+    def fake(case, **kw):
+        k = len(calls)
+        calls.append(kw["mppi_seed_override"])
+        return {"mppi_hard": labels[k], "mppi_hard_reasons": ["stall"] if labels[k] else []}
+
+    monkeypatch.setattr(ms, "run_screening_episode", fake)
+    out = ms.screen_case({"case_id": "os_x"}, repo=ROOT, early_stop=early_stop)
+    assert out["seeds_run"] == runs and out["mppi_hard"] is hard
+    assert out["mppi_hard_rate"] == sum(labels[:runs]) / runs
+    assert out["early_stop"] is (runs < 3)
+    assert calls == [ms.mppi_seed("os_x", k) for k in range(runs)]
+    # Early stop never changes the conclusion: two agreeing seeds are a majority of three.
+    assert out["mppi_hard"] is (sum(labels) >= 2)
+
+
+def test_online_detector_matches_offline_classify():
+    import numpy as np
+
+    from narrow_nav.dataset.mppi_screening import HardEventDetector, classify
+
+    rng = np.random.default_rng(3)
+    for _ in range(200):
+        n = 120
+        t = np.arange(n) * 0.05
+        speed = np.where(rng.random(n - 1) < 0.3, 0.0, rng.uniform(0, 0.5, n - 1))
+        xy = np.concatenate([[0.0], np.cumsum(speed * 0.05)])
+        xy = np.stack([xy, np.zeros(n)], axis=1)
+        vy = rng.choice([-0.3, 0.0, 0.3], size=n - 1)
+        hard, reasons, stats = classify(t, xy, vy, (10.0, 0.0), 0.3, "goal_reached")
+        det = HardEventDetector(xy[0], (10.0, 0.0), 0.3)
+        det.start(t[0])
+        stop = None
+        for k in range(n - 1):
+            det.command(t[k], vy[k])
+            det.motion(t[k + 1], xy[k + 1])
+            if det.events and stop is None:
+                stop = list(det.events[0])
+        assert hard is (stop is not None)
+        assert stats["first_event"] == stop

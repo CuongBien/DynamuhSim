@@ -122,6 +122,33 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
     - Đã ghi: tuyên bố `D18_evaluation_vs_deployed_model` trong [release_scope_v1.yaml](../../configs/dataset/release_scope_v1.yaml) (dataset card trích nguyên văn) và yêu cầu trong [TASK_09_15](../tasks/dataset/TASK_09_15.md).
   - **Còn mở sau `2026-12-06`** (chi tiết: [D18_SPLIT_QA_REPORT](../reports/dataset/D18_SPLIT_QA_REPORT.md#cần-researcher-quyết-định)): (a) FDE hay max cho cờ tương tác (evidence 09.09 hiện tại: FA-H1 ORCA advance–stop có max `0,686 m` nhưng FDE `0,143 m`); (b) ngưỡng teleport; (c) tỷ lệ loại hạ tầng `r` đo ở pilot; (d) case phản ví dụ `nd_doorway_centerline_counterexample_w090` có vào dataset không; (e) catalog production phải qualify lại (catalog local `runs/task_09_01_local` thiếu `scripted_noncoop` và lệch `robot.xml`).
 
+### 3b. Đợt cuối trước pilot (`B0`–`B5`) và `D-ENV` — quyết định researcher `2026-12-06`
+
+- **`B0`–`B5` (đợt cuối trước pilot):**
+  - `B0` commit theo nhóm logic, không push: **đã làm**.
+  - `B1` luật dòng người (MG hẹp chuyển cùng chiều, `S_pair`): **đã cài rồi bị `D-ENV` thay** (gỡ khỏi code ở commit E1).
+  - `B2` hiệu chỉnh tường JuPedSim: **thay bằng `D-ENV` E3** (baseline mới v4 + E1/E2).
+  - `B3` `release_scope_v2`: **đã làm**, câu D01 còn chờ văn bản researcher (bản dán chỉ là placeholder), export bị chặn.
+  - `B4` catalog production bất biến `data/catalogs/p1/v<N>/` + MANIFEST + preflight: **code đã có**; qualify một lần sau `D-ENV` E7.
+  - `B5` (09.11 → 09.11B → 09.12 → 09.13): chưa bắt đầu.
+- **`D-ENV` — môi trường đa dạng, đúng vật lý, luôn có lời giải (thay `B1`–`B2`).** Thứ tự `E0` → `E7`, mỗi bước có test riêng, commit theo bước, không push:
+  - `E0` đại lượng chung từ hồ sơ/config (không hard-code): `hw(c)` walk theo nhân vật (hồ sơ D13), `d_robot = 2 × r_robot`, `m = planning_margin_m`; `W_multi_min = Σ 2·hw(c) + d_robot + (số thực thể + 1)·m` trên người cùng lúc trong mặt cắt; hành động witness = tập dataset sinh ra (`vx ∈ [0; 0,60]`, `|vy| ≤ 0,45`, `|ω| ≤ 1,80`, gia tốc MPPI, không lùi).
+  - `E1` hành lang: `W < W_multi_min` → đúng 1 người di chuyển; MG chỉ ở ô thỏa (ô khác loại trừ có phiên bản `corridor_below_multi_min`, bỏ đề xuất `B1`); cặp ngược chiều cách làn `≥ hw(a) + hw(b) + m`.
+  - `E2` mọi case production có witness (spatial / temporal / gap) trong ngân sách Soft với người không nhường; tìm bằng space-time search `0,05 m × 0,1 s`; sửa theo thứ tự dời spawn ±0,5 s/±0,5 m (tối đa 3 lần) → nới W theo E3 → loại `no_witness`; UNKNOWN/INFEASIBLE không vào production; không kẹt vĩnh viễn; NC theo quỹ đạo NC.
+  - `E3` JuPedSim: AVM `wall_buffer_distance` 0,10→0,40/0,025; CSM `range_geometry_repulsion` 0,02→0,30/0,02; SFM `force_distance` 0,08→0,40/0,02; chọn nhỏ nhất đạt (i) chặn ≤ 50% baseline, (ii) không mất đích + trung vị quãng đường giảm ≤ 10%, (iii) run lỗi không tăng, (iv) 09.02 T01–T10 (SFM thêm `d18_sfm_stability`); không đạt → ít chặn nhất trong số đạt (ii)–(iv). Case còn ≥ 250 substep một người → nới `δ ∈ {0,05; 0,10; 0,15}` nhỏ nhất đạt cho mọi backend; tầng theo `width_nominal`.
+  - `E4` card OS: phòng `{6×8; 8×10; 10×12} m`, 0–2 cột `Ø0,4 m`, nhóm 2–5 người, 4 mẫu `OS_DISPERSE`, `OS_CONVERGE`, `OS_PARALLEL`, `OS_SPLIT` (`OS_MIRROR` tùy chọn, DEFER v1.1 nếu cần backend mới); tham số theo hash, ghi vào catalog; mọi mẫu qua E2.
+  - `E5` sàng MPPI cho OS (đứng yên ≥ 2 s, dao động vy ≥ 3 lần/3 s, timeout, va chạm) bằng runtime production; nhận sao cho tỷ lệ khó 40–60% (200 mẫu thử không đạt → nhận theo tỷ lệ đạt được); `selection: mppi_screened`, `mppi_hard_reason`; `release_scope` thêm câu về OS.
+  - `E6` anchor `stall_onset` (`|v| < 0,05 m/s` liên tục 1,0 s, chưa tới đích, ≥ 2 s lịch sử; 1 anchor/đoạn kẹt; kẹt mới sau ≥ 2 s di chuyển; gộp với anchor tiếp cận < 1 s, giữ anchor sớm hơn, không nối chuỗi; K = 4 nhánh; tăng version action_branching).
+  - `E7` plan `p1-v3`: card ID FA, ND, BC, OT, MG, OS (chia đều phần hợp tác), OOD card IN, OOD backend SFM, NC 20%; ô bị loại dồn quota cho ô còn lại cùng card; qualify catalog production một lần theo `B4` (`data/catalogs/p1/v1/`).
+  - **Quy tắc mặc định:** tình huống chưa có → chọn phương án giữ được lời giải và đúng vật lý, giữ dữ liệu + gắn cờ, ghi "Quyết định tạm", tiếp tục; chỉ dừng khi vi phạm invariant (rò GT, rò split, mất tái lập, người khởi tạo trong vật cản, case không có witness lọt vào catalog, working tree dirty khi thu).
+  - **Cài đặt:** xem [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md) (trạng thái từng bước, số liệu, quyết định tạm).
+- **Phản hồi researcher `2026-12-07` (bản thay thế toàn bộ):**
+  - `A1` **CSM `range_geometry_repulsion = 0,04`: CHỐT.** Test cũ `tests/integration/test_jupedsim_universal.py` khẳng định thế kẹt khi hai người cắt ngang trước robot đứng yên với CSM; ở 0,04 thế kẹt được gỡ (cả hai người tới đích), nên kỳ vọng của test theo `config_version` của CSM (v2: phải tới đích). Lý do: giá trị nhỏ nhất đạt tiêu chí E3 (i)–(iv), chặn giảm `12011 → 5851` substep.
+  - `A2` **NC ở BC: sửa backend `scripted_noncoop` (v2), không bỏ NC ở BC.** Người NC đi đường tham chiếu tránh tường (A* visibility graph 09.01) trên miền co D13-A (`r + biên + 0,001`), tốc độ cố định, không đọc robot. Đường thẳng → không lưu đường, mã v1 chạy nguyên (bất biến bit). Đỉnh của đường gấp lùi thêm `0,005 m` khỏi tường (bù dây cung một tick `v·dt`). Gỡ loại NC khỏi BC (`4c29d37e`); NC 20% đều trên 6 card. `release_scope` không có câu giới hạn NC/BC nào để bỏ.
+  - `A3` `/Claude outputs/` trong `.gitignore` đã commit; mọi file untracked khác vẫn làm cây dirty; notebook Colab ghi ra ngoài cây repo (`/content/work`, Drive).
+  - `A4` sàng E5 trên Colab: chấp nhận; bản ghi mang platform, commit, fingerprint MPPI / cảm biến / backend / generator, bundle, số worker, GPU; compiler từ chối bản ghi có fingerprint lệch.
+  - `B1`–`B6` (đối chiếu bản vá D-ENV) và `C0`–`C13` (Colab tăng tốc): trạng thái từng mục ở [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md#phản-hồi-researcher-2026-12-07).
+
 ### 4. `D01` & `P4.11 / P4.12` — Xác nhận phạm vi công bố khoa học · Đợt 3 (`TASK 09.13`)
 
 - **`D01` (`P1.05e`, `P1.07a`, `P1.08b CONFLICT`):** Collider thực tế đã kiểm chứng trong MuJoCo là robot `0,24164 × 0,22700 m` và người trụ `r = 0,25 m` (đường kính `0,50 m`, hoặc `articulated` 13 bộ phận), khác số danh định trong DOCX (`b_r = 0,35 m`, `b_h = 0,60 m / r_h = 0,30 m`), kèm `planning_margin_m = 0,05 m` tạm thời. Cần xác nhận chính thức sử dụng kích thước vật lý thực làm chuẩn khi viết báo cáo/bài báo.

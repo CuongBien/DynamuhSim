@@ -38,7 +38,7 @@ from narrow_nav.core.actions import RobotAction
 from narrow_nav.core.errors import ConfigurationError, ContractError
 from narrow_nav.core.geometry import body_velocity_to_world
 from narrow_nav.core.types import ROBOT_BASE_FRAME, Twist2D
-from narrow_nav.core.validation import identifier, integer, positive
+from narrow_nav.core.validation import finite, identifier, integer, positive
 from narrow_nav.dataset.ground_truth import load_gt_primitives_config
 from narrow_nav.dataset.m1_targets import (
     build_m1_human_trajectory_target,
@@ -126,6 +126,9 @@ class StallPolicy:
     duration_ns: int
     rearm_moving_ns: int
     speed_estimate: str
+    # Schema 4 (researcher 2026-12-07, B6): slow samples count only once the robot has
+    # travelled this path length on the grid since reset (0 = schema 3 behaviour).
+    min_travel_m: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +161,9 @@ class BranchSetPolicy:
     scripted_pool: tuple[str, ...]
     mppi_sampled_rule: str
     mppi_sampled_fallback: str
+    # Schema 4 (B6): flag branch_near_duplicate when the natural and scripted_stop robot
+    # futures stay within this distance (None = no check, schemas 2-3).
+    near_duplicate_robot_deviation_m: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +211,8 @@ def load_action_branching_config(path: Path) -> ActionBranchingConfig:
     data = OmegaConf.to_container(
         OmegaConf.load(path), resolve=True, throw_on_missing=True
     )
-    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3):
-        raise ConfigurationError("action_branching config requires schema_version 1, 2 or 3")
+    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3, 4):
+        raise ConfigurationError("action_branching config requires schema_version 1, 2, 3 or 4")
     schema = int(data["schema_version"])
     t = data["timing"]
     c = data["conditioning"]
@@ -361,8 +367,15 @@ def _parse_anchor_policy(data: dict[str, Any], schema: int, *, grid_dt: int) -> 
                 duration_ns=duration,
                 rearm_moving_ns=rearm,
                 speed_estimate=str(stall["speed_estimate"]),
+                min_travel_m=(
+                    finite(float(stall["min_travel_m"]), "anchor_policy.stall.min_travel_m")
+                    if schema >= 4
+                    else 0.0
+                ),
             ),
         )
+        if schema >= 4 and policy.stall.min_travel_m < 0:
+            raise ConfigurationError("anchor_policy.stall.min_travel_m must be non-negative")
     return policy
 
 
@@ -405,6 +418,11 @@ def _parse_branch_set(
             sampled["fallback_when_none_feasible"],
             MPPI_SAMPLED_FALLBACKS,
             "branch_set.alternative.mppi_sampled_candidate.fallback_when_none_feasible",
+        ),
+        near_duplicate_robot_deviation_m=(
+            positive(float(b["near_duplicate_robot_deviation_m"]), "branch_set.near_duplicate_robot_deviation_m")
+            if schema >= 4
+            else None
         ),
     )
 
@@ -1373,7 +1391,8 @@ def detect_stall_anchors(
 
     A stall complete before ``min_prefix_history_ns`` is anchored at that time when it still
     holds there (``stall_onset_at_min_history``, as the approach rule does); otherwise it is
-    dropped with ``stall_insufficient_history``."""
+    dropped with ``stall_insufficient_history``. From schema 4, grid samples count only once
+    the robot has travelled ``min_travel_m`` (path length on the grid) since reset."""
     t = np.asarray(reference.time_ns, dtype=np.int64)
     r = np.asarray(reference.robot_xy, dtype=np.float64)
     index = {int(ti): k for k, ti in enumerate(t) if ti % grid_dt_ns == 0}
@@ -1381,12 +1400,18 @@ def detect_stall_anchors(
     rearm = stall.rearm_moving_ns // grid_dt_ns
     out: list[dict[str, Any]] = []
     slow_run, moving_run, armed, pending = 0, 0, True, None
+    travelled = 0.0
     for g in sorted(index):
         prev = index.get(g - grid_dt_ns)
         if prev is None:
             continue
         here = index[g]
-        speed = float(np.hypot(*(r[here] - r[prev]))) / (grid_dt_ns / 1e9)
+        step = float(np.hypot(*(r[here] - r[prev])))
+        travelled += step
+        speed = step / (grid_dt_ns / 1e9)
+        if travelled < stall.min_travel_m:
+            # Schema 4: nothing counts before the robot has travelled min_travel_m.
+            continue
         at_goal = (
             goal_xy is not None
             and goal_tolerance_m is not None
@@ -2451,6 +2476,14 @@ def execute_branch_family(
                 f"for branch {b['branch_name']!r}"
             )
 
+    near_duplicate = None
+    if branch_cfg.branch_set is not None and branch_cfg.branch_set.near_duplicate_robot_deviation_m is not None:
+        near_duplicate = natural_stop_near_duplicate(
+            branches, branch_cfg.branch_set.near_duplicate_robot_deviation_m
+        )
+        for b in branches:
+            b["branch_near_duplicate"] = near_duplicate["flag"] if b["branch_name"] in NEAR_DUPLICATE_PAIR else False
+
     # Promote counterfactual causality claim ONLY for verified paired interventional branches!
     interventional_count = sum(
         1 for b in branches if b["data_regime"] == "interventional_counterfactual"
@@ -2480,8 +2513,30 @@ def execute_branch_family(
         "exogenous_human_schedule": ref_exo,
         "branch_count": len(branches),
         "interventional_branch_count": interventional_count,
+        **({"branch_near_duplicate": near_duplicate} if near_duplicate is not None else {}),
         "branches": branches,
     }
+
+
+NEAR_DUPLICATE_PAIR = ("natural_closed_loop_mppi", "scripted_stop")
+
+
+def natural_stop_near_duplicate(branches: list[dict[str, Any]], threshold_m: float) -> dict[str, Any]:
+    """B6: the natural and scripted_stop branches are near-duplicates when their robot
+    positions over the 3 s horizon (10 Hz future grid, both valid) differ by less than
+    ``threshold_m`` at every step. All K branches are kept; the pair is only flagged."""
+    by_name = {b["branch_name"]: b for b in branches}
+    if not all(name in by_name for name in NEAR_DUPLICATE_PAIR):
+        return {"flag": False, "max_deviation_m": None, "threshold_m": threshold_m, "reason": "pair_missing"}
+    a, b = (
+        np.asarray(by_name[name]["future_10hz"]["future_robot_pose_10hz"], dtype=np.float64)[:, :2]
+        for name in NEAR_DUPLICATE_PAIR
+    )
+    valid = np.isfinite(a).all(axis=1) & np.isfinite(b).all(axis=1)
+    if not valid.any():
+        return {"flag": False, "max_deviation_m": None, "threshold_m": threshold_m, "reason": "no_common_future"}
+    deviation = float(np.max(np.hypot(*(a[valid] - b[valid]).T)))
+    return {"flag": deviation < threshold_m, "max_deviation_m": deviation, "threshold_m": threshold_m}
 
 
 def build_action_conditioned_label_record(

@@ -39,6 +39,13 @@ WALL_CELL_M = 0.01
 # step 10 times) never fails on a lattice witness.
 SEARCH_PAD_M = 0.01
 DEFAULT_MAX_EXPANSIONS = 250_000
+# B3 (researcher 2026-12-07): at most 60 s of CPU per witness search; beyond it the search
+# stops with ``witness_timeout`` and the case is excluded. The expansion cap above is the
+# deterministic budget; the CPU cap is a safety net (catalog maxima are recorded).
+WITNESS_CPU_LIMIT_S = 60.0
+# CPU seconds of every completed search in this process (reported, never stored in a catalog:
+# the catalog must not depend on the machine).
+SEARCH_CPU_S: list[float] = []
 # Standing-still macro durations, in 0.1 s steps.
 WAIT_STEPS = (5, 10, 20, 40, 80)
 TIME_BUCKET_STEPS = 10
@@ -235,7 +242,12 @@ def _find_witness(problem: SearchProblem, max_expansions: int) -> dict[str, Any]
     tol2 = problem.goal_tolerance_m**2
     expansions = 0
     found = None
+    import time
+
+    cpu0 = time.process_time()
     while heap and expansions < max_expansions:
+        if expansions % 2048 == 0 and time.process_time() - cpu0 > WITNESS_CPU_LIMIT_S:
+            return {"status": "UNKNOWN", "reason": "witness_timeout", "expansions": expansions}
         _, _, node_id = heapq.heappop(heap)
         x, y, vel, t, _, _ = nodes[node_id]
         expansions += 1
@@ -289,6 +301,7 @@ def _find_witness(problem: SearchProblem, max_expansions: int) -> dict[str, Any]
             "reason": "search_budget_exhausted" if heap else "search_space_exhausted",
             "expansions": expansions,
         }
+    SEARCH_CPU_S.append(time.process_time() - cpu0)
     chain = []
     node_id = found
     while node_id >= 0:
@@ -536,7 +549,8 @@ def case_problem(
 
     ``nominal``: every human walks its authored route (waypoints included) at its configured
     speed and never yields (ID backends). ``noncooperative``: the scripted_noncoop motion,
-    straight to the goal, stopping for good where its body first touches a wall."""
+    along its reference path (``nc_paths``): straight to the goal when that segment keeps the
+    D13-A lane distance, else the bent wall-avoiding path."""
     from .env_rules import RouteLeg, nominal_track
 
     robot = case["actors"]["robot"]
@@ -550,13 +564,19 @@ def case_problem(
         route = case["actor_route_checks"][human]["interaction_route_xy_m"]
         legs = actor.get("route_legs")
         if mode == "noncooperative":
-            # scripted_noncoop: one backend speed for every human, straight to the goal.
+            # scripted_noncoop: one backend speed for every human along its reference path
+            # (straight to the goal when that segment is free, backend v1 motion).
             nc_speed = float(
                 case.get("backend_configs", {}).get("scripted_noncoop", {}).get("speed_mps", speed)
             )
-            tracks[human] = straight_until_contact(
-                polygon, route[0], route[-1], nc_speed, float(hws[human]), horizon
-            )
+            ref = case.get("noncooperative_reference_paths", {}).get(human)
+            if ref is None or ref["straight"] or ref["path_xy_m"] is None:
+                tracks[human] = straight_until_contact(
+                    polygon, route[0], route[-1], nc_speed, float(hws[human]), horizon
+                )
+            else:
+                path = ref["path_xy_m"]
+                tracks[human] = nominal_track(path[0], [RouteLeg(tuple(p)) for p in path[1:]], nc_speed, horizon)
         else:
             schedule = (
                 [RouteLeg(tuple(leg["target_xy_m"]), float(leg["depart_s"])) for leg in legs]
@@ -579,19 +599,20 @@ def case_problem(
 
 
 def noncooperative_wall_blocked(case: Mapping[str, Any], polygon: Polygon) -> list[str]:
-    """Humans whose scripted_noncoop straight line to the goal hits a wall or pillar.
+    """Humans whose scripted_noncoop motion would hit a wall or pillar.
 
-    The NC backend never routes around obstacles, so such a human pushes into the wall for
-    the rest of the episode: physically wrong, and every substep is held by the motion guard
-    (the episode is a guaranteed ``human_motion_guard_blocked`` exclusion). NC is therefore not
-    assigned to such a case (D-ENV E2.5, provisional decision 2026-12-07)."""
-    hws = case["env_rules"]["hw_by_human_m"]
+    Backend v2 (A2, 2026-12-07) follows the wall-avoiding reference path, so a human is blocked
+    only when it has no reference path in the lane space, or its path (stored or recomputed)
+    comes closer to a wall than ``r + margin``. Such a case does not admit NC."""
+    from .nc_paths import wall_clearance_m
+
+    required = float(case["human_lane_rule"]["required_min_wall_distance_m"])
+    paths = case.get("noncooperative_reference_paths", {})
     blocked = []
     for human in sorted(case["actors"]):
         if human == "robot":
             continue
-        route = case["actor_route_checks"][human]["interaction_route_xy_m"]
-        line = LineString([tuple(route[0]), tuple(route[-1])])
-        if not polygon.buffer(-float(hws[human])).covers(line):
+        ref = paths.get(human)
+        if ref is None or ref.get("path_xy_m") is None or wall_clearance_m(polygon, ref["path_xy_m"]) < required - 1e-9:
             blocked.append(human)
     return blocked

@@ -166,24 +166,40 @@ def test_validator_rejects_a_case_without_a_valid_witness(catalog):
         validate_catalog_env_rules(missing)
 
 
-def test_nc_not_assigned_where_its_straight_path_hits_a_wall(catalog):
+def test_nc_follows_a_wall_avoiding_reference_path_in_bc(catalog):
+    """A2 (2026-12-07): the BC NC human walks the bent reference path of the D13-A lane space,
+    keeps r + margin from every wall, and BC admits NC again; straight segments stay straight."""
     from copy import deepcopy
 
     from narrow_nav.dataset.env_rules import validate_catalog_env_rules
+    from narrow_nav.dataset.human_lanes import free_space_polygon
+    from narrow_nav.dataset.nc_paths import wall_clearance_m
 
-    by_id = {c["case_id"]: c for c in catalog["cases"]}
-    for case_id, case in by_id.items():
-        record = case["solvability"]
-        if case_id.startswith("bc_blind_corner"):
-            # The NC human walks straight from its arm to its goal through the inner corner.
-            assert record["noncooperative_wall_blocked_humans"] == ["human_01"]
-            assert record["noncooperative_allowed"] is False
-        elif case_id.startswith("fa_head_on"):
-            assert record["noncooperative_wall_blocked_humans"] == []
-            assert record["noncooperative_allowed"] is True
+    layouts = catalog["geometry_by_layout_id"]
+    bc = [c for c in catalog["cases"] if c["case_id"].startswith("bc_blind_corner")]
+    assert bc
+    for case in bc:
+        record, paths = case["solvability"], case["noncooperative_reference_paths"]
+        assert record["noncooperative_wall_blocked_humans"] == []
+        assert record["noncooperative_allowed"] is True, case["case_id"]
+        assert record["noncooperative"]["status"] == "WITNESS"
+        path = paths["human_01"]
+        assert path["straight"] is False and len(path["path_xy_m"]) >= 3
+        assert case["backend_configs"]["scripted_noncoop"]["reference_paths_xy_m"] == {
+            "human_01": path["path_xy_m"]
+        }
+        polygon = free_space_polygon(layouts[case["layout_id"]]["free_space_polygon_world_m"])
+        required = case["human_lane_rule"]["required_min_wall_distance_m"]
+        # Path clearance; the vertex allowance covers the cut of a one-tick chord in a bend.
+        assert wall_clearance_m(polygon, path["path_xy_m"]) >= required
+        assert path["chord_allowance_m"] > path["chord_sagitta_m"]
+    for case in catalog["cases"]:
+        if case["case_id"].startswith("fa_head_on"):
+            assert case["noncooperative_reference_paths"]["human_01"]["straight"] is True
+            assert "reference_paths_xy_m" not in case["backend_configs"]["scripted_noncoop"]
     broken = deepcopy(catalog)
-    next(c for c in broken["cases"] if c["case_id"] == "bc_blind_corner_w150")["solvability"][
-        "noncooperative_allowed"
-    ] = True
+    target = next(c for c in broken["cases"] if c["case_id"] == "bc_blind_corner_w150")
+    route = target["actor_route_checks"]["human_01"]["interaction_route_xy_m"]
+    target["noncooperative_reference_paths"]["human_01"]["path_xy_m"] = [route[0], route[-1]]
     with pytest.raises(ValueError, match="NC path hits a wall"):
         validate_catalog_env_rules(broken)

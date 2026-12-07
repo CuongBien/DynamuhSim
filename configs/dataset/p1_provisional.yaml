@@ -19,6 +19,13 @@ d_env:
   width_deltas_m: [0.05, 0.10, 0.15]
   # E3.2 per-case widening for the motion guard (filled by the JuPedSim tuning run).
   width_delta_overrides_m: {}
+  # B1 (2026-12-07): one delta for E2/E3. The E3.2 sweep record: no delta keeps the flagged
+  # cases below 250 blocked substeps on every backend, so they keep their witness delta and
+  # carry env_rules.guard_limit.
+  guard_record: configs/dataset/d_env_guard_v1.json
+  # B2/B4/B5 (2026-12-07): native open-loop witness replay of every case on every backend
+  # (scripts/dataset/witness_replay.py); null = pending (the catalog cannot be released).
+  witness_replay_record: null
   # E4 card OS: open rooms (width x length), groups, MPPI weak spots. Every parameter of a case
   # is drawn from a hash of (pattern, room, trial) and recorded in the catalog.
   open_space:

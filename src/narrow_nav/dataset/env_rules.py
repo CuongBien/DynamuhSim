@@ -327,6 +327,15 @@ def _validate_witnesses(catalog: Mapping[str, Any]) -> None:
 
         if record["noncooperative_allowed"] and noncooperative_wall_blocked(case, polygon):
             raise ValueError(f"{case['case_id']}: NC allowed although an NC path hits a wall")
+        nc_config = case.get("backend_configs", {}).get("scripted_noncoop")
+        if nc_config is not None and "noncooperative_reference_paths" in case:
+            bent = {
+                h: p["path_xy_m"]
+                for h, p in case["noncooperative_reference_paths"].items()
+                if not p["straight"] and p["path_xy_m"]
+            }
+            if nc_config.get("reference_paths_xy_m", {}) != bent:
+                raise ValueError(f"{case['case_id']}: NC backend paths differ from the case reference paths")
         for mode, key in (("nominal", "nominal"), ("noncooperative", "noncooperative")):
             result = record[key]
             if key == "noncooperative" and not record["noncooperative_allowed"]:

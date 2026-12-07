@@ -106,3 +106,61 @@ def test_merge_with_an_approach_anchor_keeps_the_earlier(cfg3):
 def test_profile_v2_is_unchanged(cfg2):
     out = _detect(cfg2, _ref([(3.0, 0.3), (5.0, 0.0), (12.0, 0.3)]))
     assert "stall_anchors" not in out and out["events"] == []
+
+
+@pytest.fixture(scope="module")
+def cfg4():
+    return load_action_branching_config(ROOT / "configs/dataset/action_branching_v4.yaml")
+
+
+def test_v4_stall_counts_only_after_half_a_metre_of_travel(cfg3, cfg4):
+    # Standing still from reset for 5 s, then 0.3 m/s: v3 anchors the start-up stall at the
+    # 2.0 s history mark, v4 ignores it (the robot has not travelled 0.5 m yet).
+    ref = _ref([(5.0, 0.0), (12.0, 0.3)])
+    assert len(_stall_events(_detect(cfg3, ref))) == 1
+    assert _stall_events(_detect(cfg4, ref)) == []
+    # A stall after 0.6 m of travel (2 s at 0.3 m/s) still anchors 1.0 s after it starts.
+    later = _ref([(2.0, 0.3), (5.0, 0.0), (12.0, 0.3)])
+    events = _stall_events(_detect(cfg4, later))
+    assert [e.early_anchor_time_ns for e in events] == [3 * S]
+    # 0.3 m travelled (1 s): the stall that follows does not count.
+    short = _ref([(1.0, 0.3), (5.0, 0.0), (12.0, 0.3)])
+    assert _stall_events(_detect(cfg4, short)) == []
+
+
+def test_v4_merge_is_against_the_first_anchor_only(cfg4):
+    # Stall anchor at 3.0 s, human A crosses at 3.8 s, human B at 4.5 s (grid times): A joins
+    # the stall event, B starts a new one (1.5 s after the first anchor, although 0.7 s after A).
+    base = _ref([(2.0, 0.3), (6.0, 0.0), (12.0, 0.3)])
+    t = base.time_ns / S
+    rx = base.robot_xy[:, 0]
+    a = np.stack([rx + 3.0 + (3.75 - t) * 1.0 + 0.05, np.zeros_like(t)], axis=1)
+    b = np.stack([rx + 3.0 + (4.45 - t) * 1.0 + 0.05, np.full_like(t, 0.0)], axis=1)
+    ref = NaturalReferenceTrajectory(
+        time_ns=base.time_ns, robot_xy=base.robot_xy, human_ids=("human_01", "human_02"),
+        human_xy=np.stack([a, b], axis=1), terminal_time_ns=base.terminal_time_ns,
+        end_reason="test", status="terminated",
+    )
+    events = _detect(cfg4, ref)["events"]
+    assert [e.early_anchor_time_ns for e in events] == [3 * S, 45 * S // 10]
+    assert events[0].member_entity_ids == ("human_01",)
+    assert events[1].member_entity_ids == ("human_02",)
+
+
+def test_v4_flags_near_duplicate_natural_and_stop(cfg4):
+    from narrow_nav.dataset.action_branching import natural_stop_near_duplicate
+
+    still = np.zeros((30, 3))
+    moving = np.zeros((30, 3))
+    moving[:, 0] = np.linspace(0.0, 0.3, 30)
+    branches = [
+        {"branch_name": "natural_closed_loop_mppi", "future_10hz": {"future_robot_pose_10hz": still + 0.01}},
+        {"branch_name": "scripted_stop", "future_10hz": {"future_robot_pose_10hz": still}},
+    ]
+    threshold = cfg4.branch_set.near_duplicate_robot_deviation_m
+    assert threshold == 0.05
+    assert natural_stop_near_duplicate(branches, threshold)["flag"] is True
+    branches[0]["future_10hz"]["future_robot_pose_10hz"] = moving
+    out = natural_stop_near_duplicate(branches, threshold)
+    assert out["flag"] is False and out["max_deviation_m"] == pytest.approx(0.3)
+    assert cfg4.anchor_policy.stall.min_travel_m == 0.5

@@ -1,7 +1,7 @@
 """D-ENV E6: count stall_onset anchors on natural MPPI runs of every catalog case.
 
 One natural closed-loop run per case (ORCA, H2, steady, LiDAR/proprioception without depth,
-seed from the case ID); anchors from ``action_branching_v3``. Writes a JSON summary.
+seed from the case ID); anchors from ``action_branching_v4``. Writes a JSON summary.
 
     python scripts/diagnostics/d_env_stall_dryrun.py --catalog <catalog.json> --out <out.json>
 """
@@ -12,8 +12,6 @@ import argparse
 import hashlib
 import json
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +41,7 @@ def _job(case: dict[str, Any]) -> dict[str, Any]:
             mppi_cfg=load_mppi_baseline_config(ROOT / "configs/navigation/mppi_baseline_v1.yaml"),
             include_depth=False,
         )
-        cfg = load_action_branching_config(ROOT / "configs/dataset/action_branching_v3.yaml")
+        cfg = load_action_branching_config(ROOT / "configs/dataset/action_branching_v4.yaml")
         det = detect_interaction_events(
             ref, cfg.anchor_policy, min_prefix_history_ns=cfg.min_prefix_history_ns,
             grid_dt_ns=cfg.dataset_grid_dt_ns, goal_xy=tuple(case["actors"]["robot"]["goal_world_m"]),
@@ -74,10 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args(argv)
     cases = json.loads(args.catalog.read_text())["cases"]
-    with ProcessPoolExecutor(
-        max_workers=args.workers, mp_context=get_context("spawn"), max_tasks_per_child=1
-    ) as pool:
-        rows = list(pool.map(_job, cases))
+    from scripts.dataset.os_screening import map_fresh
+
+    rows = list(map_fresh(_job, cases, args.workers))
     ok = [r for r in rows if r["status"] == "ok"]
     summary = {
         "runs": len(rows),

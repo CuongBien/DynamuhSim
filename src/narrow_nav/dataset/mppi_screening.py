@@ -95,6 +95,61 @@ def screening_sim_config(
     return OmegaConf.create(apply_profile(raw, profile)), goal_tol
 
 
+class HardEventDetector:
+    """Incremental "MPPI hard" detector, shared by the offline ``classify`` and the online
+    early stop (C5), so both see the same events at the same times.
+
+    Feed, per control tick ``k``: ``command(t_k, vy_k)`` (the filtered command issued at
+    ``t_k``), then ``motion(t_{k+1}, xy_{k+1})`` (the pose after the step). ``events`` lists
+    ``(reason, time_s)`` in the order they complete; ``finish`` adds timeout / collision."""
+
+    def __init__(self, start_xy, goal_xy, goal_tolerance_m: float) -> None:
+        self.goal, self.tol = (float(goal_xy[0]), float(goal_xy[1])), float(goal_tolerance_m)
+        self.prev_t, self.prev_xy = None, (float(start_xy[0]), float(start_xy[1]))
+        self.run = self.longest = 0.0
+        self.last_sign = None
+        self.flips: list[float] = []
+        self.most = 0
+        self.events: list[tuple[str, float]] = []
+
+    def start(self, t0: float) -> None:
+        self.prev_t = float(t0)
+
+    def command(self, t: float, vy: float) -> None:
+        if not abs(vy) > OSCILLATION_VY_MPS:
+            return
+        sign = np.sign(vy)
+        if self.last_sign is not None and sign != self.last_sign:
+            self.flips.append(float(t))
+            count = sum(1 for f in self.flips if t - f <= OSCILLATION_WINDOW_S + 1e-9)
+            self.most = max(self.most, count)
+            if self.most >= OSCILLATION_FLIPS and not any(r == "oscillation" for r, _ in self.events):
+                self.events.append(("oscillation", float(t)))
+        self.last_sign = sign
+
+    def motion(self, t: float, xy) -> None:
+        dt = t - self.prev_t
+        speed = np.hypot(xy[0] - self.prev_xy[0], xy[1] - self.prev_xy[1]) / dt
+        at_goal = np.hypot(xy[0] - self.goal[0], xy[1] - self.goal[1]) <= self.tol
+        self.run = self.run + dt if (speed < STALL_SPEED_MPS and not at_goal) else 0.0
+        self.longest = max(self.longest, self.run)
+        if self.longest >= STALL_MIN_S - 1e-9 and not any(r == "stall" for r, _ in self.events):
+            self.events.append(("stall", float(t)))
+        self.prev_t, self.prev_xy = float(t), (float(xy[0]), float(xy[1]))
+
+    def finish(self, end_reason: str, t_end: float) -> None:
+        if end_reason in ("time_budget", "timeout", "truncated"):
+            self.events.append(("timeout", float(t_end)))
+        if end_reason in ("robot_contact", "collision"):
+            self.events.append(("collision", float(t_end)))
+
+    def stats(self) -> dict[str, Any]:
+        return {"longest_stall_s": float(self.longest), "max_vy_flips_3s": int(self.most)}
+
+
+REASON_ORDER = ("stall", "oscillation", "timeout", "collision")
+
+
 def classify(
     times_s: np.ndarray,
     robot_xy: np.ndarray,
@@ -102,31 +157,85 @@ def classify(
     goal_xy: tuple[float, float],
     goal_tolerance_m: float,
     end_reason: str,
-) -> tuple[bool, list[str], dict[str, float]]:
-    """Hard reasons of one natural run (see module docstring)."""
-    reasons = []
-    dt = np.diff(times_s)
-    speed = np.hypot(*np.diff(robot_xy, axis=0).T) / dt
-    at_goal = np.hypot(robot_xy[1:, 0] - goal_xy[0], robot_xy[1:, 1] - goal_xy[1]) <= goal_tolerance_m
-    slow = (speed < STALL_SPEED_MPS) & ~at_goal
-    longest = run = 0.0
-    for k, s in enumerate(slow):
-        run = run + dt[k] if s else 0.0
-        longest = max(longest, run)
-    if longest >= STALL_MIN_S - 1e-9:
-        reasons.append("stall")
-    strong = [(t, np.sign(v)) for t, v in zip(times_s[: len(cmd_vy)], cmd_vy, strict=True) if abs(v) > OSCILLATION_VY_MPS]
-    flips = [strong[k][0] for k in range(1, len(strong)) if strong[k][1] != strong[k - 1][1]]
-    most = 0
-    for k, t0 in enumerate(flips):
-        most = max(most, sum(1 for t in flips[k:] if t - t0 <= OSCILLATION_WINDOW_S + 1e-9))
-    if most >= OSCILLATION_FLIPS:
-        reasons.append("oscillation")
-    if end_reason in ("time_budget", "timeout", "truncated"):
-        reasons.append("timeout")
-    if end_reason in ("robot_contact", "collision"):
-        reasons.append("collision")
-    return bool(reasons), reasons, {"longest_stall_s": float(longest), "max_vy_flips_3s": int(most)}
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Hard reasons of one natural run (see module docstring); ``stats["first_event"]`` is the
+    reason that completes first (the early-stop reason)."""
+    det = HardEventDetector(robot_xy[0], goal_xy, goal_tolerance_m)
+    det.start(times_s[0])
+    for k in range(len(robot_xy) - 1):
+        if k < len(cmd_vy):
+            det.command(times_s[k], cmd_vy[k])
+        det.motion(times_s[k + 1], robot_xy[k + 1])
+    det.finish(end_reason, times_s[-1])
+    reasons = [r for r in REASON_ORDER if any(e == r for e, _ in det.events)]
+    stats = det.stats()
+    stats["first_event"] = list(det.events[0]) if det.events else None
+    return bool(reasons), reasons, stats
+
+
+def mppi_seed(case_id: str, k: int) -> int:
+    """B5: the k-th fixed MPPI seed of a candidate (hash of the case, i.e. of pattern x room x
+    trial). Seed 0 is the single-seed screening seed of the first E5 tooling."""
+    if k == 0:
+        return 100000 + screening_seed(case_id) % 100000
+    digest = hashlib.sha256(f"os_screening_mppi|{case_id}|{k}".encode()).digest()[:4]
+    return 100000 + int.from_bytes(digest, "big") % 100000
+
+
+SCREENING_SEEDS = 3
+
+
+def screen_case(
+    case: dict[str, Any], *, repo: Path, sensors: str = "full_p22_vga", early_stop: bool = True,
+    backend_id: str = "orca", reaction_class: str = "H2",
+) -> dict[str, Any]:
+    """B5: up to three MPPI seeds; hard when at least 2 of 3 seeds are hard. With
+    ``early_stop`` (C5) a seed stops at its first hard event, and seed 3 runs only when the
+    first two disagree (two agreeing seeds already are the majority of three)."""
+    runs = []
+    for k in range(SCREENING_SEEDS):
+        if early_stop and k == 2 and runs[0]["mppi_hard"] == runs[1]["mppi_hard"]:
+            break
+        runs.append(
+            run_screening_episode(
+                case, repo=repo, backend_id=backend_id, reaction_class=reaction_class, sensors=sensors,
+                mppi_seed_override=mppi_seed(case["case_id"], k), early_stop=early_stop,
+            )
+        )
+    hard_runs = sum(r["mppi_hard"] for r in runs)
+    return {
+        "case_id": case["case_id"],
+        "backend": backend_id,
+        "reaction_class": reaction_class,
+        "sensor_mode": "full",
+        # Three seeds: majority. Two seeds (early stop): they agree, so either one.
+        "mppi_hard": hard_runs >= 2 if len(runs) == SCREENING_SEEDS else bool(runs[0]["mppi_hard"]),
+        "mppi_hard_rate": hard_runs / len(runs),
+        "seeds_run": len(runs),
+        "early_stop": len(runs) < SCREENING_SEEDS,
+        "mppi_hard_reasons": sorted({r for run in runs if run["mppi_hard"] for r in run["mppi_hard_reasons"]}),
+        "seeds": runs,
+    }
+
+
+def screening_fingerprints(repo: Path) -> dict[str, str]:
+    """A4: inputs that decide a screening result (MPPI, sensors, backends, generator)."""
+    paths = (
+        "configs/navigation/mppi_baseline_v1.yaml",
+        "configs/sensors/full_p22_vga.yaml",
+        "configs/sensors/full_p22.yaml",
+        "configs/sensors/d435i_vga.yaml",
+        "configs/humans/orca.yaml",
+        "configs/humans/scripted_noncoop.yaml",
+        "configs/dataset/cooperation_v1.yaml",
+        "src/narrow_nav/dataset/mppi_screening.py",
+        "src/narrow_nav/dataset/open_space.py",
+        "src/narrow_nav/dataset/nc_paths.py",
+        "src/narrow_nav/dataset/witness_replay.py",
+        "src/narrow_nav/humans/scripted_noncoop.py",
+        "src/narrow_nav/visualization/human_animation.py",
+    )
+    return {p: hashlib.sha256((repo / p).read_bytes()).hexdigest() for p in paths}
 
 
 def run_screening_episode(
@@ -136,8 +245,15 @@ def run_screening_episode(
     backend_id: str = "orca",
     reaction_class: str = "H2",
     sensors: str = "full_p22_vga",
+    mppi_seed_override: int | None = None,
+    early_stop: bool = False,
+    keep_trajectory: bool = False,
 ) -> dict[str, Any]:
-    """One natural MPPI run of ``case``; returns only the screening summary."""
+    """One natural MPPI run of ``case``; returns only the screening summary.
+
+    ``early_stop`` (C5) ends the run at its first hard event (``end_reason`` then is
+    ``screening_early_stop``); a run without a hard event always runs to its goal or budget.
+    ``trajectory_sha256`` digests the robot and human positions up to the last tick run."""
     from narrow_nav.core.actions import RobotAction
     from narrow_nav.navigation import load_mppi_baseline_config
     from narrow_nav.perception.policy_view import assert_policy_view_clean
@@ -146,16 +262,19 @@ def run_screening_episode(
     from .action_branching import _build_closed_loop_runtime
 
     seed = screening_seed(case["case_id"])
+    mppi = 100000 + seed % 100000 if mppi_seed_override is None else int(mppi_seed_override)
     sim_cfg, goal_tol = screening_sim_config(
         case, repo=repo, backend_id=backend_id, reaction_class=reaction_class,
         episode_seed=seed, sensors=sensors,
     )
     mppi_cfg = load_mppi_baseline_config(repo / "configs/navigation/mppi_baseline_v1.yaml")
     rt = _build_closed_loop_runtime(
-        deepcopy(sim_cfg), ep_id="os_screening", mppi_cfg=mppi_cfg, mppi_seed=100000 + seed % 100000,
+        deepcopy(sim_cfg), ep_id="os_screening", mppi_cfg=mppi_cfg, mppi_seed=mppi,
         human_backend_id=backend_id, include_depth=True,
     )
-    times, robot, cmd_vy, past = [], [], [], []
+    goal = tuple(case["actors"]["robot"]["goal_world_m"])
+    times, robot, humans, cmd_vy, past = [], [], [], [], []
+    stopped = False
     try:
         rt.engine.load(sim_cfg)
         obs = rt.engine.reset(seed=seed)
@@ -163,6 +282,9 @@ def run_screening_episode(
         truth = rt.engine.get_ground_truth()
         times.append(truth.stamp.timestamp.time_ns / 1e9)
         robot.append((truth.robot.pose.x, truth.robot.pose.y))
+        humans.append([(h.pose.x, h.pose.y) for h in truth.humans])
+        detector = HardEventDetector(robot[0], goal, goal_tol)
+        detector.start(times[0])
         tick = 0
         while True:
             t_ns = obs.stamp.timestamp.time_ns
@@ -170,6 +292,7 @@ def run_screening_episode(
             assert_policy_view_clean(view)
             plan = rt.controller.plan(view)
             cmd_vy.append(float(plan.cmd_filtered.linear_y))
+            detector.command(times[-1], cmd_vy[-1])
             res = rt.engine.step(RobotAction(entity_id=truth.robot.entity_id, velocity=plan.cmd_filtered,
                                              timestamp=truth.stamp.timestamp))
             lim = res.limited.robot.velocity
@@ -178,25 +301,42 @@ def run_screening_episode(
             obs, truth = res.observation, res.ground_truth
             times.append(truth.stamp.timestamp.time_ns / 1e9)
             robot.append((truth.robot.pose.x, truth.robot.pose.y))
+            humans.append([(h.pose.x, h.pose.y) for h in truth.humans])
+            detector.motion(times[-1], robot[-1])
             tick += 1
             if res.terminated or res.truncated:
+                break
+            if early_stop and detector.events:
+                stopped = True
                 break
         meta = rt.engine.get_metadata()
     finally:
         rt.engine.close()
-    goal = tuple(case["actors"]["robot"]["goal_world_m"])
+    end_reason = "screening_early_stop" if stopped else str(meta.end_reason)
     hard, reasons, stats = classify(
-        np.asarray(times), np.asarray(robot), np.asarray(cmd_vy), goal, goal_tol, str(meta.end_reason)
+        np.asarray(times), np.asarray(robot), np.asarray(cmd_vy), goal, goal_tol,
+        "goal_reached" if stopped else end_reason,
     )
-    return {
+    digest = hashlib.sha256()
+    digest.update(np.asarray(robot, dtype=np.float64).tobytes())
+    digest.update(np.asarray(humans, dtype=np.float64).tobytes())
+    out = {
         "case_id": case["case_id"],
         "backend": backend_id,
         "reaction_class": reaction_class,
         "episode_seed": seed,
-        "end_reason": str(meta.end_reason),
-        "status": str(meta.status),
+        "mppi_seed": mppi,
+        "end_reason": end_reason,
+        "status": "early_stop" if stopped else str(meta.status),
         "duration_s": times[-1],
+        "ticks": len(times) - 1,
+        "final_robot_xy": [float(v) for v in robot[-1]],
+        "trajectory_sha256": digest.hexdigest(),
         "mppi_hard": hard,
         "mppi_hard_reasons": reasons,
         **stats,
     }
+    if keep_trajectory:
+        out["trajectory"] = {"time_s": np.asarray(times), "robot_xy": np.asarray(robot),
+                             "human_xy": np.asarray(humans), "cmd_vy": np.asarray(cmd_vy)}
+    return out

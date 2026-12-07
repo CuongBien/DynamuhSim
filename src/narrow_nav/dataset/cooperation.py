@@ -32,7 +32,8 @@ NATIVE_ENGINES = ("orca", "sfm_jupedsim", "avm_jupedsim", "csm_jupedsim")
 # qualification matrix and are handled by their own provenance builder below.
 NONCOOPERATIVE_ENGINE = "scripted_noncoop"
 NONCOOPERATIVE_CLASS = "NC"
-NONCOOPERATIVE_BEHAVIOR_PROFILE = "scripted_noncoop_v1:NC:straight_to_goal"
+# Version 2 (2026-12-07, A2): the wall-avoiding reference path; straight to the goal when free.
+NONCOOPERATIVE_BEHAVIOR_PROFILE = "scripted_noncoop_v2:NC:reference_path"
 DESIRED_MOTION_CAPABILITY = {
     "orca": {
         "available": True,

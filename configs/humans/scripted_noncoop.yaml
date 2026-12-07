@@ -1,4 +1,8 @@
 id: scripted_noncoop
 backend: scripted_noncoop
+# Backend version 2 (researcher decision 2026-12-07, A2): a human with a bent reference path
+# (humans.reference_paths_xy_m, filled per case by the catalog compiler) follows it; a human
+# whose spawn -> goal segment is free walks straight exactly as version 1.
+path_following: reference_path_carrot_v1
 speed_mps: 0.8
 goal_tolerance_m: 0.1

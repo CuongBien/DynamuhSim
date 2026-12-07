@@ -22,7 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def release(tmp_path_factory):
     catalog = compile_catalog(ROOT, ROOT / "configs/dataset/p1_provisional.yaml")
     release_dir = tmp_path_factory.mktemp("catalogs") / "p1" / "v1"
-    manifest = write_catalog_release(catalog, release_dir, repo=ROOT, command="test")
+    # The provisional catalog still waits for the E5 screening and the witness replay records.
+    with pytest.raises(ValueError, match="not ready for a release"):
+        write_catalog_release(catalog, release_dir, repo=ROOT, command="test")
+    assert not release_dir.exists()
+    manifest = write_catalog_release(catalog, release_dir, repo=ROOT, command="test", require_ready=False)
     return catalog, release_dir, manifest
 
 
@@ -44,7 +48,7 @@ def test_manifest_pins_catalog_and_inputs(release):
 def test_release_directory_is_immutable(release):
     catalog, release_dir, _ = release
     with pytest.raises(ValueError, match="immutable"):
-        write_catalog_release(catalog, release_dir, repo=ROOT, command="again")
+        write_catalog_release(catalog, release_dir, repo=ROOT, command="again", require_ready=False)
 
 
 def test_preflight_refuses_changed_bytes_or_inputs(release, tmp_path):

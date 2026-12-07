@@ -277,6 +277,10 @@ class SplitAllocation:
             case["case_id"]: bool(case.get("solvability", {}).get("noncooperative_allowed", True))
             for case in catalog["cases"]
         }
+        # B4 (2026-12-07): a (case, backend) pair can be excluded (e.g. OS_CONVERGE timing).
+        self.backend_exclusions = {
+            case["case_id"]: dict(case.get("backend_exclusions", {})) for case in catalog["cases"]
+        }
         if held_card not in {card for card, _, _ in self.cell_cases}:
             raise ValueError(f"held-out scenario card {held_card!r} is not in the catalog")
         needed = {*ind["backends"], held_backend}
@@ -311,30 +315,32 @@ class SplitAllocation:
 
         id_cards = sorted({c for c, _, _ in self.cell_cases if c != held_card})
         self.cards_without_cells = sorted(set(splits.get("expected_id_cards", ())) - set(id_cards))
-        nc_cells_ok = {cell for cell, ids in self.cell_cases.items() if any(self.nc_allowed[c] for c in ids)}
+        self._nc_backend = nc["backend"]
 
-        def nc_cells_of(cards: list[str]) -> tuple[tuple[str, float, str], ...] | None:
-            """E2.5: the NC class visits only cells with an NC-capable case (None = all)."""
+        def own_cells_of(cards: list[str], backend: str) -> tuple[tuple[str, float, str], ...] | None:
+            """E2.5 / B4: a class visits only cells holding a case its backend may run
+            (None = all cells); a card keeps its equal share over its remaining cells."""
+            ok = {cell for cell, ids in self.cell_cases.items() if any(self.allowed(c, backend) for c in ids)}
             full = cells_of(cards)
-            if all(cell in nc_cells_ok for cell in full):
+            if all(cell in ok for cell in full):
                 return None
             if card_balanced:
                 return card_balanced_cells(
                     {
-                        card: sorted(cell for cell in self.cell_cases if cell[0] == card and cell in nc_cells_ok)
+                        card: sorted(cell for cell in self.cell_cases if cell[0] == card and cell in ok)
                         for card in cards
-                        if any(cell[0] == card and cell in nc_cells_ok for cell in self.cell_cases)
+                        if any(cell[0] == card and cell in ok for cell in self.cell_cases)
                     }
                 )
-            return tuple(cell for cell in full if cell in nc_cells_ok)
+            return tuple(cell for cell in full if cell in ok)
 
-        def class_cells(cards: list[str]):
-            if not nc_fraction:
-                return None
-            own = nc_cells_of(cards)
-            if own is not None and not own:
-                raise ValueError(f"no cell of {cards} admits scripted_noncoop")
-            return None if own is None else (*([None] * len(coop)), own)
+        def class_cells(cards: list[str], classes=None):
+            classes = id_classes if classes is None else classes
+            own = [own_cells_of(cards, backend) for backend, _ in classes]
+            for (backend, _), cells in zip(classes, own, strict=True):
+                if cells is not None and not cells:
+                    raise ValueError(f"no cell of {cards} admits {backend}")
+            return None if all(c is None for c in own) else tuple(own)
 
         id_design = PartDesign(
             tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards)
@@ -344,7 +350,7 @@ class SplitAllocation:
             "val_id": id_design,
             "test_id": id_design,
             "test_ood_backend": PartDesign(
-                sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards)
+                sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards), class_cells(id_cards, sfm_classes)
             ),
             "test_ood_scenario_card": PartDesign(
                 tuple(id_classes), id_weights, cells_of([held_card]), class_cells([held_card])
@@ -378,11 +384,10 @@ class SplitAllocation:
                 position = cursor[s]
                 cursor[s] += 1
                 cases = self.cell_cases[(s.scenario_card_id, s.corridor_width_m, s.subtype)]
-                if s.backend == nc["backend"]:
-                    # D-ENV E2.5: NC only on cases with a witness for the NC trajectories.
-                    cases = [c for c in cases if self.nc_allowed[c]]
-                    if not cases:
-                        raise ValueError(f"no case of cell {s} admits scripted_noncoop")
+                # D-ENV E2.5 / B4: only cases the stratum's backend may run.
+                cases = [c for c in cases if self.allowed(c, s.backend)]
+                if not cases:
+                    raise ValueError(f"no case of cell {s} admits {s.backend}")
                 families.append(
                     PlannedFamily(
                         part=part,
@@ -401,6 +406,11 @@ class SplitAllocation:
         ids = [f.family_id for f in self.families]
         if len(set(ids)) != len(ids):
             raise ValueError("family_id collision in the split allocation")
+
+    def allowed(self, case_id: str, backend: str) -> bool:
+        if backend == self._nc_backend:
+            return self.nc_allowed[case_id]
+        return backend not in self.backend_exclusions[case_id]
 
     def _pool_size(self, quota: int) -> int:
         if self.reject_rate is None or quota == 0:

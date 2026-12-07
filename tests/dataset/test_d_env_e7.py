@@ -61,12 +61,12 @@ def test_card_shares_nc_fraction_and_nested_milestones(plan):
     for stratum in design.strata():
         target = nc_share if stratum.backend == "scripted_noncoop" else coop_share
         target[stratum.scenario_card_id] += design.target_share(stratum)
-    # The cooperative part is shared equally by the six ID cards; NC (20 %) only visits cards
-    # with a case that admits scripted_noncoop (E2.5: BC's NC path hits the inner corner).
+    # The cooperative part is shared equally by the six ID cards, and so is NC (20 %): since A2
+    # (2026-12-07) the BC NC human follows its wall-avoiding reference path, BC admits NC again.
     assert set(coop_share.values()) == {Fraction(4, 5) / 6}
     assert sum(nc_share.values()) == Fraction(1, 5)
-    assert "BC" not in nc_share and set(nc_share) == ID_CARDS - {"BC"}
-    assert set(nc_share.values()) == {Fraction(1, 5) / 5}
+    assert set(nc_share) == ID_CARDS
+    assert set(nc_share.values()) == {Fraction(1, 5) / 6}
 
 
 def test_excluded_cells_hand_their_share_to_the_card(plan, p1_catalog):
