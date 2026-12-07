@@ -92,6 +92,9 @@ def write_catalog_release(
         {k: v for k, v in catalog.items() if k != "catalog_sha256"}
     ):
         raise ValueError("catalog fingerprint mismatch")
+    # Git state BEFORE the release files exist: the new, still untracked release must not count
+    # as a dirty tree (it did on the first v1 attempt, 2026-12-07).
+    git_state = {"commit": _git(repo, "rev-parse", "HEAD"), "dirty": bool(_git(repo, "status", "--porcelain"))}
     release_dir.mkdir(parents=True)
     catalog_path = release_dir / "catalog.json"
     catalog_path.write_text(canonical_json(catalog) + "\n", encoding="utf-8")
@@ -115,10 +118,7 @@ def write_catalog_release(
             else {}
         ),
         "inputs": _inputs(catalog, repo),
-        "git": {
-            "commit": _git(repo, "rev-parse", "HEAD"),
-            "dirty": bool(_git(repo, "status", "--porcelain")),
-        },
+        "git": git_state,
         "command": command,
     }
     (release_dir / "MANIFEST.json").write_text(

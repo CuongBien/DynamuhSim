@@ -53,6 +53,9 @@ def test_manifest_pins_catalog_and_inputs(release):
     }
     assert inputs["robot_mjcf"]["path"].endswith("mecanum_robot/robot.xml")
     assert len(manifest["git"]["commit"]) == 40 and manifest["command"] == "test"
+    # The dirty flag is the state before the release files were written (they live in a tmp dir
+    # here; in the repository a new release directory must not make the tree dirty).
+    assert isinstance(manifest["git"]["dirty"], bool)
     # 2026-12-07 PM: the complexity cut points are frozen with the release.
     assert manifest["complexity_thresholds"]["thresholds"] == catalog["complexity"]["thresholds"]
     assert set(manifest["complexity_tier_counts"]) == {"easy", "medium", "hard"}
