@@ -156,6 +156,7 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
   - Pilot 09.13 chỉ đo dung lượng, chốt K, kiểm parity Local–Colab (12 trial); không hiệu chỉnh quota.
   - Giữ nguyên: NC ở BC, E2 witness, E6 `stall_onset`, bản vá B (trừ B5), công cụ Colab C2, C3, C6–C8, C10–C13. Thứ tự: B + NC-BC → qualify `p1/v1` → dry-run 1 episode mỗi ô OS → 09.11 → 09.11B → 09.12 → 09.13 pilot → đóng băng K → production.
   - Cài đặt và số đo: [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md#bản-chốt-2026-12-07-chiều-không-chọn-mẫu-theo-mppi).
+  - **Trạng thái `2026-12-07`:** catalog `data/catalogs/p1/v1` đã qualify (`87` case, `catalog_sha256 192bb9eb…`, commit `ef3b3076`, MANIFEST sạch, ngưỡng độ phức tạp chốt trong MANIFEST); dry-run 1 episode mỗi ô OS xong (`mppi_hard` 7/12, số đo). Quyết định tạm mới cần researcher xem: NC trượt replay → loại cặp (case, NC) thay vì cả case (9 case OS); B4 loại 28 cặp CONVERGE; 1 case OS bị loại vì mất mọi backend. Chờ Colab (parity 12 trial, dry-run toàn catalog, pytest toàn bộ) trước 09.11.
 
 ### 4. `D01` & `P4.11 / P4.12` — Xác nhận phạm vi công bố khoa học · Đợt 3 (`TASK 09.13`)
 

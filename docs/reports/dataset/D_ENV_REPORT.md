@@ -2,23 +2,24 @@
 
 Quyết định researcher ngày `2026-12-06`, thay `B1`–`B2` của addendum trước ([sổ quyết định, mục 3b](../../research/RESEARCHER_DECISION_REGISTER.md#3b-đợt-cuối-trước-pilot-b0b5-và-d-env--quyết-định-researcher-2026-12-06)). Làm theo thứ tự `E0` → `E7`; mỗi bước có test riêng và một commit, không push. Hai phản hồi ngày `2026-12-07` thay một phần: buổi sáng (A1–A4, B1–B6, C0–C13, [mục dưới](#phản-hồi-researcher-2026-12-07)), buổi chiều là **bản chốt**: không chọn mẫu theo kết quả MPPI, bỏ E5 ([mục dưới](#bản-chốt-2026-12-07-chiều-không-chọn-mẫu-theo-mppi)).
 
-**Trạng thái:** `{STATUS}`
+**Trạng thái:** `catalog `data/catalogs/p1/v1` đã qualify (commit `ef3b3076`, `catalog_sha256 192bb9eb…`, MANIFEST sạch); dry-run 1 episode mỗi ô OS xong (12/12). Chờ Colab: kiểm tương đương C0 trên Colab, parity Local–Colab 12 trial, dry-run toàn catalog, pytest toàn bộ. Chưa bắt đầu 09.11`
 
 ## Tóm tắt số liệu
 
 | Hạng mục | Kết quả |
 | --- | --- |
 | Case hành lang trước → sau | `49` → `40` (loại `9`: `5` × `corridor_below_multi_min`, `4` × `no_witness`) |
-| Case OS | `48` (4 mẫu × 3 phòng × 4 case, ứng viên có lời giải đầu tiên theo hash; không chọn theo MPPI) |
-| Catalog tổng | `88` case, mọi case có witness kiểm lại chính xác; `{REPLAY_SHORT}` |
+| Case OS | `47` (4 mẫu × 3 phòng × 4 ứng viên có lời giải đầu tiên theo hash, không chọn theo MPPI; `os_converge_10x12_t002` bị loại `all_backends_excluded` sau replay) |
+| Catalog `p1/v1` | `87` case, mọi case có witness kiểm lại chính xác và đã replay native trên mọi backend; `40` cặp (case, backend) bị loại |
 | Loại witness (hành lang) | temporal `26`, spatial `14` |
-| Loại witness (OS) | gap `32`, temporal `16`; khoảng cách nhỏ nhất `0,0600 m` |
+| Loại witness (OS) | gap `32`, temporal `15`; khoảng cách nhỏ nhất `0,0600 m` |
 | Nới hành lang | E2: `4` case; E3.2: `0` case. `6` case vượt guard (không δ nào đạt cho mọi backend) giữ δ witness + cờ `guard_limit` (B1) |
-| NC (scripted_noncoop v2) | `87/88` case cho phép NC (BC `5/5`); `30` người đi đường tham chiếu gấp (BC + OS có cột) |
-| Thẻ độ phức tạp (trước thu) | easy `30`, medium `34`, hard `24` (điểm `1–5` trên thang `0–8`) |
+| Cờ `guard_limit` | `41` case (`6` hành lang theo sweep E3.2, `35` OS theo replay) |
+| NC (scripted_noncoop v2) | `78/87` case cho phép NC (BC `5/5`); `30` người đi đường tham chiếu gấp (BC + OS có cột); `8` case OS mất NC vì replay NC trượt |
+| Thẻ độ phức tạp (trước thu) | easy `30`, medium `33`, hard `24` (điểm `1–5` trên thang `0–8`) |
 | Tham số JuPedSim | AVM `wall_buffer_distance` giữ `0,10`; CSM `range_geometry_repulsion` `0,02 → 0,04` (`config_version: 2`); SFM `force_distance` giữ `0,08` |
-| `mppi_hard` (nhãn sau thu) trên dry-run 1 episode mỗi ô OS | `{DRYRUN_SHORT}` |
-| Anchor `stall_onset` trên dry-run | `{E6_DRYRUN}` |
+| `mppi_hard` (nhãn sau thu) trên dry-run 1 episode mỗi ô OS | `7/12 (OS_CONVERGE 3/3, DISPERSE 2/3, PARALLEL 2/3, SPLIT 0/3; tier hard 4/6, medium 3/6)` |
+| Anchor `stall_onset` trên dry-run | `dry-run OS: `2` anchor trên `2/12` episode (OS_CONVERGE 8×10 và 10×12, stall thật 9,6 s và 11,3 s); toàn catalog: notebook cell 8` |
 
 ## E0. Đại lượng dùng chung
 
@@ -165,7 +166,7 @@ Test: [test_d_env_e7.py](../../../tests/dataset/test_d_env_e7.py) (`7 passed`):
 - Card mất hết ô được báo cáo.
 - p1-v2 không đổi.
 
-Catalog production: `{CATALOG_RELEASE}`.
+Catalog production: ``data/catalogs/p1/v1` (`catalog_sha256 192bb9eb…`, commit `ef3b3076`), xem [mục replay và catalog](#replay-witness-toàn-catalog-b2b4b5-và-catalog-p1v1)`.
 
 ## Phản hồi researcher 2026-12-07
 
@@ -188,7 +189,7 @@ Bản thay thế toàn bộ: `A1`–`A4` chốt quyết định, `B1`–`B6` đ�
 | Mục | Trước phản hồi | Đã làm |
 | --- | --- | --- |
 | B1 δ duy nhất E2/E3 | δ theo witness; E3.2 không δ nào đạt guard, 6 case để guard QA (không cờ) | Bản ghi sweep E3.2 có phiên bản [d_env_guard_v1.json](../../../configs/dataset/d_env_guard_v1.json); 6 case giữ δ witness nhỏ nhất + cờ `env_rules.guard_limit` (kèm bằng chứng). Không δ thỏa witness → `no_witness` (như cũ) |
-| B2 replay witness mở vòng | chưa có | [witness_replay.py](../../../src/narrow_nav/dataset/witness_replay.py): robot chạy chuỗi hành động witness, người chạy một backend. `scripted_noncoop` (witness NC) phải tới đích không va chạm, trượt → loại `witness_replay_fail`; JuPedSim/ORCA chỉ ghi `witness_replay_ok` theo backend. Ứng viên OS replay NC trước khi sàng. Catalog không release được khi còn case chưa replay |
+| B2 replay witness mở vòng | chưa có | [witness_replay.py](../../../src/narrow_nav/dataset/witness_replay.py): robot chạy chuỗi hành động witness, người chạy một backend. `scripted_noncoop` (witness NC) phải tới đích không va chạm, trượt → loại `witness_replay_fail` (ở mức cặp (case, NC), Quyết định tạm 19); JuPedSim/ORCA chỉ ghi `witness_replay_ok` theo backend. Ứng viên OS replay NC trước khi sàng. Catalog không release được khi còn case chưa replay |
 | B3 tìm witness ≤ 60 s CPU | chưa có | Vượt → `witness_timeout` → loại. Thời gian CPU không ghi vào catalog (giữ catalog giống từng byte giữa các máy); lần biên dịch local: tối đa `2,4 s` / 270 lần tìm |
 | B4 điểm hẹn CONVERGE | lịch trình `route_legs` (chờ trước giờ đi = waiting stage của lớp hợp tác, mọi backend) | Giữ cách dựng; replay đo thời điểm mỗi người tới điểm hẹn. Độ lệch đo được `≤` độ lệch thiết kế (`1,5 s`) `+ 0,3 s`, không đạt → `backend_exclusions` cho cặp (case, backend); plan bỏ cặp đó, quota dồn trong card (E7.2) |
 | B5 sàng 3 seed | 1 seed | Đã cài (`13424a05`), rồi **bỏ cùng E5** theo bản chốt chiều. Phần guard dry-run OS giữ: replay witness mọi backend (`guard_blocked_max ≥ 250` → `guard_limit`) |
@@ -213,7 +214,7 @@ Replay thử local (`bc_blind_corner_w150`, `fa_head_on_w120`, `os_converge_6x8_
 | Còn lại (engine, synchronizer, tracker, quan sát) | 9.1 s (13.6 %) | 8.7 s (21.3 %) |
 | **Tổng (dưới cProfile)** | **66.8 s** | **40.8 s** (1.64×) |
 
-Pha thực sự tốn nhất không nằm trong danh sách dự kiến: **động học thuận (FK) hoạt hình người articulated** (`human_animation.forward_kinematics`, gọi mỗi substep vật lý cho mỗi người; cùng kiểm tra va chạm articulated là `58 %`), trong đó riêng `np.cross` trên vector 3 phần tử tốn `21 s` (chi phí `moveaxis` mỗi lần gọi). Kế đến là đóng gói/kiểm tra payload depth (`~16 %`, đã tối ưu ở PERF-02, phần còn lại là hợp đồng tuple, không đổi); render GPU thật (`mjr_readPixels`) chỉ `~3 %`. Sau tối ưu, người articulated (`33 %`) và payload depth (`26 %`) vẫn trên 10 %: ứng viên cho v1.1 (FK theo lô cho mọi người, payload dạng mảng), cùng đề xuất tối ưu MPPI; không làm trong đợt này. Bảng đo trên Colab L4: `{COLAB_PROFILE}`.
+Pha thực sự tốn nhất không nằm trong danh sách dự kiến: **động học thuận (FK) hoạt hình người articulated** (`human_animation.forward_kinematics`, gọi mỗi substep vật lý cho mỗi người; cùng kiểm tra va chạm articulated là `58 %`), trong đó riêng `np.cross` trên vector 3 phần tử tốn `21 s` (chi phí `moveaxis` mỗi lần gọi). Kế đến là đóng gói/kiểm tra payload depth (`~16 %`, đã tối ưu ở PERF-02, phần còn lại là hợp đồng tuple, không đổi); render GPU thật (`mjr_readPixels`) chỉ `~3 %`. Sau tối ưu, người articulated (`33 %`) và payload depth (`26 %`) vẫn trên 10 %: ứng viên cho v1.1 (FK theo lô cho mọi người, payload dạng mảng), cùng đề xuất tối ưu MPPI; không làm trong đợt này. Bảng đo trên Colab L4: `chờ notebook cell 5`.
 
 | Mục | Áp dụng? | Nội dung / lý do |
 | --- | --- | --- |
@@ -232,7 +233,7 @@ Pha thực sự tốn nhất không nằm trong danh sách dự kiến: **độn
 | C9 ước lượng | bỏ (bản chốt) | Không còn sàng |
 | C10 debug một case | có | [d_env_debug_case.py](../../../scripts/diagnostics/d_env_debug_case.py): log, `trajectory.npz`, ảnh quỹ đạo + khoảng cách tối thiểu, GIF, witness, anchor |
 | C11 RAM | có | Cảnh báo episode > 1,5 GB hoặc RSS tăng > 50 MB/phút; test hồi quy 60 s (`test_rss_stays_bounded_over_60_simulated_seconds`); runner test 09.07/09.08 dùng retention 1 s (đỉnh phiên pytest `4,1 → 1,2 GB`) |
-| C12 parity | có | [d_env_parity.py](../../../scripts/diagnostics/d_env_parity.py): 12 episode dry-run (1/ô OS) chạy ở local trong cgroup 4 GB, notebook cell 7 chạy lại trên Colab và so từng bit: `{PARITY}` |
+| C12 parity | có | [d_env_parity.py](../../../scripts/diagnostics/d_env_parity.py): 12 episode dry-run (1/ô OS) chạy ở local trong cgroup 4 GB, notebook cell 7 chạy lại trên Colab và so từng bit: `chờ notebook cell 7` |
 | C13 | có | Mỗi cell chính in "Kết quả cần gửi lại" |
 
 **C0 (kiểm tương đương, local, 12 trial = 1 mỗi ô OS):** `**PASS 12/12** ([d_env_equivalence.py](../../../scripts/diagnostics/d_env_equivalence.py), REF = mã tham chiếu `np.cross` + vòng lặp va chạm cũ, chạy đủ, 1 worker, thứ tự xuôi; OPT = mã hiện tại, dừng sớm, 2 worker, thứ tự ngược). Quỹ đạo robot và người của OPT giống từng bit phần đầu tương ứng của REF; nhãn khó (7/12 khó) và sự kiện khó đầu tiên trùng; mọi trial không khó chạy đủ (cùng số tick). Thời gian: tối ưu mã `1,17–1,25×` trên trial chạy đủ (2 worker chạy song song trên cùng máy), dừng sớm `2,8–3,3×` trên trial khó (oscillation tại `4,9–6,0 s`); tổng `754 s → 512 s`. Bằng chứng `sha256 371cfb4e…`; đỉnh RAM `0,76 GB`, `18 min 43 s` trong cgroup 4 GB. Test so bit đơn vị: [test_d_env_c1_speedups.py](../../../tests/unit/test_d_env_c1_speedups.py) (`7 passed`)`.
@@ -252,11 +253,13 @@ Theo thông lệ xây dữ liệu (Waymo Open Motion, nuPlan, Argoverse 2, SONG)
 
 | Yếu tố | Định nghĩa | Ngưỡng q⅓ / q⅔ | Nhóm 0 / 1 / 2 |
 | --- | --- | --- | --- |
-| (a) `path_length_m` | độ dài đường tham chiếu của robot (09.01) | `5,445 / 7,516 m` | `30 / 29 / 29` |
-| (b) `turns_over_threshold` | số lần đổi hướng `> 40°` sau giản lược Douglas-Peucker `0,05 m` | `0 / 0` | `85 / 0 / 3` |
-| (c) `humans_near_path` | số người có quỹ đạo danh định cách robot `≤ 3 m` cùng thời điểm (robot đi đường tham chiếu ở `0,35 m/s`) | `1 / 3` | `39 / 25 / 24` |
-| (d) `mean_free_width_m` | trung bình `2 ×` khoảng cách tới tường/cột, mỗi `0,05 m` dọc đường (hẹp hơn = khó hơn) | `1,90 / 3,62 m` | `29 / 29 / 30` (điểm đảo) |
-| `complexity_score` | tổng 4 điểm, `0–8` (thực tế `1–5`) | `2 / 3` | easy `30`, medium `34`, hard `24` |
+| (a) `path_length_m` | độ dài đường tham chiếu của robot (09.01) | `5,438 / 7,396 m` | `29 / 29 / 29` |
+| (b) `turns_over_threshold` | số lần đổi hướng `> 40°` sau giản lược Douglas-Peucker `0,05 m` | `0 / 0` | `84 / 0 / 3` |
+| (c) `humans_near_path` | số người có quỹ đạo danh định cách robot `≤ 3 m` cùng thời điểm (robot đi đường tham chiếu ở `0,35 m/s`) | `1 / 3` | `39 / 24 / 24` |
+| (d) `mean_free_width_m` | trung bình `2 ×` khoảng cách tới tường/cột, mỗi `0,05 m` dọc đường (hẹp hơn = khó hơn) | `1,863 / 3,619 m` | `29 / 29 / 29` (điểm đảo) |
+| `complexity_score` | tổng 4 điểm, `0–8` (thực tế `1–5`: `9 / 21 / 33 / 18 / 6`) | `2 / 3` | easy `30`, medium `33`, hard `24` |
+
+Ngưỡng này chốt trong `data/catalogs/p1/v1/MANIFEST.json` (`complexity_thresholds`).
 
 Phân bố tier theo card:
 
@@ -268,18 +271,54 @@ Phân bố tier theo card:
 | OT | 11 | 5 | 0 |
 | MG | 0 | 0 | 1 |
 | IN | 6 | 0 | 0 |
-| OS | 4 | 24 | 20 |
-| **Tổng** | 30 | 34 | 24 |
+| OS | 4 | 23 | 20 |
+| **Tổng** | 30 | 33 | 24 |
 
-Hành lang phần lớn là easy (đường ngắn, không rẽ gấp, ít người); OS phần lớn medium/hard (nhiều người, đường dài hơn). (b) gần như không phân biệt được case: `85/88` case có `0` lần đổi hướng > 40° (hành lang thẳng, phòng mở; chỉ 3 case BC hẹp rẽ gấp). Giữ đúng định nghĩa; nhóm của (b) không thể cùng tần suất (Quyết định tạm).
+Hành lang phần lớn là easy (đường ngắn, không rẽ gấp, ít người); OS phần lớn medium/hard (nhiều người, đường dài hơn). (b) gần như không phân biệt được case: `84/87` case có `0` lần đổi hướng > 40° (hành lang thẳng, phòng mở; chỉ 3 case BC hẹp rẽ gấp). Giữ đúng định nghĩa; nhóm của (b) không thể cùng tần suất (Quyết định tạm).
 
 ### Replay witness toàn catalog (B2/B4/B5) và catalog `p1/v1`
 
-{REPLAY_SECTION}
+Bản ghi [witness_replay_v1.json](../../../configs/dataset/witness_replay_v1.json): `439` run (mọi case × ORCA/AVM/CSM/SFM + NC nơi cho phép), local, 1 worker, cgroup 4 GB, `1 h 54 min` + 7 run chạy lại, đỉnh `0,16 GB`. Bản ghi ghi `git.dirty: true` (khi chạy: bản nháp báo cáo chưa commit và bản sửa xử lý lỗi của script driver cho 7 run cuối); mã có fingerprint trong bản ghi không đổi.
+
+| Backend | Đạt (tới goal, không va chạm) | Va chạm | Simulation từ chối bước |
+| --- | ---: | ---: | ---: |
+| `scripted_noncoop` (bắt buộc) | `78/87` | `3` | `0` |
+| ORCA | `65/88` | `13` | `0` |
+| AVM | `64/88` | `12` | `1` |
+| CSM | `66/88` | `7` | `5` |
+| SFM | `62/88` | `16` | `1` |
+
+- **NC trượt (9 case OS):** 6 case robot không tới goal (lệch witness `0,56–1,41 m`, guard chặn người NC tới `7594` substep), 3 case robot chạm người (khe `−0,1 mm` đến `−1,3 mm`). Nguyên nhân chung: trong nhóm OS, các người NC đi thẳng và **không tránh nhau**, chen vào nhau, bị guard giữ lại, nên lệch khỏi quỹ đạo NC danh định mà witness NC giả định. Quyết định tạm: loại cặp (case, NC), giữ case cho backend hợp tác (phương án thay thế: loại cả 9 case). Một trong 9 case (`os_converge_10x12_t002`) mất mọi backend → loại case.
+- **Backend hợp tác** (chỉ ghi): va chạm khi replay tập trung ở BC và OS, nơi người hợp tác phản ứng với robot và lệch khỏi quỹ đạo danh định. "Simulation từ chối bước" là lỗi tất định của cầu nối JuPedSim (`synchronization footprint intersects geometry`, robot mở vòng bị ép sát), ghi là kết quả của run.
+- **NC ở BC:** cả 5 case đạt; tâm người cách tường tối thiểu `0,3569–0,3592 m ≥ 0,3554 m`.
+- **B4 CONVERGE:** người tới điểm hẹn trễ `2–7 s` so với thiết kế (chậm lại khi tụm), hoặc không vào được `0,15 m` quanh vị trí (chỗ đã chật). Cặp bị loại (sau khi loại case trên): SFM `10`, AVM `9`, ORCA `6`, CSM `3` trên `11` case CONVERGE còn lại; mỗi backend vẫn còn case CONVERGE, quota ô bị loại dồn trong card OS.
+- **Guard dry-run (B5):** `35` case OS có người bị chặn `≥ 250` substep ở ít nhất một backend → `guard_limit`.
+
+**Catalog `p1/v1`** ([MANIFEST](../../../data/catalogs/p1/v1/MANIFEST.json)): `python -m scripts.dataset.plan qualify --release-dir data/catalogs/p1/v1` từ commit `220ba98c`, cây sạch (`dirty: false`), `87` case, `catalog_sha256 192bb9eb8840923808e537b6edf96f826bf0bc9720bc146c4f420b5acc8521aa`; preflight `verify_catalog_release` đạt. Lần qualify đầu ghi `dirty: true` vì hàm release đếm chính thư mục release mới tạo; đã sửa (trạng thái git lấy trước khi ghi file, `220ba98c`), bản đầu chuyển sang `runs/d_env_c/rejected_release_v1_dirty_manifest/` (không xoá).
 
 ### Dry-run 1 episode mỗi ô OS
 
-{DRYRUN_SECTION}
+[d_env_dryrun.py](../../../scripts/diagnostics/d_env_dryrun.py) `--one-per-os-cell` trên `data/catalogs/p1/v1`: case đầu tiên của mỗi ô, nhánh MPPI tự nhiên với runtime production (ORCA H2 steady, VGA RGB-D, người articulated, seed theo hash case), local, 1 worker, cgroup 4 GB, `10 min 52 s`, đỉnh `0,78 GB`. `12/12` chạy xong, không lỗi. Số đo, không có mục tiêu:
+
+| Case | Tier (điểm) | Kết thúc | `mppi_hard` | Sự kiện đầu tiên |
+| --- | --- | --- | --- | --- |
+| `os_converge_6x8_t000` | medium (3) | `robot_contact` 5,65 s | có | oscillation 2,65 s |
+| `os_converge_8x10_t000` | hard (4) | goal 19,2 s | có | stall 9,55 s |
+| `os_converge_10x12_t000` | hard (4) | goal 26,65 s | có | stall 11,25 s |
+| `os_disperse_6x8_t002` | hard (5) | `robot_contact` 5,5 s | có | collision 5,5 s |
+| `os_disperse_8x10_t000` | medium (3) | goal 14,0 s | không | — |
+| `os_disperse_10x12_t000` | hard (4) | goal 22,75 s | có | oscillation 4,75 s |
+| `os_parallel_6x8_t000` | medium (3) | `robot_contact` 7,05 s | có | collision 7,05 s |
+| `os_parallel_8x10_t000` | medium (3) | goal 15,8 s | không | — |
+| `os_parallel_10x12_t000` | medium (3) | goal 21,45 s | có | oscillation 9,05 s |
+| `os_split_6x8_t000` | hard (4) | goal 11,15 s | không | — |
+| `os_split_8x10_t000` | medium (3) | goal 16,15 s | không | — |
+| `os_split_10x12_t000` | hard (4) | goal 20,3 s | không | — |
+
+- **Tỷ lệ `mppi_hard`:** OS `7/12`; theo mẫu: CONVERGE `3/3`, DISPERSE `2/3`, PARALLEL `2/3`, SPLIT `0/3`; theo tier: hard `4/6`, medium `3/6` (không có case easy trong 12 case này). Lý do đầu tiên: oscillation `3`, stall `2`, collision `2`.
+- **Anchor `stall_onset` (v4):** `2` anchor trên `2/12` episode (hai stall ở OS_CONVERGE).
+- **Theo card / toàn catalog:** notebook cell 8 (Colab) chạy 1 episode cho mọi case; báo cáo pilot 09.13 lặp lại các bảng này trên dữ liệu thu.
+- **Parity:** 12 episode này là tập parity Local–Colab (`runs/d_env_c/parity_subset.json`, đi kèm bundle; notebook cell 7 chạy lại trên Colab).
 
 ## Quyết định tạm (quy tắc mặc định)
 
@@ -301,10 +340,14 @@ Theo quy tắc mặc định (giữ lời giải, đúng vật lý, tái lập; 
 | 12 | CONVERGE: lệch thời điểm tới điểm hẹn `≤ 1,5 s + 0,3 s` (đã tính tăng/giảm tốc) | không loại khi người tới trễ đều |
 | 13 | Thời gian CPU tìm witness không ghi vào catalog | catalog giống từng byte giữa các máy |
 | 14 | pytest song song theo shard file, không thêm pytest-xdist | không đổi lockfile |
-| 15 | Độ phức tạp (b): giữ định nghĩa, nhóm không cùng tần suất (`85/0/3`) | `85/88` case không có góc rẽ > 40° |
+| 15 | Độ phức tạp (b): giữ định nghĩa, nhóm không cùng tần suất (`84/0/3`) | `84/87` case không có góc rẽ > 40° |
 | 16 | Độ phức tạp (c): robot danh định đi đường tham chiếu ở `v_ref = 0,35 m/s` (D14), người theo quỹ đạo danh định của witness E2 | "thời điểm gần nhất" = khoảng cách nhỏ nhất cùng thời điểm |
 | 17 | Dry-run / nhãn `mppi_hard`: ORCA H2 steady, seed theo hash của case | một lớp cố định để so được giữa các ô |
 | 18 | Ngưỡng độ phức tạp tính trên chính catalog v1 (phân vị nội suy tuyến tính), chốt trong MANIFEST | catalog sau dùng `d_env.complexity.thresholds` |
+| 19 | Replay NC trượt → loại cặp (case, NC), giữ case cho backend hợp tác | NC chen nhau trong nhóm OS; phương án thay thế: loại cả case (OS còn 39) |
+| 20 | Case mất mọi cặp backend → loại `all_backends_excluded` | không episode nào chạy được case đó |
+| 21 | Simulation từ chối bước khi replay (lỗi tất định của cầu nối JuPedSim) → kết quả run `ok: false`, không phải lỗi hạ tầng | chạy lại cho cùng kết quả |
+| 22 | B4 loại ở mức cặp (case, backend), ô (mẫu × backend) bị loại khi mọi case của ô bị loại | cùng một luật cho cả hai mức |
 
 ## Test và lệnh
 
@@ -319,8 +362,8 @@ Mọi lượt chạy local: tuần tự, 1 tiến trình mô phỏng, trong `sys
 | `a341d0ef` | C0 `d_env_equivalence.py` (12 trial) | PASS `12/12` | `0,76 GB` |
 | `d41e75ea` (bản chốt) | `tests/unit tests/dataset` | `479 passed` | `0,28 GB` |
 | `d41e75ea` | nhãn native, E6 stall native, sync retention, action branching 09.09 | `16 passed` | `2,7 GB` |
-| `d41e75ea` | replay witness toàn catalog (1 worker) | {REPLAY_TEST} | |
-| | dry-run 1 episode mỗi ô OS (1 worker) | {DRYRUN_TEST} | |
+| `d41e75ea` | replay witness toàn catalog (1 worker) | `439/439` run, NC `78/87` đạt (xem mục replay) | |
+| | dry-run 1 episode mỗi ô OS (1 worker) | `12/12` episode, không lỗi | |
 
 `ruff check src scripts tests`: sạch. Chưa chạy ở local: toàn bộ `tests/simulation` + `tests/integration` (notebook cell 9 trên Colab).
 
