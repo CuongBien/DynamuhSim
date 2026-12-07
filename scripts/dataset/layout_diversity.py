@@ -161,6 +161,16 @@ def _replay(payload):
     return out
 
 
+def _replay_work(job):
+    """Submit long, crowded replays first so the batch finishes with fewer idle cores."""
+    from narrow_nav.dataset.cooperation import NONCOOPERATIVE_ENGINE
+
+    _, (case, _, backend) = job
+    kind = "noncooperative" if backend == NONCOOPERATIVE_ENGINE else "nominal"
+    duration = case["solvability"][kind]["witness"]["duration_s"]
+    return -(1 + case["people_count"]) * duration
+
+
 def _apply_replay(case, runs, *, replay_sha, policy):
     from narrow_nav.dataset.cooperation import NONCOOPERATIVE_ENGINE as nc
     from narrow_nav.dataset.qualification_records import (
@@ -397,7 +407,9 @@ def qualify(work, workers, *, rounds=None):
                             **result,
                         }
                     )
-            replays = _cached_map(pool, _replay, to_replay, replay_dir)
+            replays = _cached_map(
+                pool, _replay, sorted(to_replay, key=_replay_work), replay_dir
+            )
             # One candidate per cell per round. Decisions therefore follow hash order
             # regardless of worker count, completion order or which jobs were resumed.
             for key, (cell, trial, interaction) in jobs:
