@@ -44,6 +44,8 @@ d_env:
     cases_per_cell: 4
     hard_fraction: [0.4, 0.6]
     max_trials_per_pattern: 200
+    # E5 selection record written by scripts/dataset/os_screening.py; null = unscreened (E4).
+    screening_record: null
 # Social evaluation belongs to TASK 09.10/09.13.
 personal_space_m: null
 timeout_factor: 2.0

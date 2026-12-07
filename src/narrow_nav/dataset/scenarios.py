@@ -994,6 +994,36 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     return case, geometry
 
 
+def _load_screening_record(repo, rules):
+    """E5 selection record; refused when the OS rules or the generator changed since."""
+    from hashlib import sha256
+
+    path = repo / rules["screening_record"]
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    if record.get("partial", False):
+        raise ValueError(f"OS screening record {path.name} is a partial (smoke) run")
+    current_rules = {k: v for k, v in rules.items() if k != "screening_record"}
+    checks = {
+        "p1_open_space_sha256": sha256(json.dumps(current_rules, sort_keys=True).encode()).hexdigest(),
+        "generator_sha256": sha256((repo / "src/narrow_nav/dataset/open_space.py").read_bytes()).hexdigest(),
+    }
+    stale = [k for k, v in checks.items() if record.get(k) != v]
+    if stale:
+        raise ValueError(f"OS screening record {path.name} is stale ({', '.join(stale)}); rescreen")
+    record = {**record, "sha256": sha256(raw).hexdigest()}
+    selected = {
+        key: {
+            "trials": cell["selected_trials"],
+            "rows": {row["trial"]: row for row in cell["trials"]},
+            "hard_fraction": cell["hard_fraction"],
+            "window_reached": cell["window_reached"],
+        }
+        for key, cell in record["cells"].items()
+    }
+    return record, selected
+
+
 def _compile_open_space(repo, settings, env, lane_profile):
     """E4 card OS: per pattern x room, take candidates in trial (hash) order. Without an E5
     screening record the first ``cases_per_cell`` solvable candidates are taken (unscreened)."""
@@ -1001,6 +1031,9 @@ def _compile_open_space(repo, settings, env, lane_profile):
 
     rules = settings["d_env"]["open_space"]
     per_cell = int(rules["cases_per_cell"])
+    record = selected = None
+    if rules.get("screening_record"):
+        record, selected = _load_screening_record(repo, rules)
     hw = [env.hw_by_human([f"human_{k + 1:02d}" for k in range(8)])[f"human_{k + 1:02d}"] for k in range(8)]
     profile = OmegaConf.load(repo / "configs/scenarios/open_space.yaml").human_profile
     max_speed, radius = float(profile.max_speed_mps), float(profile.radius_m)
@@ -1010,7 +1043,9 @@ def _compile_open_space(repo, settings, env, lane_profile):
         budget = int(rules["max_trials_per_pattern"])
         for room in rules["rooms_m"]:
             accepted = 0
-            for trial in range(budget):
+            key = f"{pattern}|{room[0]:g}x{room[1]:g}"
+            trials = selected[key]["trials"] if selected is not None else range(budget)
+            for trial in trials:
                 if accepted >= per_cell:
                     break
                 try:
@@ -1022,14 +1057,34 @@ def _compile_open_space(repo, settings, env, lane_profile):
                     )
                     case, geometry = _compile_open_space_case(repo, settings, env, lane_profile, candidate)
                 except (Rejected, ExcludedCase, ValueError, ConfigurationError) as exc:
+                    if selected is not None:
+                        # A screened selection must compile exactly as when it was screened.
+                        raise ValueError(f"screened OS trial {key} #{trial} no longer compiles: {exc}") from exc
                     rejected.append({"pattern": pattern, "room_m": list(room), "trial": trial,
                                      "reason": getattr(exc, "reason", None) or str(exc)[:160]})
                     continue
-                case["selection"] = {
-                    "mppi_screened": False,
-                    "mppi_hard_reason": None,
-                    "rule": "first solvable candidates in hash order (E4, before E5)",
-                }
+                if selected is None:
+                    case["selection"] = {
+                        "mppi_screened": False,
+                        "mppi_hard_reason": None,
+                        "rule": "first solvable candidates in hash order (E4, before E5)",
+                    }
+                else:
+                    screened = selected[key]["rows"][trial]
+                    if screened["case_id"] != case["case_id"]:
+                        raise ValueError(f"screening record disagrees for {case['case_id']}")
+                    case["selection"] = {
+                        "mppi_screened": True,
+                        "mppi_hard": screened["mppi_hard"],
+                        "mppi_hard_reason": screened["mppi_hard_reasons"] or None,
+                        "screening": {k: screened[k] for k in (
+                            "backend", "reaction_class", "episode_seed", "end_reason",
+                            "duration_s", "longest_stall_s", "max_vy_flips_3s")},
+                        "screening_record_sha256": record["sha256"],
+                        "cell_hard_fraction": selected[key]["hard_fraction"],
+                        "cell_window_reached": selected[key]["window_reached"],
+                        "rule": "E5: hash-ordered candidates accepted to keep the hard share in the window",
+                    }
                 cases.append(case)
                 layouts[geometry["layout_id"]] = geometry
                 accepted += 1

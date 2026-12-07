@@ -35,3 +35,15 @@ def test_pending_statement_blocks_export():
     require_exportable(load_release_scope(V1))
     with pytest.raises(ValueError, match="pending statements: \\['D01_actor_dimensions'\\]"):
         require_exportable(load_release_scope(V2))
+
+
+def test_v3_adds_the_open_space_statement_and_pins_profile_v4():
+    v2, v3 = load_release_scope(V2), load_release_scope(ROOT / "configs/dataset/release_scope_v3.yaml")
+    for name, text in v2["statements"].items():
+        assert v3["statements"][name] == text
+    statement = v3["statements"]["D_ENV_open_space_selection"]
+    assert v3["statement_status"]["D_ENV_open_space_selection"] == "FINAL"
+    assert "selected on purpose" in statement and statement in CARD.read_text(encoding="utf-8")
+    pinned = v3["actor_dimensions"]["release_human_articulation_profile"]
+    profile = load_profile(ROOT / pinned["path"])
+    assert (pinned["profile_version"], pinned["profile_sha256"]) == (4, profile["profile_sha256"])
