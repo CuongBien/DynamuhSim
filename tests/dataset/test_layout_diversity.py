@@ -227,6 +227,7 @@ def test_p1_v4_isolation_quotas_and_nested_train(release):
     )
     assert ND_COUNTEREXAMPLE not in allocation.case_parts
     assert set(allocation.case_parts) == set(plan.cases_by_id) - {ND_COUNTEREXAMPLE}
+    assert {f.case_id for f in families} == set(allocation.case_parts)
     if not release["layout_diversity"]["mg_id_backend_deficits"]:
         for part in ("train", "val_id", "test_id"):
             assert {

@@ -23,6 +23,7 @@ several catalog cases (OT interactions, the ND counterexample), they rotate in t
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -457,6 +458,10 @@ class SplitAllocation:
                 s: case_pool((s.scenario_card_id, s.corridor_width_m, s.subtype), s.backend, part)
                 for s in counts
             }
+            case_uses: Counter[str] = Counter()
+            eligible_strata = Counter(
+                case_id for s, bucket in buckets.items() if pools[s] for case_id in bucket
+            ) if isolated else Counter()
             split, axis = PART_SPLIT[part]
             families: list[PlannedFamily] = []
             for rank, s in enumerate(interleave(design, pools), 1):
@@ -465,6 +470,13 @@ class SplitAllocation:
                 bucket = buckets[s]
                 if not bucket:
                     raise ValueError(f"no case of cell {s} admits {s.backend}")
+                # Share the rotation across backend and H/NC strata in p1-v4.
+                # Give cases with fewer eligible strata an early slot when tied.
+                if isolated:
+                    case_id = min(bucket, key=lambda c: (case_uses[c], eligible_strata[c], c))
+                    case_uses[case_id] += 1
+                else:
+                    case_id = bucket[position % len(bucket)]
                 families.append(
                     PlannedFamily(
                         part=part,
@@ -475,7 +487,7 @@ class SplitAllocation:
                         part_rank=rank,
                         is_reserve=position >= counts[s],
                         family_id=ordered[s][position],
-                        case_id=bucket[position % len(bucket)],
+                        case_id=case_id,
                     )
                 )
             self.by_part[part] = families
