@@ -35,20 +35,26 @@ def _load(catalog_path: str) -> dict[str, Any]:
 
 
 def _job(args: tuple[str, str, str]) -> dict[str, Any]:
+    catalog_path, case_id, backend = args
+    catalog = _load(catalog_path)
+    case = next(c for c in catalog["cases"] if c["case_id"] == case_id)
+    return replay_one(case, catalog["geometry_by_layout_id"][case["layout_id"]], backend,
+                      catalog["env_quantities"]["goal_tolerance_m"])
+
+
+def replay_one(case, geometry, backend, goal_tolerance_m):
     import resource
 
-    catalog_path, case_id, backend = args
     from narrow_nav.dataset.human_lanes import free_space_polygon
     from narrow_nav.dataset.witness_replay import run_witness_replay
 
-    catalog = _load(catalog_path)
-    case = next(c for c in catalog["cases"] if c["case_id"] == case_id)
-    polygon = free_space_polygon(catalog["geometry_by_layout_id"][case["layout_id"]]["free_space_polygon_world_m"])
+    case_id = case["case_id"]
+    polygon = free_space_polygon(geometry["free_space_polygon_world_m"])
     t0 = time.perf_counter()
     try:
         out = run_witness_replay(
             case, repo=ROOT, backend_id=backend,
-            goal_tolerance_m=float(catalog["env_quantities"]["goal_tolerance_m"]), polygon=polygon,
+            goal_tolerance_m=float(goal_tolerance_m), polygon=polygon,
         )
         out["status"] = "done"
     except RuntimeError as exc:

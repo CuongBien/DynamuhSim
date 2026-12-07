@@ -89,11 +89,18 @@ def load_split_qa_config(path: Path) -> dict[str, Any]:
     raw = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
     if not isinstance(raw, dict) or raw.get("schema_version") != 1:
         raise ValueError("D18 split/QA config must have schema_version 1")
+    base = raw.pop("extends", None)
+    if base is not None:
+        if base != "d18_splits_qa_v2.yaml":
+            raise ValueError("unsupported parent split configuration")
+        raw = OmegaConf.to_container(OmegaConf.merge(load_split_qa_config(path.with_name(base)), raw))
     return validate_split_config(raw)
 
 
 def validate_split_config(config: dict[str, Any]) -> dict[str, Any]:
     splits = config["splits"]
+    if splits.get("case_isolation") not in (None, "geometry_sha256"):
+        raise ValueError("unsupported split isolation key")
     ind = splits["in_distribution"]
     held = splits["held_out"]
     quotas = splits["quotas"]
@@ -252,6 +259,51 @@ def interleave(design: PartDesign, available: dict[Stratum, int]) -> list[Stratu
     return out
 
 
+def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends, allowed):
+    """Reserve whole geometries for each evaluation part, with remaining layouts in train."""
+    groups = {}
+    for case in cases:
+        groups.setdefault(case["geometry_sha256"], []).append(case)
+    needs_by_part = {}
+    for part in PART_ORDER:
+        ood_card = part == "test_ood_scenario_card"
+        backends = (held_backend,) if part == "test_ood_backend" else id_backends
+        needs_by_part[part] = {
+            geometry: {
+                ((case["scenario_card_id"], nominal_width(case), case.get("os_pattern", "")), backend)
+                for case in group for backend in backends if allowed(case["case_id"], backend)
+            }
+            for geometry, group in groups.items()
+            if all((case["scenario_card_id"] == held_card) == ood_card for case in group)
+        }
+    assignment = {}
+    # Protect training coverage first. A sparse cell in an evaluation part hands its
+    # quota to available cells of the same card through the usual E7 allocator.
+    for part in ("train", *PART_ORDER[:-1]):
+        remaining = {g: pairs for g, pairs in needs_by_part[part].items() if pairs and g not in assignment}
+        uncovered = set().union(*remaining.values())
+        counts = {}
+        for pairs in remaining.values():
+            for pair in pairs:
+                counts[pair] = counts.get(pair, 0) + 1
+        while uncovered:
+            geometry = min(remaining, key=lambda g: (
+                -sum(Fraction(1, counts[pair]) for pair in sorted(remaining[g] & uncovered)),
+                fingerprint((plan_id, part, g)),
+            ))
+            uncovered -= remaining.pop(geometry)
+            assignment[geometry] = part
+    for geometry in sorted(groups):
+        if geometry not in assignment:
+            assignment[geometry] = next(
+                (part for part in ("train", "test_ood_scenario_card", "test_ood_backend")
+                 if needs_by_part[part].get(geometry)), None,
+            )
+        if assignment[geometry] is None:
+            raise ValueError(f"geometry {geometry} has no eligible split part")
+    return {case["case_id"]: assignment[g] for g, group in groups.items() for case in group}
+
+
 class SplitAllocation:
     """Deterministic family allocation of a catalog under the D18 split configuration."""
 
@@ -267,8 +319,14 @@ class SplitAllocation:
 
         by_pattern = bool(splits.get("os_pattern_strata", False))
         card_balanced = splits.get("cell_weighting", "equal_per_cell") == "equal_per_card"
+        isolated = splits.get("case_isolation") == "geometry_sha256"
+        cases = catalog["cases"]
+        if isolated:
+            from .layout_diversity import ND_COUNTEREXAMPLE
+
+            cases = [case for case in cases if case["case_id"] != ND_COUNTEREXAMPLE]
         cells: dict[tuple[str, float, str], list[str]] = {}
-        for case in catalog["cases"]:
+        for case in cases:
             sub = case.get("os_pattern", "") if by_pattern else ""
             cell = (case["scenario_card_id"], float(nominal_width(case)), sub)
             cells.setdefault(cell, []).append(case["case_id"])
@@ -317,10 +375,23 @@ class SplitAllocation:
         self.cards_without_cells = sorted(set(splits.get("expected_id_cards", ())) - set(id_cards))
         self._nc_backend = nc["backend"]
 
-        def own_cells_of(cards: list[str], backend: str) -> tuple[tuple[str, float, str], ...] | None:
+        self.case_parts = (
+            _assign_layout_parts(
+                cases, plan_id=plan_id, held_card=held_card, held_backend=held_backend,
+                id_backends=tuple(dict.fromkeys(b for b, _ in id_classes)), allowed=self.allowed,
+            ) if isolated else {}
+        )
+
+        def case_pool(cell, backend, part):
+            return [
+                c for c in self.cell_cases[cell]
+                if self.allowed(c, backend) and (not isolated or self.case_parts[c] == part)
+            ]
+
+        def own_cells_of(cards: list[str], backend: str, part: str) -> tuple[tuple[str, float, str], ...] | None:
             """E2.5 / B4: a class visits only cells holding a case its backend may run
             (None = all cells); a card keeps its equal share over its remaining cells."""
-            ok = {cell for cell, ids in self.cell_cases.items() if any(self.allowed(c, backend) for c in ids)}
+            ok = {cell for cell in self.cell_cases if case_pool(cell, backend, part)}
             full = cells_of(cards)
             if all(cell in ok for cell in full):
                 return None
@@ -334,29 +405,28 @@ class SplitAllocation:
                 )
             return tuple(cell for cell in full if cell in ok)
 
-        def class_cells(cards: list[str], classes=None):
+        def class_cells(cards: list[str], part: str, classes=None):
             classes = id_classes if classes is None else classes
-            own = [own_cells_of(cards, backend) for backend, _ in classes]
+            own = [own_cells_of(cards, backend, part) for backend, _ in classes]
             for (backend, _), cells in zip(classes, own, strict=True):
                 if cells is not None and not cells:
                     raise ValueError(f"no cell of {cards} admits {backend}")
             return None if all(c is None for c in own) else tuple(own)
 
-        id_design = PartDesign(
-            tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards)
-        )
         sfm_classes = tuple((held_backend, h) for h in held["backend"]["cooperation_classes"])
         self.designs = {
-            "val_id": id_design,
-            "test_id": id_design,
+            part: PartDesign(tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards, part))
+            for part in ("val_id", "test_id", "train")
+        }
+        self.designs.update({
             "test_ood_backend": PartDesign(
-                sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards), class_cells(id_cards, sfm_classes)
+                sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards),
+                class_cells(id_cards, "test_ood_backend", sfm_classes)
             ),
             "test_ood_scenario_card": PartDesign(
-                tuple(id_classes), id_weights, cells_of([held_card]), class_cells([held_card])
+                tuple(id_classes), id_weights, cells_of([held_card]), class_cells([held_card], "test_ood_scenario_card")
             ),
-            "train": id_design,
-        }
+        })
         self.part_quota = {
             "val_id": quotas["val_id"],
             "test_id": quotas["test_id"],
@@ -378,15 +448,17 @@ class SplitAllocation:
             pools = {s: self._pool_size(n) for s, n in counts.items()}
             ordered = {s: self._stratum_order(part, s, pools[s]) for s in counts}
             cursor = dict.fromkeys(counts, 0)
+            buckets = {
+                s: case_pool((s.scenario_card_id, s.corridor_width_m, s.subtype), s.backend, part)
+                for s in counts
+            }
             split, axis = PART_SPLIT[part]
             families: list[PlannedFamily] = []
             for rank, s in enumerate(interleave(design, pools), 1):
                 position = cursor[s]
                 cursor[s] += 1
-                cases = self.cell_cases[(s.scenario_card_id, s.corridor_width_m, s.subtype)]
-                # D-ENV E2.5 / B4: only cases the stratum's backend may run.
-                cases = [c for c in cases if self.allowed(c, s.backend)]
-                if not cases:
+                bucket = buckets[s]
+                if not bucket:
                     raise ValueError(f"no case of cell {s} admits {s.backend}")
                 families.append(
                     PlannedFamily(
@@ -398,7 +470,7 @@ class SplitAllocation:
                         part_rank=rank,
                         is_reserve=position >= counts[s],
                         family_id=ordered[s][position],
-                        case_id=cases[position % len(cases)],
+                        case_id=bucket[position % len(bucket)],
                     )
                 )
             self.by_part[part] = families
@@ -495,12 +567,20 @@ def check_split_isolation(records: Sequence[dict[str, Any]], config: dict[str, A
     held_backend = splits["held_out"]["backend"]["backend"]
     held_card = splits["held_out"]["scenario_card"]["scenario_card_id"]
     family_split: dict[str, str] = {}
+    case_split: dict[str, str] = {}
+    geometry_split: dict[str, str] = {}
     for record in records:
         family, split = record["branch_family_id"], record["split"]
         if family_split.setdefault(family, split) != split:
             raise ValueError(f"family {family} appears in two splits")
         if record["split_group_id"] != family:
             raise ValueError("split_group_id must equal branch_family_id")
+        if splits.get("case_isolation"):
+            case, geometry = record["case_id"], record["geometry_sha256"]
+            if case_split.setdefault(case, split) != split:
+                raise ValueError(f"case {case} appears in two splits")
+            if geometry_split.setdefault(geometry, split) != split:
+                raise ValueError(f"geometry {geometry} appears in two splits")
         axis = record["split_assignment"]["ood_axis"]
         if split != "test_ood" and (
             record["backend"] == held_backend or record["scenario_card_id"] == held_card

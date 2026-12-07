@@ -170,6 +170,12 @@ Catalog lưu hình học world XY, kích thước footprint đã đo và chứng
 
 Seed của family là `sha256("narrow_nav/p1-v2/<master_seed>/<family_id>")[:8]`. `plan_id` gồm cả fingerprint cấu hình split, nên mỗi lần đổi quota, OOD hoặc tỷ lệ thu dư sẽ tạo plan mới. Plan có số record hữu hạn: yêu cầu vượt `total_records` bị từ chối. [Báo cáo D18](../reports/dataset/D18_SPLIT_QA_REPORT.md)
 
+### Catalog `p1/v2` và plan `p1-v4` (D-LAYOUT)
+
+Catalog kế thừa nguyên payload và fingerprint của 87 case `p1/v1`. Bảng `complexity_by_case_id` chứa thẻ tính lại trên toàn bộ catalog. Ngưỡng tam phân vị được ghim trong MANIFEST. `width_nominal_m` giữ nhãn tầng và có đơn vị mét. Với OS, `os_room_id` và `os_pattern` giữ lớp danh định, còn kích thước phòng sau jitter nằm trong `corridor_geometry`. Các descriptor hình học ND mới dùng mét và frame `world`. `layout_parameters.departure_delay_s` dùng giây kể từ reset.
+
+`p1-v4` giữ schema record 2 và quota family của `p1-v3`. Mọi record có cùng `geometry_sha256` hoặc `case_id` thuộc một split. `split_group_id` vẫn nhận diện family. Ca đối chứng ND centerline chỉ nằm trong catalog. Các tầng dùng bề rộng hoặc lớp phòng danh định và mẫu OS. Ô thiếu layout đủ điều kiện dồn quota sang các ô đủ điều kiện của cùng card. [Cấu hình split](../../configs/dataset/d18_splits_qa_v3.yaml)
+
 ### Hồ sơ MPPI trace theo split (D11-STORAGE, `2026-12-06`)
 
 Writer chọn hồ sơ trace của mỗi episode từ `split` và `branch_family_id` của plan ([d11_trace_storage_v1.yaml](../../configs/dataset/d11_trace_storage_v1.yaml)). Trong pilot (`phase="pilot"`) mọi episode dùng `pilot_full_p23`; chính sách theo split chỉ áp từ production. Ở production, các tập eval dùng `pilot_full_p23`. `train` dùng `compact_train_topk_random`, trừ mẫu kiểm toán `int(sha256(branch_family_id)) mod 20 == 0`. Format trace vẫn là `narrow_nav_mppi_trace_v1` và thêm các trường sau:

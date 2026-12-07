@@ -267,6 +267,9 @@ def _world_spec(
             (float(x), float(y)) for x, y in (OmegaConf.select(world, "pillars_xy_m") or ())
         ),
         pillar_radius_m=float(OmegaConf.select(world, "pillar_radius_m", default=0.2)),
+        door_thickness_m=OmegaConf.select(world, "door_thickness_m"),
+        door_offset_y_m=float(OmegaConf.select(world, "door_offset_y_m", default=0.0)),
+        door_rooms_m=tuple(tuple(room) for room in OmegaConf.select(world, "door_rooms_m", default=())),
     )
     if width is None:
         return base, None

@@ -34,7 +34,7 @@ def main(argv=None):
         command.add_argument(
             "--split-config",
             type=Path,
-            help="D18 split/QA config (p1-v2 stratified splits); omit for the p1-v1 plan",
+            help="D18 split/QA config (automatic p1-v4 for catalog p1/v2)",
         )
         if name != "inspect":
             command.add_argument("--size", type=int, required=True)
@@ -77,12 +77,19 @@ def main(argv=None):
             # Preflight: a catalog from a release directory must still match its manifest.
             release = verify_catalog_release(args.catalog.resolve(), repo=ROOT)
             catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
-            if args.split_config is None:
+            split_config = args.split_config
+            if split_config is None and catalog.get("layout_diversity"):
+                split_config = ROOT / "configs/dataset/d18_splits_qa_v3.yaml"
+            if split_config is None:
                 plan = MasterEpisodePlan(catalog)
             else:
                 from narrow_nav.dataset.splits import load_split_qa_config
 
-                plan = StratifiedMasterPlan(catalog, load_split_qa_config(args.split_config))
+                config = load_split_qa_config(split_config)
+                pinned_path = config["splits"].get("catalog_release")
+                if pinned_path is not None and (release is None or release["path"] != pinned_path):
+                    raise ValueError(f"the split configuration requires release {pinned_path}")
+                plan = StratifiedMasterPlan(catalog, config)
             plan.catalog_release = release
             if args.command == "dry-run":
                 header = plan.header(args.size)

@@ -101,13 +101,19 @@ def generate(
         raise ValueError(f"unknown OS pattern {pattern}")
     width, length = float(room_m[0]), float(room_m[1])
     room_id = f"{width:g}x{length:g}"
-    draw = _Draw(f"{pattern}|{room_id}|{trial}")
+    diversity = rules.get("layout_diversity")
+    key = f"{pattern}|{room_id}|{trial}"
+    draw = _Draw(f"p1/v2|{key}" if diversity else key)
+    if diversity:
+        width += draw.uniform("room_width_delta_m", -diversity["room_jitter_m"], diversity["room_jitter_m"])
+        length += draw.uniform("room_length_delta_m", -diversity["room_jitter_m"], diversity["room_jitter_m"])
     hx, hy = length / 2, width / 2
     clear = float(rules["robot_wall_clearance_m"])
     sx = -hx + clear + draw.uniform("robot_start_x_extra", 0.0, 0.5)
     gx = hx - clear - draw.uniform("robot_goal_x_extra", 0.0, 0.5)
-    sy = draw.uniform("robot_start_y", -hy + clear, hy - clear)
-    gy = draw.uniform("robot_goal_y", -hy + clear, hy - clear)
+    lateral = min(hy - clear, diversity["robot_lateral_jitter_m"]) if diversity else hy - clear
+    sy = draw.uniform("robot_start_y", -lateral, lateral)
+    gy = draw.uniform("robot_goal_y", -lateral, lateral)
     if math.hypot(gx - sx, gy - sy) < float(rules["robot_min_straight_m"]):
         raise Rejected("robot start-goal distance below the minimum")
     yaw = math.atan2(gy - sy, gx - sx)
@@ -119,7 +125,7 @@ def generate(
         free = free.difference(Point(pillar).buffer(radius, 64))
     lane_space = free.buffer(-lane_from_wall_m)
     candidate = Candidate(
-        case_id=f"os_{pattern[3:].lower()}_{room_id.replace('.', 'p')}_t{trial:03d}",
+        case_id=f"os_{pattern[3:].lower()}_{room_id.replace('.', 'p')}_{'v2_' if diversity else ''}t{trial:03d}",
         pattern=pattern,
         room_m=(width, length),
         trial=trial,
@@ -148,6 +154,8 @@ def generate(
     _check_spawn_separation(ctx.humans, hw_by_index)
     candidate.humans = ctx.humans
     candidate.params = {"room_id": room_id, **draw.record}
+    if diversity:
+        candidate.params["room_nominal_m"] = list(room_m)
     return candidate
 
 

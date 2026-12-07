@@ -367,6 +367,41 @@ class WorldSpec:
     # D-ENV E4: upright static pillars (cylinders) inside a corridor/room layout.
     pillars_xy_m: tuple[tuple[float, float], ...] = ()
     pillar_radius_m: float = 0.2
+    door_thickness_m: float | None = None
+    door_offset_y_m: float = 0.0
+    door_rooms_m: tuple[tuple[float, float], ...] = ()
+
+    def _doorway_collision(self) -> WorldCollision:
+        if len(self.door_rooms_m) != 2 or any(len(room) != 2 for room in self.door_rooms_m):
+            raise ConfigurationError("doorway requires two [length_m, width_m] rooms")
+        (left, west), (right, east) = [
+            tuple(positive(value, "door room dimension") for value in room)
+            for room in self.door_rooms_m
+        ]
+        jamb = positive(self.door_thickness_m, "door_thickness_m") / 2
+        half_gap = self.corridor_width_m / 2
+        low, high = self.door_offset_y_m - half_gap, self.door_offset_y_m + half_gap
+        if max(abs(low), abs(high)) >= min(west, east) / 2 or min(left, right) <= jamb:
+            raise ConfigurationError("door aperture and jamb must fit both rooms")
+        overlap = GEOMETRY_TOLERANCE_M / 2
+        floors = (
+            Rectangle(-left, -jamb + overlap, -west / 2, west / 2),
+            Rectangle(-jamb, jamb, low, high),
+            Rectangle(jamb - overlap, right, -east / 2, east / 2),
+        )
+        wall = self.wall_thickness_m
+        outside = max(west, east) / 2 + wall
+        walls = (
+            Rectangle(-left - wall, -left, -west / 2, west / 2),
+            Rectangle(right, right + wall, -east / 2, east / 2),
+            Rectangle(-left - wall, -jamb, -west / 2 - wall, -west / 2),
+            Rectangle(-left - wall, -jamb, west / 2, west / 2 + wall),
+            Rectangle(jamb, right + wall, -east / 2 - wall, -east / 2),
+            Rectangle(jamb, right + wall, east / 2, east / 2 + wall),
+            Rectangle(-jamb, jamb, -outside, low),
+            Rectangle(-jamb, jamb, high, outside),
+        )
+        return WorldCollision(floors, walls)
 
     def collision(self) -> WorldCollision:
         """Extrude the exterior of a counterclockwise floor boundary into solid walls."""
@@ -374,6 +409,8 @@ class WorldSpec:
         half_width = positive(self.corridor_width_m, "corridor_width_m") / 2
         positive(self.wall_height_m, "wall_height_m")
         thickness = positive(self.wall_thickness_m, "wall_thickness_m")
+        if self.layout == "doorway":
+            return self._doorway_collision()
         left, right, south, north = -half_length, half_length, -half_width, half_width
         # Keep adjoining floor boxes connected after MJCF center/size roundoff.
         floor_join = north - GEOMETRY_TOLERANCE_M / 2

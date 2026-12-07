@@ -40,6 +40,8 @@ class MasterEpisodePlan:
             )
         ):
             raise ValueError("catalog schema or fingerprint mismatch")
+        if catalog.get("layout_diversity") and type(self) is MasterEpisodePlan:
+            raise ValueError("catalog p1/v2 requires layout-isolated plan p1-v4")
         # D13-PROD lane rule: no human endpoint inside the inflated walls.
         validate_catalog_human_lanes(catalog)
         validate_catalog_env_rules(catalog)
@@ -199,6 +201,10 @@ class MasterEpisodePlan:
         config_hash = fingerprint(runtime)
         geom = self.catalog["geometry_by_layout_id"][case["layout_id"]]
         robot = case["actors"]["robot"]
+        complexity = (
+            self.catalog["complexity_by_case_id"][case["case_id"]]
+            if "complexity_by_case_id" in self.catalog else case.get("complexity")
+        )
         result = {
             "schema_version": 1,
             "generator_version": GENERATOR_VERSION,
@@ -232,8 +238,8 @@ class MasterEpisodePlan:
             ),
             # Pre-collection complexity tag (2026-12-07 PM), copied to the episode summary.
             **(
-                {"complexity": {k: case["complexity"][k] for k in ("version", "complexity_score", "complexity_tier", "factor_scores")}}
-                if "complexity" in case
+                {"complexity": {k: complexity[k] for k in ("version", "complexity_score", "complexity_tier", "factor_scores")}}
+                if complexity is not None
                 else {}
             ),
             "navigable_area_m2": geom["navigable_area_m2"],
@@ -396,12 +402,15 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         super().__init__(catalog)
         self.split_config = validate_split_config(deepcopy(split_config))
         self.split_config_sha256 = fingerprint(self.split_config)
+        isolated = self.split_config["splits"].get("case_isolation") == "geometry_sha256"
+        if bool(catalog.get("layout_diversity")) != isolated:
+            raise ValueError("catalog p1/v2 and layout-isolated plan p1-v4 must be used together")
         # D-ENV E7: the card-balanced design (OS card, OS-pattern strata) is plan p1-v3.
-        self.generator_version = (
-            "p1-v3"
-            if self.split_config["splits"].get("cell_weighting") == "equal_per_card"
-            else SPLIT_GENERATOR_VERSION
-        )
+        self.generator_version = SPLIT_GENERATOR_VERSION
+        if isolated:
+            self.generator_version = "p1-v4"
+        elif self.split_config["splits"].get("cell_weighting") == "equal_per_card":
+            self.generator_version = "p1-v3"
         self.plan_id = fingerprint(
             (
                 self.generator_version,

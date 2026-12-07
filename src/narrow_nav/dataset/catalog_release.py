@@ -59,6 +59,13 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
             "profile_version": profile["profile_version"],
             "profile_sha256": profile["profile_sha256"],
         }
+    if diversity := catalog.get("layout_diversity"):
+        for name, path in (
+            ("layout_diversity", diversity["rules_path"]),
+            ("base_catalog", f"{diversity['rules']['base_catalog']}/catalog.json"),
+            ("base_catalog_manifest", f"{diversity['rules']['base_catalog']}/MANIFEST.json"),
+        ):
+            inputs[name] = {"path": path, "sha256": _file_sha(repo / path)}
     return inputs
 
 
@@ -72,7 +79,11 @@ def release_blockers(catalog: dict[str, Any]) -> list[str]:
     pending = sorted(c["case_id"] for c in catalog["cases"] if c.get("witness_replay", {}).get("status") != "done")
     if pending:
         out.append(f"witness replay pending for {len(pending)} cases (e.g. {pending[0]})")
-    if not catalog.get("complexity") or any("complexity" not in c for c in catalog["cases"]):
+    if "complexity_by_case_id" in catalog:
+        tags_complete = set(catalog["complexity_by_case_id"]) == {c["case_id"] for c in catalog["cases"]}
+    else:
+        tags_complete = all("complexity" in c for c in catalog["cases"])
+    if not catalog.get("complexity") or not tags_complete:
         out.append("complexity tags missing")
     return out
 
@@ -121,6 +132,9 @@ def write_catalog_release(
         "git": git_state,
         "command": command,
     }
+    if diversity := catalog.get("layout_diversity"):
+        manifest["layout_diversity"] = {"rules": diversity["rules"], "cells": diversity["cells"],
+                                        "base_catalog_sha256": diversity["base_catalog_sha256"]}
     (release_dir / "MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

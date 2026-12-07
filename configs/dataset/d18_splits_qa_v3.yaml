@@ -1,0 +1,6 @@
+schema_version: 1
+config_id: d18_splits_qa_v3
+extends: d18_splits_qa_v2.yaml
+splits:
+  case_isolation: geometry_sha256
+  catalog_release: data/catalogs/p1/v2/catalog.json

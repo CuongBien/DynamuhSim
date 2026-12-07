@@ -151,6 +151,7 @@ def _runtime_config(
     human_lane_from_wall=LEGACY_HUMAN_LANE_FROM_WALL_M,
     roster=None,
     width_nominal=None,
+    layout_variant=None,
 ):
     code = card["id"][:2]
     # Reuse the world selection and Card scenario binding only. Historical commands,
@@ -176,6 +177,16 @@ def _runtime_config(
         if code in ("ND", "IN")
         else f"worlds.width_m={width}"
     )
+    if layout_variant is not None:
+        world_fields = layout_variant.world_overrides()
+        if code == "ND":
+            width_override = f"worlds.width_m={width}"
+            world_mount = tuple(
+                "worlds=doorway_variant" if item.startswith("worlds=") else item
+                for item in world_mount
+                if not item.startswith("corridor_width=")
+            )
+        world_mount = (*world_mount, *world_fields)
     robot, people = roster or _roster(
         code, interaction, width, human_lane_from_wall, width_nominal
     )
@@ -204,21 +215,21 @@ def _runtime_config(
     )
 
 
-def _routes(code, interaction, actors):
+def _routes(code, interaction, actors, doorway_y=0.0):
     routes = {
         actor.entity_id: [(actor.pose.x, actor.pose.y), (actor.goal.x, actor.goal.y)]
         for actor in actors
     }
     r, h = routes[actors[0].entity_id], routes[actors[1].entity_id]
     if interaction == "doorway_wait":
-        r.insert(1, (-0.85, 0.0))
+        r.insert(1, (-0.85, doorway_y))
     elif code == "BC":
         r.insert(1, (r[-1][0], r[0][1]))
         h.insert(1, (h[0][0], h[-1][1]))
     return routes
 
 
-def _surveys(code, routes, walkable):
+def _surveys(code, routes, walkable, doorway_y=0.0):
     robot, human = tuple(routes.values())[:2]
     if code == "BC":
         return [
@@ -232,7 +243,7 @@ def _surveys(code, routes, walkable):
             "doorway" if code == "ND" else "main",
             0,
             (min(limit), max(limit)),
-            0.0,
+            doorway_y,
         )
     ]
     if code == "IN":
@@ -505,10 +516,13 @@ def _compile_case(
     env=None,
     width_nominal=None,
     spawn_shift_m=0.0,
+    layout_variant=None,
 ):
     code = card["id"][:2]
     declared_speeds = settings["human_preferred_speed_mps"]
     human_speed = declared_speeds.get(interaction, declared_speeds["default"])
+    if layout_variant is not None:
+        human_speed = layout_variant.human_speed_mps
     if not 0.7 <= human_speed <= 1.3:
         raise ValueError("PBL6 preferred human speed must be within 1.0 ± 0.3 m/s")
     width_nominal = width if width_nominal is None else width_nominal
@@ -521,6 +535,7 @@ def _compile_case(
         settings["backends"][0],
         human_speed,
         width_nominal=width_nominal,
+        layout_variant=layout_variant,
     )
     lane_rule = env_record = None
     if lane_profile is not None:
@@ -544,6 +559,8 @@ def _compile_case(
             "required_min_wall_distance_m": radius + wall_margin,
         }
         roster = _roster(code, interaction, width, lane_from_wall, width_nominal)
+        if layout_variant is not None:
+            roster = layout_variant.adjust_roster(roster, width, env, lane_from_wall)
         if spawn_shift_m:
             roster = _shift_spawns(roster, spawn_shift_m)
         if env is not None:
@@ -560,6 +577,7 @@ def _compile_case(
             human_speed,
             lane_from_wall,
             roster,
+            layout_variant=layout_variant,
         )
     world = build_world(base)
     actors = (world.scene.robot, *world.scene.humans)
@@ -577,11 +595,12 @@ def _compile_case(
         actor: centre_space(polygon, footprint.radius_m + margin)
         for actor, footprint in footprints.items()
     }
-    routes = _routes(code, interaction, actors)
+    doorway_y = layout_variant.doorway_y if layout_variant is not None else 0.0
+    routes = _routes(code, interaction, actors, doorway_y)
     paths, jitter = _scene_checks(
         actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
     )
-    sections = _surveys(code, routes, walkable)
+    sections = _surveys(code, routes, walkable, doorway_y)
     opening = min(section["min_width_m"] for section in sections)
     if not isclose(opening, width, abs_tol=TOLERANCE_M, rel_tol=0):
         raise ValueError(f"{code}/{interaction} aperture {opening} != {width}")
@@ -749,6 +768,15 @@ def _compile_case(
         "mjcf_sources_sha256": dict(world.source_sha256),
         "prototype_model_sha256": hashlib.sha256(world.mjcf.encode()).hexdigest(),
     }
+    if layout_variant is not None:
+        case["case_id"] = layout_variant.case_id
+        case["layout_parameters"] = layout_variant.parameters
+        if code == "ND" and layout_variant.parameters["departure_delay_s"]:
+            for actor_id in actor_metadata.keys() - {"robot"}:
+                actor_metadata[actor_id]["route_legs"] = [{
+                    "target_xy_m": list(routes[actor_id][-1]),
+                    "depart_s": layout_variant.parameters["departure_delay_s"],
+                }]
     if lane_rule is not None:
         lane_rule["min_human_endpoint_wall_distance_m"] = check_human_endpoints(
             polygon,
@@ -776,6 +804,7 @@ def _actor_override(actor):
 def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     """D-ENV E4: compile one OS candidate (room, pillars, robot, humans with route legs)."""
     width, length = candidate.room_m
+    width_nominal = candidate.params.get("room_nominal_m", candidate.room_m)[0]
     humans = candidate.humans
     mean_speed = sum(h["speed_mps"] for h in humans) / len(humans)
     robot = {
@@ -919,7 +948,7 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
             "pillar_diameter_m": settings["d_env"]["open_space"]["pillar_diameter_m"],
             "planning_margin_per_actor_m": margin,
         },
-        "width_nominal_m": width,
+        "width_nominal_m": width_nominal,
         "width_actual_m": width,
         "shortest_feasible_path_m": robot_path["static_shortest_path_m"],
         "timeout_s": runtime["experiments"]["duration_ns"] / 1e9,
@@ -934,7 +963,7 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         "prototype_model_sha256": hashlib.sha256(world.mjcf.encode()).hexdigest(),
         "env_rules": {
             "decision": "D-ENV 2026-12-06",
-            "width_nominal_m": width,
+            "width_nominal_m": width_nominal,
             "width_actual_m": width,
             "width_delta_m": 0.0,
             "d_robot_m": env.d_robot_m,
@@ -1041,7 +1070,8 @@ def _compile_open_space(repo, settings, env, lane_profile):
 
 
 def _compile_solvable_case(
-    repo, settings, card, binding_id, binding, interaction, width, lane_profile, env
+    repo, settings, card, binding_id, binding, interaction, width, lane_profile, env,
+    layout_variant=None,
 ):
     """D-ENV E2.3: compile, search a witness, repair in order, or exclude (no_witness).
 
@@ -1051,6 +1081,8 @@ def _compile_solvable_case(
     rules = settings["d_env"]
     shifts = [0.0, *rules["spawn_shift_repairs_m"]]
     deltas = [0.0, *rules["width_deltas_m"]]
+    if layout_variant is not None and layout_variant.card == "ND":
+        deltas = [0.0]  # D-LAYOUT B-ND preserves the measured aperture too.
     forced = rules.get("width_delta_overrides_m", {}).get(
         f"{card['id'][:2].lower()}_{interaction}_w{round(width * 100):03d}"
     )
@@ -1072,6 +1104,7 @@ def _compile_solvable_case(
                     env,
                     width,
                     shift,
+                    layout_variant,
                 )
             except ExcludedCase:
                 raise
@@ -1083,6 +1116,9 @@ def _compile_solvable_case(
                 geometry["free_space_polygon_world_m"]["holes"],
             )
             nominal = _solve(case, polygon, env, "nominal")
+            if (layout_variant is not None and layout_variant.card == "ND"
+                    and nominal["status"] == "WITNESS" and nominal["witness"]["type"] != "temporal"):
+                nominal = {"status": "UNKNOWN", "reason": "nd_requires_temporal_witness"}
             attempts.append(
                 {
                     "width_delta_m": delta,
