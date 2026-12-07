@@ -164,3 +164,26 @@ def test_validator_rejects_a_case_without_a_valid_witness(catalog):
     missing["cases"][0]["solvability"]["status"] = "UNKNOWN"
     with pytest.raises(ValueError, match="no witness"):
         validate_catalog_env_rules(missing)
+
+
+def test_nc_not_assigned_where_its_straight_path_hits_a_wall(catalog):
+    from copy import deepcopy
+
+    from narrow_nav.dataset.env_rules import validate_catalog_env_rules
+
+    by_id = {c["case_id"]: c for c in catalog["cases"]}
+    for case_id, case in by_id.items():
+        record = case["solvability"]
+        if case_id.startswith("bc_blind_corner"):
+            # The NC human walks straight from its arm to its goal through the inner corner.
+            assert record["noncooperative_wall_blocked_humans"] == ["human_01"]
+            assert record["noncooperative_allowed"] is False
+        elif case_id.startswith("fa_head_on"):
+            assert record["noncooperative_wall_blocked_humans"] == []
+            assert record["noncooperative_allowed"] is True
+    broken = deepcopy(catalog)
+    next(c for c in broken["cases"] if c["case_id"] == "bc_blind_corner_w150")["solvability"][
+        "noncooperative_allowed"
+    ] = True
+    with pytest.raises(ValueError, match="NC path hits a wall"):
+        validate_catalog_env_rules(broken)

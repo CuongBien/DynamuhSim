@@ -572,3 +572,22 @@ def case_problem(
         humans=human_bodies(tracks, hws, case.get("spawn_jitter_m", {})),
     )
     return problem, case["actor_route_checks"]["robot"]["static_shortest_path_xy_m"]
+
+
+def noncooperative_wall_blocked(case: Mapping[str, Any], polygon: Polygon) -> list[str]:
+    """Humans whose scripted_noncoop straight line to the goal hits a wall or pillar.
+
+    The NC backend never routes around obstacles, so such a human pushes into the wall for
+    the rest of the episode: physically wrong, and every substep is held by the motion guard
+    (the episode is a guaranteed ``human_motion_guard_blocked`` exclusion). NC is therefore not
+    assigned to such a case (D-ENV E2.5, provisional decision 2026-12-07)."""
+    hws = case["env_rules"]["hw_by_human_m"]
+    blocked = []
+    for human in sorted(case["actors"]):
+        if human == "robot":
+            continue
+        route = case["actor_route_checks"][human]["interaction_route_xy_m"]
+        line = LineString([tuple(route[0]), tuple(route[-1])])
+        if not polygon.buffer(-float(hws[human])).covers(line):
+            blocked.append(human)
+    return blocked

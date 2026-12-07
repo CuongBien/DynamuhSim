@@ -321,6 +321,10 @@ def _validate_witnesses(catalog: Mapping[str, Any]) -> None:
         if record is None or record.get("status") != "WITNESS":
             raise ValueError(f"{case['case_id']}: no witness (UNKNOWN/INFEASIBLE never enter)")
         polygon = free_space_polygon(layouts[case["layout_id"]]["free_space_polygon_world_m"])
+        from .solvability import noncooperative_wall_blocked
+
+        if record["noncooperative_allowed"] and noncooperative_wall_blocked(case, polygon):
+            raise ValueError(f"{case['case_id']}: NC allowed although an NC path hits a wall")
         for mode, key in (("nominal", "nominal"), ("noncooperative", "noncooperative")):
             result = record[key]
             if key == "noncooperative" and not record["noncooperative_allowed"]:

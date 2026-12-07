@@ -45,7 +45,7 @@ from .human_articulation_profile import (
 )
 from .human_lanes import case_human_endpoints, check_human_endpoints
 from .master_plan import GENERATOR_VERSION
-from .solvability import case_problem, solve_case
+from .solvability import case_problem, noncooperative_wall_blocked, solve_case
 
 PBL6_WIDTHS_M = (0.9, 1.2, 1.5, 1.7, 1.9, 2.1)
 
@@ -825,7 +825,9 @@ def _compile_solvable_case(
                 "method": "space_time_lattice_search_v1 (0.05 m x 0.1 s, initial heading, exact re-check)",
                 "nominal": nominal,
                 "noncooperative": control,
-                "noncooperative_allowed": control["status"] == "WITNESS",
+                "noncooperative_wall_blocked_humans": noncooperative_wall_blocked(case, polygon),
+                "noncooperative_allowed": control["status"] == "WITNESS"
+                and not noncooperative_wall_blocked(case, polygon),
                 "attempts": attempts,
             }
             return case, geometry
