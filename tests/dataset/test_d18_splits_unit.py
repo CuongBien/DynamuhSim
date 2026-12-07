@@ -215,7 +215,9 @@ def test_s05_stratum_order_follows_family_id_hash_and_rotates_cases(plan):
         assert ranks == list(range(len(families)))
         ids = [f.family_id for f in families]
         assert ids == sorted(ids)
-        cases = a.cell_cases[(stratum.scenario_card_id, stratum.corridor_width_m)]
+        cases = a.cell_cases[(stratum.scenario_card_id, stratum.corridor_width_m, stratum.subtype)]
+        if stratum.backend == "scripted_noncoop":  # D-ENV E2.5: NC only on NC-capable cases
+            cases = [c for c in cases if a.nc_allowed[c]]
         assert [f.case_id for f in families] == [
             cases[i % len(cases)] for i in range(len(families))
         ]

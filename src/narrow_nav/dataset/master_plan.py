@@ -390,9 +390,15 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         super().__init__(catalog)
         self.split_config = validate_split_config(deepcopy(split_config))
         self.split_config_sha256 = fingerprint(self.split_config)
+        # D-ENV E7: the card-balanced design (OS card, OS-pattern strata) is plan p1-v3.
+        self.generator_version = (
+            "p1-v3"
+            if self.split_config["splits"].get("cell_weighting") == "equal_per_card"
+            else SPLIT_GENERATOR_VERSION
+        )
         self.plan_id = fingerprint(
             (
-                SPLIT_GENERATOR_VERSION,
+                self.generator_version,
                 self.catalog_sha256,
                 self.master_seed,
                 self.split_config_sha256,
@@ -416,7 +422,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         family = self.allocation.families[family_index]
         seed = int.from_bytes(
             sha256(
-                f"narrow_nav/{SPLIT_GENERATOR_VERSION}/{self.master_seed}/{family.family_id}".encode()
+                f"narrow_nav/{self.generator_version}/{self.master_seed}/{family.family_id}".encode()
             ).digest()[:8],
             "big",
         )
@@ -431,7 +437,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             seed=seed,
         )
         result["schema_version"] = 2
-        result["generator_version"] = SPLIT_GENERATOR_VERSION
+        result["generator_version"] = self.generator_version
         result["split_config_sha256"] = self.split_config_sha256
         result["split_assignment"] = {
             "part": family.part,
@@ -446,7 +452,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
     def header(self, requested_size):
         return {
             "schema_version": 2,
-            "generator_version": SPLIT_GENERATOR_VERSION,
+            "generator_version": self.generator_version,
             "plan_id": self.plan_id,
             "catalog_sha256": self.catalog_sha256,
             "split_config_sha256": self.split_config_sha256,

@@ -53,14 +53,19 @@ class Stratum:
     corridor_width_m: float
     backend: str
     cooperation_class: str
+    # D-ENV E7 (p1-v3): the OS pattern; empty for corridor cards and for p1-v2.
+    subtype: str = ""
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "scenario_card_id": self.scenario_card_id,
             "corridor_width_m": self.corridor_width_m,
             "backend": self.backend,
             "cooperation_class": self.cooperation_class,
         }
+        if self.subtype:
+            out["subtype"] = self.subtype
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +114,30 @@ def validate_split_config(config: dict[str, Any]) -> dict[str, Any]:
     rate = splits["over_collection"]["pilot_infra_reject_rate"]
     if rate is not None and not 0 <= Fraction(str(rate)) < 1:
         raise ValueError("pilot_infra_reject_rate must be null or in [0, 1)")
+    if splits.get("cell_weighting", "equal_per_cell") not in ("equal_per_cell", "equal_per_card"):
+        raise ValueError("cell_weighting must be equal_per_cell or equal_per_card")
+    if not isinstance(splits.get("os_pattern_strata", False), bool):
+        raise TypeError("os_pattern_strata must be a boolean")
     return config
+
+
+def card_balanced_cells(
+    card_cells: dict[str, Sequence[tuple[str, float, str]]],
+) -> tuple[tuple[str, float, str], ...]:
+    """D-ENV E7: every card gets the same share, split evenly over its cells.
+
+    Round ``k`` visits every card once (cards in order) and takes the card's cell
+    ``(k + j) mod n_card`` (``j`` = card position, so widths differ across cards in a round).
+    ``lcm`` of the cell counts rounds make one period in which each cell of a card appears
+    equally often. A cell excluded from the catalog is simply absent: its share falls to the
+    card's other cells."""
+    cards = sorted(card_cells)
+    period = reduce(lambda a, b: a * b // gcd(a, b), (len(card_cells[c]) for c in cards), 1)
+    return tuple(
+        card_cells[card][(k + j) % len(card_cells[card])]
+        for k in range(period)
+        for j, card in enumerate(cards)
+    )
 
 
 def diagonal_order(rows: Sequence[Any], cols: Sequence[Any]) -> list[tuple[Any, Any]]:
@@ -155,25 +183,44 @@ class PartDesign:
 
     classes: tuple[tuple[str, str], ...]  # (backend, cooperation class)
     class_weights: tuple[int, ...]
-    cells: tuple[tuple[str, float], ...]
+    # (card, width, subtype) in visiting order; a cell may repeat (card-balanced designs).
+    cells: tuple[tuple[str, float, str], ...]
+    # Per class, its own visiting order when it differs from ``cells`` (D-ENV E2.5: the NC
+    # class only visits cells holding a case that admits scripted_noncoop); None = ``cells``.
+    class_cells: tuple[tuple[tuple[str, float, str], ...] | None, ...] | None = None
+
+    def cells_for(self, index: int) -> tuple[tuple[str, float, str], ...]:
+        own = None if self.class_cells is None else self.class_cells[index]
+        return self.cells if own is None else own
 
     def strata(self) -> list[Stratum]:
-        return [Stratum(c[0], c[1], b, h) for b, h in self.classes for c in self.cells]
+        return [
+            Stratum(c[0], c[1], b, h, c[2])
+            for i, (b, h) in enumerate(self.classes)
+            for c in dict.fromkeys(self.cells_for(i))
+        ]
 
     def target_share(self, stratum: Stratum) -> Fraction:
         index = self.classes.index((stratum.backend, stratum.cooperation_class))
-        return Fraction(self.class_weights[index], sum(self.class_weights) * len(self.cells))
+        cell = (stratum.scenario_card_id, stratum.corridor_width_m, stratum.subtype)
+        cells = self.cells_for(index)
+        return Fraction(
+            self.class_weights[index] * cells.count(cell),
+            sum(self.class_weights) * len(cells),
+        )
 
     def sequence(self) -> Iterator[Stratum]:
         """Infinite interleaved stratum sequence (see the module docstring)."""
-        n_cells, n_classes = len(self.cells), len(self.classes)
-        offsets = [(i * n_cells) // n_classes for i in range(n_classes)]
+        n_classes = len(self.classes)
+        lists = [self.cells_for(i) for i in range(n_classes)]
+        offsets = [(i * len(lists[i])) // n_classes for i in range(n_classes)]
         walked = [0] * n_classes
         for i in weighted_round_robin(self.class_weights):
-            cell = self.cells[(offsets[i] + walked[i]) % n_cells]
+            n_cells = len(lists[i])
+            cell = lists[i][(offsets[i] + walked[i]) % n_cells]
             walked[i] += 1
             backend, h_class = self.classes[i]
-            yield Stratum(cell[0], cell[1], backend, h_class)
+            yield Stratum(cell[0], cell[1], backend, h_class, cell[2])
 
 
 def stratum_quotas(design: PartDesign, quota: int) -> dict[Stratum, int]:
@@ -218,12 +265,19 @@ class SplitAllocation:
         held_card = held["scenario_card"]["scenario_card_id"]
         held_backend = held["backend"]["backend"]
 
-        cells: dict[tuple[str, float], list[str]] = {}
+        by_pattern = bool(splits.get("os_pattern_strata", False))
+        card_balanced = splits.get("cell_weighting", "equal_per_cell") == "equal_per_card"
+        cells: dict[tuple[str, float, str], list[str]] = {}
         for case in catalog["cases"]:
-            cell = (case["scenario_card_id"], float(nominal_width(case)))
+            sub = case.get("os_pattern", "") if by_pattern else ""
+            cell = (case["scenario_card_id"], float(nominal_width(case)), sub)
             cells.setdefault(cell, []).append(case["case_id"])
         self.cell_cases = {cell: sorted(ids) for cell, ids in cells.items()}
-        if held_card not in {card for card, _ in self.cell_cases}:
+        self.nc_allowed = {
+            case["case_id"]: bool(case.get("solvability", {}).get("noncooperative_allowed", True))
+            for case in catalog["cases"]
+        }
+        if held_card not in {card for card, _, _ in self.cell_cases}:
             raise ValueError(f"held-out scenario card {held_card!r} is not in the catalog")
         needed = {*ind["backends"], held_backend}
         nc_fraction = Fraction(str(nc["family_fraction"]))
@@ -245,14 +299,46 @@ class SplitAllocation:
             id_fracs.append(nc_fraction)
         id_weights = _integer_weights(id_fracs)
 
-        def cells_of(cards: list[str]) -> tuple[tuple[str, float], ...]:
-            widths = sorted({w for c, w in self.cell_cases if c in cards})
+        def cells_of(cards: list[str]) -> tuple[tuple[str, float, str], ...]:
+            if card_balanced:
+                return card_balanced_cells(
+                    {card: sorted(cell for cell in self.cell_cases if cell[0] == card) for card in cards}
+                )
+            widths = sorted({w for c, w, _ in self.cell_cases if c in cards})
             return tuple(
-                cell for cell in diagonal_order(cards, widths) if cell in self.cell_cases
+                (c, w, "") for c, w in diagonal_order(cards, widths) if (c, w, "") in self.cell_cases
             )
 
-        id_cards = sorted({c for c, _ in self.cell_cases if c != held_card})
-        id_design = PartDesign(tuple(id_classes), id_weights, cells_of(id_cards))
+        id_cards = sorted({c for c, _, _ in self.cell_cases if c != held_card})
+        self.cards_without_cells = sorted(set(splits.get("expected_id_cards", ())) - set(id_cards))
+        nc_cells_ok = {cell for cell, ids in self.cell_cases.items() if any(self.nc_allowed[c] for c in ids)}
+
+        def nc_cells_of(cards: list[str]) -> tuple[tuple[str, float, str], ...] | None:
+            """E2.5: the NC class visits only cells with an NC-capable case (None = all)."""
+            full = cells_of(cards)
+            if all(cell in nc_cells_ok for cell in full):
+                return None
+            if card_balanced:
+                return card_balanced_cells(
+                    {
+                        card: sorted(cell for cell in self.cell_cases if cell[0] == card and cell in nc_cells_ok)
+                        for card in cards
+                        if any(cell[0] == card and cell in nc_cells_ok for cell in self.cell_cases)
+                    }
+                )
+            return tuple(cell for cell in full if cell in nc_cells_ok)
+
+        def class_cells(cards: list[str]):
+            if not nc_fraction:
+                return None
+            own = nc_cells_of(cards)
+            if own is not None and not own:
+                raise ValueError(f"no cell of {cards} admits scripted_noncoop")
+            return None if own is None else (*([None] * len(coop)), own)
+
+        id_design = PartDesign(
+            tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards)
+        )
         sfm_classes = tuple((held_backend, h) for h in held["backend"]["cooperation_classes"])
         self.designs = {
             "val_id": id_design,
@@ -261,7 +347,7 @@ class SplitAllocation:
                 sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards)
             ),
             "test_ood_scenario_card": PartDesign(
-                tuple(id_classes), id_weights, cells_of([held_card])
+                tuple(id_classes), id_weights, cells_of([held_card]), class_cells([held_card])
             ),
             "train": id_design,
         }
@@ -291,7 +377,12 @@ class SplitAllocation:
             for rank, s in enumerate(interleave(design, pools), 1):
                 position = cursor[s]
                 cursor[s] += 1
-                cases = self.cell_cases[(s.scenario_card_id, s.corridor_width_m)]
+                cases = self.cell_cases[(s.scenario_card_id, s.corridor_width_m, s.subtype)]
+                if s.backend == nc["backend"]:
+                    # D-ENV E2.5: NC only on cases with a witness for the NC trajectories.
+                    cases = [c for c in cases if self.nc_allowed[c]]
+                    if not cases:
+                        raise ValueError(f"no case of cell {s} admits scripted_noncoop")
                 families.append(
                     PlannedFamily(
                         part=part,
@@ -324,6 +415,8 @@ class SplitAllocation:
 
     def summary(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
+        if self.config["splits"].get("expected_id_cards") is not None:
+            out["cards_without_cells"] = list(self.cards_without_cells)
         for part in PART_ORDER:
             families = self.by_part[part]
             out[part] = {
