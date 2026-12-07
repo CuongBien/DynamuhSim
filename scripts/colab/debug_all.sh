@@ -2,7 +2,9 @@
 # Colab: one-shot full debug of the checked-out commit (D-ENV, 2026-12-07).
 #   source scripts/colab/env.sh && bash scripts/colab/debug_all.sh RESULTS_DIR
 # Steps (each logged, none stops the others): environment and EGL GPU check, ruff, the full
-# pytest suite in parallel shards (by test file, separate temp dirs), catalog compile and
+# pytest suite in parallel shards (by test file, separate temp dirs; pytest-xdist is not a
+# dependency, file shards give the same parallelism), a rerun of the failed tests and
+# pytest_summary.md, catalog compile and
 # parity with the committed release, release preflight + plan p1-v3 dry-run, OS screening
 # record checks, stall_onset anchor count on every catalog case. Writes summary.json.
 set -uo pipefail
@@ -27,11 +29,7 @@ step() {  # step NAME CMD...  -> runs with /usr/bin/time -v, records exit code
 } > "$res/environment.txt" 2>&1
 cat "$res/environment.txt"
 
-step egl_render "$PY" -c "
-import mujoco
-m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><geom size=\"1 1 .1\" type=\"box\"/></worldbody></mujoco>')
-r = mujoco.Renderer(m, 480, 640); d = mujoco.MjData(m); mujoco.mj_forward(m, d)
-r.update_scene(d); img = r.render(); print('egl ok', img.shape, img.dtype)"
+step egl_render "$PY" -B scripts/colab/egl_check.py
 step ruff "$PY" -m ruff check .
 
 # Full pytest, sharded by test file (largest suites spread round-robin), $shards in parallel.
@@ -47,6 +45,14 @@ for ((k = 0; k < shards; k++)); do
 done
 wait "${pids[@]}"
 for ((k = 0; k < shards; k++)); do status[pytest_shard$k]=$(cat "$res/pytest_shard$k.exit"); done
+
+# C7: failed tests run once more (flaky vs consistent), then ONE Markdown summary.
+mapfile -t failed < <("$PY" -B scripts/colab/pytest_summary.py nodes "$res")
+if [ "${#failed[@]}" -gt 0 ]; then
+  step pytest_rerun "$PY" -B -m pytest -q -p no:cacheprovider -rfE --junitxml="$res/junit_rerun.xml" \
+    --basetemp=/tmp/pt_rerun "${failed[@]}"
+fi
+"$PY" -B scripts/colab/pytest_summary.py report "$res" "$res/pytest_summary.md"
 
 release=data/catalogs/p1/v1
 step catalog_compile "$PY" -B - <<PY

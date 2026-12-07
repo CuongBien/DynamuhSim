@@ -141,7 +141,8 @@ def _record_native_episode(
         lidar_height_m=float(cfg.robots.lidar_height_m),
         depth_camera_height_m=float(cfg.robots.depth_camera_height_m),
     )
-    sync = CausalSensorSynchronizer(_sync_specs(include_depth=include_depth))
+    # 1 s retention (88a19f9f, bit-identical closed loop): bounded memory in the test session.
+    sync = CausalSensorSynchronizer(_sync_specs(include_depth=include_depth), retention_ns=1_000_000_000)
     tracker = SensorHumanTracker(
         bundle,
         TrackerConfig(
@@ -1066,7 +1067,7 @@ def test_t07_storage_ram_io_benchmark_and_atomic_integrity(tmp_path: Path) -> No
     )
 
     # Collect 60 real closed-loop native MuJoCo plans & step results once, then benchmark both recorders cleanly.
-    sync = CausalSensorSynchronizer(_sync_specs(include_depth=True))
+    sync = CausalSensorSynchronizer(_sync_specs(include_depth=True), retention_ns=1_000_000_000)
     tracker = SensorHumanTracker(
         bundle, TrackerConfig(enabled=True, use_depth_fusion=True, min_confirm_hits=2)
     )

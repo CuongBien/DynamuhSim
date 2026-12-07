@@ -13,21 +13,34 @@ def normalize(quaternions):
     return quaternions / norms
 
 
+_CROSS_I = np.array([1, 2, 0])
+_CROSS_J = np.array([2, 0, 1])
+
+
+def _cross(a, b):
+    """``np.cross`` of 3-vectors (broadcast), bit for bit (D-ENV C1, 2026-12-07).
+
+    Component k is ``a[i] b[j] - a[j] b[i]`` with ``(i, j) = (1, 2), (2, 0), (0, 1)``: the same
+    products and differences as numpy's implementation, without its per-call ``moveaxis``
+    overhead, which was a third of an articulated episode's CPU time."""
+    return a[..., _CROSS_I] * b[..., _CROSS_J] - a[..., _CROSS_J] * b[..., _CROSS_I]
+
+
 def multiply(a, b):
     aw, av = a[..., :1], a[..., 1:]
     bw, bv = b[..., :1], b[..., 1:]
     return np.concatenate(
         (
             aw * bw - np.sum(av * bv, axis=-1, keepdims=True),
-            aw * bv + bw * av + np.cross(av, bv),
+            aw * bv + bw * av + _cross(av, bv),
         ),
         axis=-1,
     )
 
 
 def rotate(q, vector):
-    uv = 2 * np.cross(q[..., 1:], vector)
-    return vector + q[..., :1] * uv + np.cross(q[..., 1:], uv)
+    uv = 2 * _cross(q[..., 1:], vector)
+    return vector + q[..., :1] * uv + _cross(q[..., 1:], uv)
 
 
 def slerp(a, b, fraction):

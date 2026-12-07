@@ -126,7 +126,8 @@ def _run_mppi_episode(
         lidar_height_m=float(cfg.robots.lidar_height_m),
         depth_camera_height_m=float(cfg.robots.depth_camera_height_m),
     )
-    sync = CausalSensorSynchronizer(_sync_specs(include_depth=include_depth))
+    # 1 s retention (88a19f9f, bit-identical closed loop): bounded memory in the test session.
+    sync = CausalSensorSynchronizer(_sync_specs(include_depth=include_depth), retention_ns=1_000_000_000)
     tracker = SensorHumanTracker(
         bundle,
         TrackerConfig(

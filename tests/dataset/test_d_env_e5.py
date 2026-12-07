@@ -179,7 +179,7 @@ def test_online_detector_matches_offline_classify():
         xy = np.concatenate([[0.0], np.cumsum(speed * 0.05)])
         xy = np.stack([xy, np.zeros(n)], axis=1)
         vy = rng.choice([-0.3, 0.0, 0.3], size=n - 1)
-        hard, reasons, stats = classify(t, xy, vy, (10.0, 0.0), 0.3, "goal_reached")
+        hard, _, stats = classify(t, xy, vy, (10.0, 0.0), 0.3, "goal_reached")
         det = HardEventDetector(xy[0], (10.0, 0.0), 0.3)
         det.start(t[0])
         stop = None

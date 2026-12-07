@@ -308,23 +308,28 @@ class MuJoCoAdapter:
         *,
         tol: float = GEOMETRY_TOLERANCE_M,
     ) -> bool:
-        """Fast early-exit penetration check (True iff signed distance < -tol)."""
+        """Fast early-exit penetration check (True iff signed distance < -tol).
+
+        The bounding-sphere prefilter is evaluated for all pairs at once (D-ENV C1): the same
+        float64 operations in the same order as the former per-pair loop, and the surviving
+        pairs are checked with ``mj_geomDistance`` in the same (a-major) order, so the result
+        is identical."""
+        if not geoms_a or not geoms_b:
+            return False
+        ia = np.asarray(geoms_a, dtype=np.intp)
+        ib = np.asarray(geoms_b, dtype=np.intp)
         xpos = data.geom_xpos
         rbound = model.geom_rbound
-        for ga in geoms_a:
-            pa = xpos[ga]
-            ra = float(rbound[ga])
-            for gb in geoms_b:
-                pb = xpos[gb]
-                dx = float(pa[0] - pb[0])
-                dy = float(pa[1] - pb[1])
-                dz = float(pa[2] - pb[2])
-                limit = ra + float(rbound[gb]) + 0.02
-                if dx * dx + dy * dy + dz * dz > limit * limit:
-                    continue
-                d = float(mujoco.mj_geomDistance(model, data, ga, gb, 0.05, None))
-                if d < -tol:
-                    return True
+        pa, pb = xpos[ia], xpos[ib]
+        dx = pa[:, None, 0] - pb[None, :, 0]
+        dy = pa[:, None, 1] - pb[None, :, 1]
+        dz = pa[:, None, 2] - pb[None, :, 2]
+        limit = rbound[ia][:, None] + rbound[ib][None, :] + 0.02
+        near = ~(dx * dx + dy * dy + dz * dz > limit * limit)
+        for i, j in zip(*np.nonzero(near), strict=True):
+            d = float(mujoco.mj_geomDistance(model, data, int(ia[i]), int(ib[j]), 0.05, None))
+            if d < -tol:
+                return True
         return False
 
     def _articulated_actor_clear(
