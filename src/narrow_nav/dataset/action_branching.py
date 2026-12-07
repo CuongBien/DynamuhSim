@@ -1140,6 +1140,12 @@ def _apply_observable_branch_safety_shield(
     return cmd_filtered, override, reason
 
 
+# The closed-loop reader queries the synchronizer at the current time only (largest sample age
+# 250 ms), so 1 s of retained samples gives identical queries while keeping memory flat
+# (D435i VGA RGB-D at 30 fps would otherwise grow by ~0.1 GB per simulated second).
+CLOSED_LOOP_SYNC_RETENTION_NS = 1_000_000_000
+
+
 def _default_sync_specs(*, include_depth: bool) -> list[SensorSyncSpec]:
     specs = [
         SensorSyncSpec("lidar", max_age_ns=250_000_000, required=True),
@@ -1462,7 +1468,10 @@ def _build_closed_loop_runtime(
         lidar_height_m=float(sim_cfg.robots.lidar_height_m),
         depth_camera_height_m=float(sim_cfg.robots.depth_camera_height_m),
     )
-    sync = CausalSensorSynchronizer(_default_sync_specs(include_depth=include_depth))
+    sync = CausalSensorSynchronizer(
+        _default_sync_specs(include_depth=include_depth),
+        retention_ns=CLOSED_LOOP_SYNC_RETENTION_NS,
+    )
     tracker = SensorHumanTracker(
         bundle,
         TrackerConfig(

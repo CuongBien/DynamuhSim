@@ -104,9 +104,17 @@ class CausalSensorSynchronizer:
     Each ingested sample preserves its original ``capture_time_ns`` and
     ``available_time_ns``. Querying at ``t_query_ns`` selects the latest eligible
     sample with ``available_time_ns <= t_query_ns`` without ever looking ahead.
+
+    ``retention_ns`` (default ``None``: keep every sample) bounds the memory of long
+    closed-loop runs: per sensor, samples made available more than ``retention_ns`` before
+    the newest one are dropped, except the latest of them (by the query key). Every query at
+    a time ``>= newest available - retention_ns`` therefore returns exactly what it returns
+    without pruning; ``native_samples`` and ``align_to_grid`` then cover the window only.
     """
 
-    def __init__(self, specs: Sequence[SensorSyncSpec]) -> None:
+    def __init__(
+        self, specs: Sequence[SensorSyncSpec], *, retention_ns: int | None = None
+    ) -> None:
         if not specs:
             raise ConfigurationError("CausalSensorSynchronizer requires at least one spec")
         seen: set[str] = set()
@@ -119,6 +127,9 @@ class CausalSensorSynchronizer:
         self._specs: tuple[SensorSyncSpec, ...] = tuple(ordered)
         self._spec_map: dict[str, SensorSyncSpec] = {s.sensor_id: s for s in ordered}
         self._queues: dict[str, list[SensorObservation]] = {s.sensor_id: [] for s in ordered}
+        if retention_ns is not None:
+            integer(retention_ns, "retention_ns", minimum=1)
+        self._retention_ns = retention_ns
 
     @property
     def sensor_ids(self) -> tuple[str, ...]:
@@ -157,6 +168,17 @@ class CausalSensorSynchronizer:
         queue.sort(
             key=lambda s: (s.available_time_ns, s.capture_time_ns, s.sample_index)
         )
+        if self._retention_ns is not None:
+            self._prune(queue)
+
+    def _prune(self, queue: list[SensorObservation]) -> None:
+        cutoff = queue[-1].available_time_ns - self._retention_ns
+        old = [s for s in queue if s.available_time_ns <= cutoff]
+        if len(old) <= 1:
+            return
+        # The sample any query at t >= cutoff would pick among the old ones (same key as query).
+        keep = max(old, key=lambda s: (s.capture_time_ns, s.available_time_ns, s.sample_index))
+        queue[:] = [keep, *(s for s in queue if s.available_time_ns > cutoff)]
 
     def ingest_samples(self, samples: Iterable[SensorObservation]) -> None:
         for sample in samples:
