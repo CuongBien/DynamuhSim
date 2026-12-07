@@ -332,14 +332,23 @@ def _validate_witnesses(catalog: Mapping[str, Any]) -> None:
 
 
 def choose_width_delta(
-    results: Mapping[float, Mapping[str, int | None]], *, exclude_min: int
+    results: Mapping[float, Mapping[str, int | None]],
+    *,
+    exclude_min: int,
+    required: Sequence[str] = (),
 ) -> dict[str, Any]:
     """E3.2: the smallest delta at which every backend keeps every human below the guard
-    exclusion threshold (one geometry, so one delta for all backends). ``None`` marks a
-    backend the measurement could not run at that delta; it does not block. No delta passes:
-    keep delta 0 and leave the case to guard QA (limitation)."""
+    exclusion threshold (one geometry, so one delta for all backends).
+
+    ``None`` marks a backend the measurement could not run at that delta. Every backend in
+    ``required`` (those measured at the nominal width) must be measured and pass; a backend
+    the harness never ran is not evidence either way. No delta passes: keep delta 0 and leave
+    the case to guard QA (limitation)."""
     for delta in sorted(results):
-        values = [v for v in results[delta].values() if v is not None]
+        row = results[delta]
+        if any(row.get(b) is None for b in required):
+            continue
+        values = [v for v in row.values() if v is not None]
         if values and all(v < exclude_min for v in values):
             return {"delta_m": delta, "status": "widened"}
     return {"delta_m": 0.0, "status": "guard_qa_limitation"}

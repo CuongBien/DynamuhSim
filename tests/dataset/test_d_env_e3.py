@@ -67,6 +67,8 @@ def test_delta_choice_is_the_smallest_passing_for_every_backend():
     assert choose_width_delta(results, exclude_min=250) == {"delta_m": 0.10, "status": "widened"}
     results[0.10]["orca"] = results[0.15]["sfm_jupedsim"] = bad
     assert choose_width_delta(results, exclude_min=250) == {"delta_m": 0.0, "status": "guard_qa_limitation"}
-    # A backend the harness could not run at some delta does not block the choice.
-    results = {0.05: {"orca": ok, "csm_jupedsim": None}}
+    # A backend never measured is not evidence; one measured at the nominal width must be
+    # measured (and pass) at the chosen delta.
+    results = {0.05: {"orca": ok, "csm_jupedsim": None}, 0.10: {"orca": ok, "csm_jupedsim": ok}}
     assert choose_width_delta(results, exclude_min=250)["delta_m"] == 0.05
+    assert choose_width_delta(results, exclude_min=250, required=["csm_jupedsim"])["delta_m"] == 0.10
