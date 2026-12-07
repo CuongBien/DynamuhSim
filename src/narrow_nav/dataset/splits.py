@@ -414,10 +414,15 @@ class SplitAllocation:
             return None if all(c is None for c in own) else tuple(own)
 
         sfm_classes = tuple((held_backend, h) for h in held["backend"]["cooperation_classes"])
-        self.designs = {
-            part: PartDesign(tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards, part))
-            for part in ("val_id", "test_id", "train")
-        }
+        train_design = PartDesign(
+            tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards, "train")
+        )
+        self.designs = {"train": train_design}
+        for part in ("val_id", "test_id"):
+            self.designs[part] = (
+                PartDesign(tuple(id_classes), id_weights, cells_of(id_cards), class_cells(id_cards, part))
+                if isolated else train_design
+            )
         self.designs.update({
             "test_ood_backend": PartDesign(
                 sfm_classes, (1,) * len(sfm_classes), cells_of(id_cards),
