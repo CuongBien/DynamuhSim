@@ -87,6 +87,49 @@ def test_occupancy_near_duplicate_needs_close_endpoints_and_high_iou():
     assert not near_duplicate(raster(box(-4, -1, 4.6, 1)), ends, prior, **settings)
 
 
+def test_mg_coverage_swap_preserves_other_backend_slots():
+    from scripts.dataset.layout_diversity import _mg_deficits, _mg_swap
+
+    def case(name, excluded=()):
+        return {
+            "geometry_sha256": name,
+            "backend_exclusions": dict.fromkeys(excluded, "guard"),
+            "solvability": {"noncooperative_allowed": True},
+        }
+
+    backends = ("orca", "csm_jupedsim", "scripted_noncoop")
+    legacy = [case("legacy")]
+    selected = [
+        case("full"),
+        case("orca_only", ("csm_jupedsim",)),
+        case("neither", backends[:2]),
+    ]
+    deficits = _mg_deficits([*legacy, *selected], backends, "scripted_noncoop")
+    assert deficits == {"csm_jupedsim": 1}
+    assert (
+        _mg_swap(
+            legacy,
+            selected,
+            case("extra", ("orca",)),
+            backends,
+            "scripted_noncoop",
+            deficits,
+        )
+        == 2
+    )
+    assert (
+        _mg_swap(
+            legacy,
+            selected,
+            case("extra", ("csm_jupedsim",)),
+            backends,
+            "scripted_noncoop",
+            deficits,
+        )
+        is None
+    )
+
+
 def test_released_case_payloads_and_gates(base, release):
     expected = {
         "MANIFEST.json": "b05d7b2c0ffd75c037748f0183bdd1ee2b938a9023b8ec90655214f6685793ca",
@@ -184,6 +227,18 @@ def test_p1_v4_isolation_quotas_and_nested_train(release):
     )
     assert ND_COUNTEREXAMPLE not in allocation.case_parts
     assert set(allocation.case_parts) == set(plan.cases_by_id) - {ND_COUNTEREXAMPLE}
+    if not release["layout_diversity"]["mg_id_backend_deficits"]:
+        for part in ("train", "val_id", "test_id"):
+            assert {
+                f.stratum.backend
+                for f in allocation.by_part[part]
+                if f.stratum.scenario_card_id == "MG"
+            } == {
+                "orca",
+                "avm_jupedsim",
+                "csm_jupedsim",
+                "scripted_noncoop",
+            }
     records = [
         {
             "case_id": f.case_id,

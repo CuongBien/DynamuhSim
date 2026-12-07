@@ -18,7 +18,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RULES = "configs/dataset/layout_diversity_v2.yaml"
+SPLIT_CONFIG = "configs/dataset/d18_splits_qa_v3.yaml"
 CAP_BYTES = 4 * 1024**3
+ID_SPLIT_COUNT = 3  # train, val_id, test_id
 
 
 @lru_cache(maxsize=1)
@@ -171,6 +173,37 @@ def _replay_work(job):
     return -(1 + case["people_count"]) * duration
 
 
+def _mg_deficits(cases, backends, nc):
+    coverage = {
+        backend: len(
+            {
+                c["geometry_sha256"]
+                for c in cases
+                if backend not in c.get("backend_exclusions", {})
+                and (backend != nc or c["solvability"]["noncooperative_allowed"])
+            }
+        )
+        for backend in backends
+    }
+    return {
+        backend: ID_SPLIT_COUNT - count
+        for backend, count in coverage.items()
+        if count < ID_SPLIT_COUNT
+    }
+
+
+def _mg_swap(legacy, selected, candidate, backends, nc, deficits):
+    """Replace the latest eligible slot when it improves coverage without a new deficit."""
+    for index in reversed(range(len(selected))):
+        proposed = [*legacy, *selected[:index], *selected[index + 1 :], candidate]
+        after = _mg_deficits(proposed, backends, nc)
+        if sum(after.values()) < sum(deficits.values()) and all(
+            count <= deficits.get(backend, 0) for backend, count in after.items()
+        ):
+            return index
+    return None
+
+
 def _apply_replay(case, runs, *, replay_sha, policy):
     from narrow_nav.dataset.cooperation import NONCOOPERATIVE_ENGINE as nc
     from narrow_nav.dataset.qualification_records import (
@@ -277,6 +310,8 @@ def _fingerprints(base, base_path):
         *base["provenance"]["source_sha256"],
         *REPLAY_SOURCES,
         RULES,
+        SPLIT_CONFIG,
+        "configs/dataset/d18_splits_qa_v2.yaml",
         "configs/worlds/doorway_variant.yaml",
         "src/narrow_nav/simulation/world_geometry.py",
         "src/narrow_nav/dataset/layout_diversity.py",
@@ -307,9 +342,15 @@ def qualify(work, workers, *, rounds=None):
         near_duplicate,
         occupancy_cells,
     )
+    from narrow_nav.dataset.qualification_records import GUARD_LIMIT_SUBSTEPS
+    from narrow_nav.dataset.splits import load_split_qa_config
     from narrow_nav.evaluation.scenario_cards import fingerprint
 
     rules, base_path, base, settings, _, env, _, _, cells = _context()
+    mg_cell = ("MG", 2.1, "")
+    legacy_mg = [case for case in base["cases"] if cell_key(case) == mg_cell]
+    id_splits = load_split_qa_config(ROOT / SPLIT_CONFIG)["splits"]["in_distribution"]
+    id_backends = (*id_splits["backends"], id_splits["noncooperative"]["backend"])
     verify_catalog_release(base_path, repo=ROOT)
     source_sha = _fingerprints(base, base_path)
     packages = {
@@ -364,15 +405,25 @@ def qualify(work, workers, *, rounds=None):
         max_workers=workers, mp_context=get_context("spawn"), initializer=_limit_worker
     ) as pool:
         for index in range(min(budget, rounds) if rounds is not None else budget):
+            # MG has a single E1-eligible cell. Look for enough distinct layouts
+            # for every ID backend within that cell's original trial budget.
+            mg_deficits = _mg_deficits(
+                [*legacy_mg, *accepted[mg_cell]], id_backends, nc
+            )
             jobs = [
                 (fingerprint((cell, order[index])), (cell, *order[index]))
                 for cell, order in orders.items()
-                if index < len(order) and len(accepted[cell]) < cells[cell][0]
+                if index < len(order)
+                and (
+                    len(accepted[cell]) < cells[cell][0]
+                    or (cell == mg_cell and mg_deficits)
+                )
             ]
             if not jobs:
                 break
             compiled = _cached_map(pool, _compile, jobs, witness_dir)
             to_replay = []
+            pending_mg = []
             rasters = {}
             for key, (cell, trial, interaction) in jobs:
                 attempted[cell] += 1
@@ -395,9 +446,13 @@ def qualify(work, workers, *, rounds=None):
                             if case["solvability"]["noncooperative_allowed"]
                             else []
                         )
-                        to_replay.extend(
+                        replay_jobs = [
                             (f"{key}_{b}", (case, geometry, b)) for b in backends
-                        )
+                        ]
+                        if cell == mg_cell and len(accepted[cell]) == cells[cell][0]:
+                            pending_mg = replay_jobs
+                        else:
+                            to_replay.extend(replay_jobs)
                 if "reason" in result:
                     rejected.append(
                         {
@@ -405,6 +460,41 @@ def qualify(work, workers, *, rounds=None):
                             "trial": trial,
                             "interaction": interaction,
                             **result,
+                        }
+                    )
+            # For the extra MG trials, measure the still-missing backends first.
+            # A trial that cannot add coverage cannot replace one of the eight slots.
+            probes = _cached_map(
+                pool,
+                _replay,
+                [job for job in pending_mg if job[1][2] in mg_deficits],
+                replay_dir,
+            )
+            if pending_mg:
+                if any(
+                    run["guard_blocked_max"] < GUARD_LIMIT_SUBSTEPS
+                    and run["end_reason"] != "simulation_error"
+                    and (run["backend"] != nc or run["ok"])
+                    for run in probes.values()
+                ):
+                    to_replay.extend(pending_mg)
+                else:
+                    key, (_, trial, interaction) = next(
+                        job for job in jobs if job[1][0] == mg_cell
+                    )
+                    rasters.pop(key)
+                    rejected.append(
+                        {
+                            "cell": mg_cell,
+                            "trial": trial,
+                            "interaction": interaction,
+                            "reason": "no_backend_coverage_gain",
+                            "detail": {
+                                key: {
+                                    k: v for k, v in row.items() if k != "diagnostics"
+                                }
+                                for key, row in sorted(probes.items())
+                            },
                         }
                     )
             replays = _cached_map(
@@ -439,6 +529,37 @@ def qualify(work, workers, *, rounds=None):
                         }
                     )
                     continue
+                if cell == mg_cell and len(accepted[cell]) == cells[cell][0]:
+                    swap = _mg_swap(
+                        legacy_mg, accepted[cell], case, id_backends, nc, mg_deficits
+                    )
+                    if swap is None:
+                        rejected.append(
+                            {
+                                "cell": cell,
+                                "trial": trial,
+                                "interaction": interaction,
+                                "reason": "no_backend_coverage_gain",
+                                "detail": case["case_id"],
+                            }
+                        )
+                        continue
+                    old = accepted[cell].pop(swap)
+                    occupancy[cell].pop(len(legacy_mg) + swap)
+                    replay_summaries.pop(old["case_id"])
+                    case["selection"]["coverage_swap_case_id"] = old["case_id"]
+                    rejected.append(
+                        {
+                            "cell": cell,
+                            "trial": int(old["case_id"].rsplit("_t", 1)[1]),
+                            "interaction": old["interaction"],
+                            "reason": "replaced_for_backend_coverage",
+                            "detail": {
+                                "case_id": old["case_id"],
+                                "replacement_case_id": case["case_id"],
+                            },
+                        }
+                    )
                 accepted[cell].append(case)
                 occupancy[cell].append((rasters[key], endpoints(case)))
                 layouts[case["layout_id"]] = geometry
@@ -448,14 +569,14 @@ def qualify(work, workers, *, rounds=None):
                     {
                         "round": index + 1,
                         "jobs": len(jobs),
-                        "replay_jobs": len(to_replay),
+                        "replay_jobs": len(probes.keys() | replays.keys()),
                         "new_cases": sum(map(len, accepted.values())),
                         "rejected": len(rejected),
                         "max_worker_rss_mib": max(
                             [row.get("peak_rss_mib", 0) for row in compiled.values()]
                             + [
                                 row["diagnostics"]["peak_rss_mib"]
-                                for row in replays.values()
+                                for row in (probes | replays).values()
                             ]
                         ),
                         "elapsed_min": round((time.monotonic() - t0) / 60, 2),
@@ -470,6 +591,7 @@ def qualify(work, workers, *, rounds=None):
         *base["cases"],
         *(case for cell in sorted(cells) for case in accepted[cell]),
     ]
+    layouts = {c["layout_id"]: layouts[c["layout_id"]] for c in final_cases}
     # Store the new tag separately: the 87 inherited case payloads keep their exact bytes.
     factor_rows = {
         c["case_id"]: case_factors(
@@ -501,6 +623,10 @@ def qualify(work, workers, *, rounds=None):
             "rules_path": RULES,
             "rules": rules,
             "base_catalog_sha256": base["catalog_sha256"],
+            "mg_id_layouts_per_backend": ID_SPLIT_COUNT,
+            "mg_id_backend_deficits": _mg_deficits(
+                [*legacy_mg, *accepted[mg_cell]], id_backends, nc
+            ),
             "cells": [
                 {
                     "cell": cell,
