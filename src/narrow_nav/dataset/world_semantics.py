@@ -91,14 +91,39 @@ def semantic_variant(pattern, room, trial, settings, rules, env, *, lane, max_sp
     namespace = "p1/v3/semantic"
     if pattern in PATTERNS:
         ids = [f"human_{i + 1:02d}" for i in range(8)]
+        os_rules = settings["d_env"]["open_space"]
+        if pattern in ("OS_DISPERSE", "OS_CONVERGE", "OS_SPLIT"):
+            # Reserve both walkers' possible spawn offsets in addition to the
+            # D-WORLD gap. The inherited case generator keeps its original rules.
+            os_rules = {
+                **os_rules,
+                "group_lateral_extra_m": max(os_rules["group_lateral_extra_m"],
+                                             0.10 + 2 * settings["spawn_jitter_m"] + 1e-6),
+            }
         candidate = generate(
-            pattern, room, trial, settings["d_env"]["open_space"], list(env.hw_by_human(ids).values()),
+            pattern, room, trial, os_rules, list(env.hw_by_human(ids).values()),
             lane_from_wall_m=lane, robot_radius_m=env.limits.radius_m, margin_m=env.planning_margin_m,
             max_human_speed_mps=max_speed, spawn_jitter_m=settings["spawn_jitter_m"],
             seed_namespace=namespace,
         )
     else:
         candidate = open_space_world(pattern, room, trial, settings, rules, env, seed_namespace=namespace)
+    zones = semantic_regions(candidate.room_m)
+    boundary_zones = {"entrance_west", "entrance_east", "waiting_south", "waiting_north"}
+    if pattern == "OS_DISPERSE":
+        starts = [h["start"] for h in candidate.humans]
+        centre = tuple(sum(axis) / len(starts) for axis in zip(*starts, strict=True))
+        if not {"crossing", "waiting_south", "waiting_north"}.intersection(region_membership(zones, centre)):
+            raise Rejected("disperse_group_outside_waiting_or_crossing_region")
+        if any(not boundary_zones.intersection(region_membership(zones, h["legs"][-1]["target_xy_m"]))
+               for h in candidate.humans):
+            raise Rejected("disperse_goal_outside_boundary_regions")
+    if pattern == "OS_SPLIT" and any(
+        "entrance_east" not in region_membership(zones, h["start"])
+        or "entrance_west" not in region_membership(zones, h["legs"][-1]["target_xy_m"])
+        for h in candidate.humans
+    ):
+        raise Rejected("split_roster_outside_entrance_regions")
     room_id = candidate.params["room_id"]
     return _tag(replace(
         candidate, case_id=f"os_{pattern[3:].lower()}_{room_id}_v3_sem_t{trial:03d}",

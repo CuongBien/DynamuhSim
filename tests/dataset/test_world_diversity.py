@@ -167,6 +167,25 @@ def test_p1_region_authored_obstacles_in_native_geometry(pattern, trial):
         )
 
 
+def test_p1_semantic_groups_reserve_spawn_jitter():
+    from omegaconf import OmegaConf
+
+    from narrow_nav.dataset.human_articulation_profile import human_lane_from_wall
+    from narrow_nav.dataset.world_semantics import semantic_variant
+
+    rules, _, _, settings, profile, env, *_ = _context()
+    human = OmegaConf.load(ROOT / "configs/scenarios/open_space.yaml").human_profile
+    max_speed = float(human.max_speed_mps)
+    lane = human_lane_from_wall(profile, max_speed_mps=max_speed, human_radius_m=float(human.radius_m))
+    for pattern, trial in [("OS_DISPERSE", 0), ("OS_CONVERGE", 1), ("OS_SPLIT", 6)]:
+        case = semantic_variant(pattern, (6, 8), trial, settings, rules, env, lane=lane, max_speed=max_speed)
+        people = [{"id": h["id"], "initial_pose": h["start"], "goal": h["legs"][-1]["target_xy_m"]}
+                  for h in case.humans]
+        robot = {"id": "robot", "initial_pose": case.robot_start, "goal": case.robot_goal}
+        check_endpoint_spacing(robot, people, env.hw_by_human([h["id"] for h in people]),
+                               env.limits.radius_m, settings["spawn_jitter_m"])
+
+
 def test_occupied_iou_counts_same_world_grid():
     def geometry(exterior):
         return {"free_space_polygon_world_m": {"exterior": exterior}}
