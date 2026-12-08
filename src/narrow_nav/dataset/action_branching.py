@@ -585,7 +585,7 @@ def select_alternative_branch(
     picks 4a/4b by parity and, for 4b, a pool index; the second seeds 4a sampling. The result
     depends only on the three IDs and the ordered pool, never on worker, batch or RNG state.
     """
-    identifier(logical_episode_id, "logical_episode_id")
+    _validate_logical_id(logical_episode_id, "logical_episode_id")
     identifier(interaction_event_id, "interaction_event_id")
     if anchor_role not in ANCHOR_ROLES:
         raise ContractError(f"anchor_role must be one of {ANCHOR_ROLES}, got {anchor_role!r}")
@@ -1012,6 +1012,11 @@ def validate_pre_collection_horizon_consistency(
     }
 
 
+def _validate_logical_id(value: str, label: str) -> None:
+    if not (len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)):
+        identifier(value, label)
+
+
 def _hash_canonical(obj: Any) -> str:
     payload = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha256(payload).hexdigest()
@@ -1264,7 +1269,7 @@ class AnchorContext:
     anchor_policy_id: str
 
     def __post_init__(self) -> None:
-        identifier(self.logical_episode_id, "logical_episode_id")
+        _validate_logical_id(self.logical_episode_id, "logical_episode_id")
         identifier(self.interaction_event_id, "interaction_event_id")
         if self.anchor_role not in ANCHOR_ROLES:
             raise ContractError(f"anchor_role must be one of {ANCHOR_ROLES}")
@@ -1618,6 +1623,8 @@ def _build_closed_loop_runtime(
     mppi_seed: int,
     human_backend_id: str,
     include_depth: bool,
+    appearance_seed: int | None = None,
+    capture_truth: bool = False,
 ) -> _ClosedLoopRuntime:
     """Construct the world, sensors, tracker, reader, MPPI and engine of one closed-loop run.
 
@@ -1664,7 +1671,9 @@ def _build_closed_loop_runtime(
     )
     drive = mppi_cfg.to_drive_profile()
     backend = create_human_backend(human_backend_id)
-    engine = MuJoCoEngine(human_backend=backend)
+    engine = MuJoCoEngine(
+        human_backend=backend, capture_truth=capture_truth, appearance_seed=appearance_seed
+    )
     return _ClosedLoopRuntime(world, bundle, sync, reader, controller, drive, backend, engine)
 
 
@@ -1678,6 +1687,7 @@ def run_natural_reference_episode(
     include_depth: bool = True,
     episode_label: str = "natural_reference",
     max_ticks: int = 1_000_000,
+    appearance_seed: int | None = None,
 ) -> NaturalReferenceTrajectory:
     """Run the natural closed-loop MPPI episode from reset to its terminal or truncation.
 
@@ -1697,6 +1707,7 @@ def run_natural_reference_episode(
         mppi_seed=mppi_seed,
         human_backend_id=human_backend_id,
         include_depth=include_depth,
+        appearance_seed=appearance_seed,
     )
     human_ids = tuple(hm.entity_id for hm in rt.world.scene.humans)
     times: list[int] = []
@@ -1780,6 +1791,7 @@ def _execute_single_branch_from_reset(
     trace_output_dir: Path | None = None,
     trace_profile: MPPITraceStorageProfile | None = None,
     anchor_context: AnchorContext | None = None,
+    appearance_seed: int | None = None,
 ) -> dict[str, Any]:
     """Replay full deterministic prefix from reset to ``anchor_time_ns`` then execute branch."""
     if anchor_time_ns < branch_cfg.min_prefix_history_ns:
@@ -1827,15 +1839,16 @@ def _execute_single_branch_from_reset(
         if isinstance(candidate_spec, str)
         else candidate_spec.branch_name
     )
+    episode_prefix = branch_family_id if branch_family_id[0].isalpha() else f"family_{branch_family_id}"
     if anchor_context is not None:
         if anchor_context.anchor_time_ns != anchor_time_ns:
             raise ContractError(
                 f"anchor_context.anchor_time_ns={anchor_context.anchor_time_ns} "
                 f"!= anchor_time_ns={anchor_time_ns}"
             )
-        ep_id = f"{branch_family_id}__{anchor_context.anchor_role}__{branch_label}"
+        ep_id = f"{episode_prefix}__{anchor_context.anchor_role}__{branch_label}"
     else:
-        ep_id = f"{branch_family_id}__{branch_label}"
+        ep_id = f"{episode_prefix}__{branch_label}"
     rt = _build_closed_loop_runtime(
         sim_cfg,
         ep_id=ep_id,
@@ -1843,6 +1856,7 @@ def _execute_single_branch_from_reset(
         mppi_seed=mppi_seed,
         human_backend_id=human_backend_id,
         include_depth=include_depth,
+        appearance_seed=appearance_seed,
     )
     world, bundle, sync, reader = rt.world, rt.bundle, rt.sync, rt.reader
     controller, drive, backend, engine = rt.controller, rt.drive, rt.backend, rt.engine
@@ -2411,13 +2425,14 @@ def execute_branch_family(
     trace_root_dir: Path | None = None,
     trace_profile: MPPITraceStorageProfile | None = None,
     anchor_context: AnchorContext | None = None,
+    appearance_seed: int | None = None,
 ) -> dict[str, Any]:
     """Execute a verified common-prefix branch family from full deterministic reset replay.
 
     With ``anchor_context`` (D12b-MIX), the early and late anchors of one interaction event
     share ``branch_family_id`` and ``split_group_id``; episode IDs carry the anchor role.
     """
-    identifier(branch_family_id, "branch_family_id")
+    _validate_logical_id(branch_family_id, "branch_family_id")
     # p1-v1 plans use train/validation/test; D18 (p1-v2) plans use train/val_id/test_id/test_ood.
     if split not in ("train", "validation", "test", "val_id", "test_id", "test_ood"):
         raise ConfigurationError(f"unsupported dataset split {split!r}")
@@ -2462,6 +2477,7 @@ def execute_branch_family(
             trace_output_dir=t_dir,
             trace_profile=trace_profile,
             anchor_context=anchor_context,
+            appearance_seed=appearance_seed,
         )
         branches.append(run)
 

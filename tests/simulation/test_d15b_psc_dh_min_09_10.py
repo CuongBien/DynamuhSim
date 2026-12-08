@@ -96,7 +96,7 @@ def _synthetic_rows(
 def test_d15b_01_mecanum_footprint_verified_against_compiled_mujoco_across_wheel_phases() -> None:
     """Verify configured polygon footprint encloses 100% of Mecanum geoms across all wheel phases."""
     protocol = load_p5_protocol_config(P5_CFG_PATH)
-    assert P5_SCHEMA_VERSION == 4
+    assert P5_SCHEMA_VERSION == 5
     assert protocol.psc_threshold_m == pytest.approx(0.45)
     assert protocol.psc_compliance_comparison == "ge"
     assert protocol.psc_is_pass_fail_gate is False

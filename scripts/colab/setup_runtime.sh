@@ -10,6 +10,7 @@ storage=${STORAGE:-/content/drive/MyDrive/DynamuhSim}
 repo=${REPO:-/content/DynamuhSim}
 venv=${VENV:-/content/nav_venv}
 short=${commit:0:12}
+shapely_version=${NARROW_NAV_SHAPELY_VERSION:-2.2.0}
 bundles="$storage/bundles"
 inputs="$storage/native-inputs"
 
@@ -37,20 +38,21 @@ SUMS
   uv="$work/tools/bin/uv"
   "$uv" venv --seed --python 3.12.3 "$venv"
   UV_PROJECT_ENVIRONMENT="$venv" "$uv" sync --locked --inexact --extra dev --extra sim --python "$venv/bin/python"
-  "$venv/bin/python" -m pip install -q 'shapely==2.2.0' 'Deprecated==1.2.18' 'wrapt==1.17.3'
+  "$venv/bin/python" -m pip install -q "shapely==$shapely_version" 'Deprecated==1.2.18' 'wrapt==1.17.3'
   "$venv/bin/python" -m pip install -q --no-deps --no-index "$work/jupedsim-1.4.2+task04u-cp312-cp312-linux_x86_64.whl"
   site=$("$venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
   tar -xzf "$work/pyrvo2-cp312-installed.tar.gz" -C "$site"
   "$venv/bin/python" -m pip check
 fi
-"$venv/bin/python" - <<'PY'
+NARROW_NAV_SHAPELY_VERSION="$shapely_version" "$venv/bin/python" - <<'PY'
+import os
 import jupedsim, mujoco, numpy, rvo2, shapely
 
 from narrow_nav.humans.jupedsim_bridge.coupled_backend import _native_runtime
 
 _native_runtime("sfm_jupedsim", allow_legacy=False)
-if shapely.__version__ != "2.2.0":
-    raise SystemExit("D-WORLD needs Shapely 2.2.0. Set VENV to a new directory and rerun setup.")
+if shapely.__version__ != os.environ["NARROW_NAV_SHAPELY_VERSION"]:
+    raise SystemExit("Shapely profile differs. Set VENV to a new directory and rerun setup.")
 print("runtime", "mujoco", mujoco.__version__, "numpy", numpy.__version__, "shapely", shapely.__version__,
       "jupedsim", jupedsim.__version__)
 PY

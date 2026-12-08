@@ -49,18 +49,41 @@ Theo [D04-MOUNT](../../research/RESEARCHER_DECISION_REGISTER.md#d04-mount--góc-
 
 Từ repository root, dùng `python -m scripts.dataset.plan` với `qualify`, `dry-run`, `build`, `extend` hoặc `inspect`. Chạy `qualify` bằng native runtime Local và dùng cùng catalog đóng băng cho mọi tiến trình lập kế hoạch. Hướng dẫn, lệnh tái lập và kết quả 09.01 nằm trong báo cáo. Các nhánh và H1–H3 tại đây là kế hoạch kiểm định. [Báo cáo TASK 09.01](../../reports/dataset/TASK_09_01_REPORT.md)
 
-## CLI mục tiêu (chưa phải code hiện hành)
+## CLI thu dữ liệu
+
+Mọi lệnh chạy từ repository root. Dùng một catalog và snapshot đã ghim. Sau khi đặt `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MUJOCO_GL=egl` và bỏ DISPLAY/WAYLAND_DISPLAY, thử dry-run trước. Các range bên dưới dùng thứ tự **family đánh số từ 1** trong plan. Mỗi family tạo một episode tự nhiên và liên kết các nhánh của nó. Trong lần thử 09.11, `--phase pilot` chỉ chọn hồ sơ trace full.
 
 ```bash
-# Local: assigned range
-python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --start-episode 1 --end-episode 100 --batch-size 100 --checkpoint-every 10 --output-dir ./datasets
-# Colab: assigned disjoint range, local scratch + persistent destination (interface final do 09.11C)
-python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --start-episode 101 --end-episode 200 --batch-size 100 --checkpoint-every 10 --output-dir /content/datasets
-# Sau reconcile catalog, một coordinator mới dùng auto-resume:
-python -m narrow_nav.dataset.collect --dataset-id dynamuhsim_v1 --count 100 --resume --output-dir ./datasets
+catalog=data/catalogs/p1/v3/catalog.json
+plan=/đường/dẫn/plan_p1_v5.jsonl
+local_store=runs/task_pipe/local_smoke
+persistent=runs/task_pipe/persistent
+args=(--catalog "$catalog" --plan "$plan")
+python -m scripts.dataset.collect collect "${args[@]}" --output "$local_store" \
+  --range 985:985 --platform local --phase pilot --workers 1 --dry-run
+python -m scripts.dataset.collect collect "${args[@]}" --output "$local_store" \
+  --range 985:985 --platform local --phase pilot --workers 1
+python -m scripts.dataset.collect verify "${args[@]}" --output "$local_store" --deep
+python -m scripts.dataset.collect merge "${args[@]}" --output "$persistent" --source "$local_store"
+python -m scripts.dataset.collect status "${args[@]}" --output "$persistent"
+python -m scripts.dataset.windows build "${args[@]}" --store "$persistent" --index runs/task_pipe/windows.sqlite3
+python -m scripts.dataset.windows sample "${args[@]}" --store "$persistent" --index runs/task_pipe/windows.sqlite3
 ```
 
-CLI cụ thể cần được task 09.11B/09.11C triển khai và ghi rõ trong README; các lệnh trên là ví dụ contract. Colab không được chỉ lưu ở `/content` nếu muốn bền vững.
+`--count N` chọn thêm N family theo thứ tự plan. `--target-total N` chỉ bổ sung phần thiếu. `--train-size` dùng prefix train đã ghi trong header và giữ các split eval cố định. Khi giao cho nhiều máy, coordinator dùng `reserve` cấp family, rồi dùng `merge` xác minh từng shard. `snapshot` ghim membership. Colab dùng checkpoint theo lô và kiểm đọc lại ở Drive. [Notebook](../../../scripts/colab/production_collection.ipynb)
+
+## Trạng thái TASK PIPE
+
+| Hạng mục | Trạng thái |
+| --- | --- |
+| 09.10 và D15c | PASS. [P5](../../reports/dataset/TASK_09_10_REPORT.md) |
+| D13-B | Loại khỏi dataset v1. D13-A giữ phạm vi 32/48. [Sidestep](../../reports/dataset/D13B_REPORT.md) |
+| 09.11 | PASS Local. [Archive native](../../reports/dataset/TASK_09_11_REPORT.md) |
+| 09.11B | PASS Local. [Resume và merge](../../reports/dataset/TASK_09_11B_REPORT.md) |
+| 09.11C | READY_WITH_LIMITATIONS. Cổng D19-EXEC chờ bằng chứng Colab. [Nghiệm thu Colab](../../reports/dataset/TASK_09_11C_REPORT.md) |
+| 09.12 | PASS Local. [Index và cửa sổ](../../reports/dataset/TASK_09_12_REPORT.md) |
+
+Nghiệm thu TASK PIPE đạt **273 kiểm thử riêng biệt, 0 lỗi, 0 skip**. Bộ dataset và các ca native liên quan đạt 240 test, bộ trace và D11 đạt 31, lượt kiểm lại mã cập nhật đạt 8. JUnit tại `runs/task_pipe/`. Ruff sạch toàn repository.
 
 ## Danh sách TASK
 

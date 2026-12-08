@@ -198,3 +198,12 @@ Catalog chỉ thêm case sau E0–E2, replay NC và sàng theo cặp backend B4.
 Plan p1-v5 tiếp tục schema record 2 và giữ đơn vị phân tầng Card × Width/Room danh định × Backend × H/NC, cùng mẫu OS. Case và fingerprint hình học thuộc một split. Phân bổ eval ID ưu tiên max IoU `≤ 0,85` so với hình học train cùng card trên lưới `0,1 m`. Mỗi split thu trên một nền tảng duy nhất (D19-PARITY) và provenance của lần thu ghi nền tảng. [Cấu hình](../../configs/dataset/d18_splits_qa_v4.yaml) · [Sổ quyết định](../research/RESEARCHER_DECISION_REGISTER.md#d19--localcolab-runtime-compatibility)
 
 Với OS, `world_diversity.os_semantics_by_case_id` ghi các vùng dưới dạng `[xmin, ymin, xmax, ymax]` tính bằng mét trong frame `world` và danh sách vùng chứa điểm đầu, waypoint và đích theo thứ tự. `authored_from_regions` nhận diện case mới được lấy mẫu theo vùng. `static_human_proxy` và `static_human_proxies` mô tả proxy tĩnh hiển thị ở clip idle. Tọa độ và bán kính proxy thuộc hình học tĩnh. `people_count` đếm người di động thuộc roster backend.
+
+## Archive thu TASK 09.11
+
+Writer ghi một archive natural cho mỗi `branch_family_id`. `collection_archive_version = 1` mô tả wrapper quanh `narrow_nav_rgbd_npz_v2`. Manifest ghim catalog và plan, cấu hình đã resolve, fingerprint cấu hình P1, backend, nền tảng `local`/ `colab`, fingerprint runtime và `appearance_seed` từ 8 byte đầu SHA-256 của family theo big-endian. Seed ngoại hình chỉ áp cho thuộc tính RGB của MuJoCo. Timestamp native đều tính bằng ns.
+
+- `observations/` và `actions.jsonl` cung cấp capture/availability và lệnh limited đã biết ở mỗi khoảng điều khiển. `scene.json` giữ pose xuất phát, goal và bản đồ tĩnh công bố.
+- `ground_truth/`, `ground_truth.jsonl`, `events.jsonl` và `p5_evaluation.json` phục vụ nhãn/QA. Trace MPPI chia theo dải tick liên tục. Tick anchor giữ bản kế hoạch đầy đủ với dtype gốc.
+- Mỗi JSON trong `branches/` lưu đúng bốn nhánh của một anchor. Nhánh can thiệp tham chiếu family, anchor, prefix fingerprint và nhãn sau anchor. Prefix được đối chiếu từ GT natural, digest mẫu cảm biến tại thời điểm phát hành, trạng thái tracker/backend tại anchor và trace MPPI. Depth ảnh lưu lossless ở đơn vị mm, digest payload gốc được ghi lúc lấy mẫu.
+- Mỗi shard có `shard.json` ghi checksum từng tệp. `complete.json` ghim checksum của descriptor và được ghi sau khi đọc lại payload. Index 09.12 tham chiếu chính xác family, checksum revision, anchor và spec cửa sổ.

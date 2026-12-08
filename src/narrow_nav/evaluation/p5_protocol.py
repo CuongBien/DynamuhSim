@@ -54,7 +54,7 @@ from .narrow_space_psc import (
     NarrowSpacePSCEvaluator,
 )
 
-P5_SCHEMA_VERSION = 4
+P5_SCHEMA_VERSION = 5
 
 # Verified conservative physical XY envelope of sim/mujoco/models/robots/mecanum_robot/robot.xml
 # across all 48 mecanum wheel-roller rotation phases (robot_base frame, CCW, metres):
@@ -147,7 +147,7 @@ class P5ProtocolConfig:
     narrow_space_psc: NarrowSpacePSCConfig
     spl_quality_grade_threshold: float
     plr_formula: str
-    stl_status: str
+    average_jerk_source: Literal["jerk_vector_mps3"]
 
 
 def compute_footprint_circumscribed_diameter_m(
@@ -348,6 +348,9 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
         ),
     )
 
+    jerk_source = qm.get("average_jerk_source", "jerk_vector_mps3")
+    if jerk_source != "jerk_vector_mps3":
+        raise ConfigurationError("P5 average_jerk_source must be jerk_vector_mps3")
     return P5ProtocolConfig(
         profile_id=str(data["profile_id"]),
         config_sha256=digest,
@@ -397,7 +400,7 @@ def load_p5_protocol_config(path: Path) -> P5ProtocolConfig:
             float(qm["spl_quality_grade_threshold"]), "spl_quality_grade_threshold"
         ),
         plr_formula=str(qm["plr_formula"]),
-        stl_status=str(qm["stl_status"]),
+        average_jerk_source=jerk_source,
     )
 
 
@@ -1143,8 +1146,12 @@ def evaluate_p5_episode(
             "meets_p5_grade_ge_075": spl_val >= protocol.spl_quality_grade_threshold,
         }
         if hard_s == 1:
+            raw_ratio = pl_m / float(shortest_feasible_path_m)
+            # The configured arrival region allows terminal before reaching the goal centre.
             plr_block = {
-                "value": float(pl_m / float(shortest_feasible_path_m)),
+                "value": max(1.0, raw_ratio),
+                "raw_path_ratio": raw_ratio,
+                "goal_region_floor_applied": raw_ratio < 1.0,
                 "unit": "ratio",
                 "status": "finite",
                 "formula": protocol.plr_formula,
@@ -1207,8 +1214,6 @@ def evaluate_p5_episode(
             "timeout": hard_to,
             "soft_timeout_exceeded": int(soft_timeout_exceeded) if hard_s is not None else None,
             "stalled_time_st_s": stall_stats["observed_stall_s"],
-            "stl_value": None,
-            "stl_status": protocol.stl_status,
             "path_length_m": pl_m,
             "spl": spl_block["value"],
             "plr": plr_block["value"],
@@ -1227,6 +1232,7 @@ def evaluate_p5_episode(
             "min_ttc_s": social["ttc"]["min_ttc_s"],
             "ttc_status": social["ttc"]["status"],
             "average_acceleration_mps2": motion["acceleration_mps2"]["mean"],
+            "average_jerk_mps3": motion[protocol.average_jerk_source]["mean"],
             "average_jerk_vector_mps3": motion["jerk_vector_mps3"]["mean"],
             "average_jerk_speed_mps3": motion["jerk_speed_mps3"]["mean"],
             "outcome_label": p5_outcome_label,
