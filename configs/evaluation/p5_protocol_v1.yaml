@@ -15,14 +15,14 @@ profile_id: p5_protocol_v1
 # - D15b (SocNavGym-adapted non-circular polygon-footprint PSC >= 0.45 m in [0,1],
 #   higher is better, not a PASS/FAIL gate or hard constraint; center-to-center DH_min
 #   with separate physical min_human_edge_clearance_m)
-# D15c (STL/PLR/jerk) remains pending researcher sign-off.
-provisional_pending_researcher_approval: true
+# D15c: PLR on success, vector jerk is primary; STL removed from P5 v1.
+provisional_pending_researcher_approval: false
 approval_status:
   d03_goal_tolerance_footprint_diameter: approved_by_researcher
   d14_sc_and_soft_hard_timeout: approved_by_researcher
   d15a_deadlock_removed: approved_by_researcher
   d15b_psc_and_dh_min: approved_by_researcher
-  d15c_stl_plr_jerk: pending_researcher_decision
+  d15c_stl_plr_jerk: approved_by_researcher
 
 termination:
   # Goal arrival: dist(robot, goal) <= epsilon_g = sqrt(L^2 + W^2), where L and W are
@@ -104,10 +104,10 @@ quality_metrics:
     v_stop_mps: 0.05
     human_heading_min_speed_mps: 0.05
     open_space_wall_clearance_m: 5.0
-  # D15c (PENDING_RESEARCHER_DECISION — preserved intact without premature changes).
+  # D15c (approved 2026-12-08).
   spl_quality_grade_threshold: 0.75
   plr_formula: path_length_over_shortest_feasible_path
-  stl_status: undefined_in_pbl6_spec_separate_from_st
+  average_jerk_source: jerk_vector_mps3
 
 data_validity:
   # Valid task failures (real collision: HC/WC/SC, or timeout) are KEPT for dataset supervision.

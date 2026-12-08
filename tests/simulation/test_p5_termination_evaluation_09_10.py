@@ -271,7 +271,10 @@ def test_t01_p5_goal_success_footprint_diameter_and_full_summary() -> None:
     assert s["static_obstacle_collisions_sc"] == 0
     assert s["sc_definition_status"] == "approved_sc_static_obstacle_collision_v1"
     assert s["human_collisions_hc"] == 0
-    assert s["stl_value"] is None
+    assert "stl_value" not in s and "stl_status" not in s
+    assert not ev["provisional_pending_researcher_approval"]
+    assert s["average_jerk_mps3"] == s["average_jerk_vector_mps3"]
+    assert s["average_jerk_speed_mps3"] == ev["quality_metrics"]["motion"]["jerk_speed_mps3"]["mean"]
     assert s["timeout"] == 0
     assert s["soft_timeout_exceeded"] == 0
     assert "deadlock_fp_effective" not in s
@@ -1191,6 +1194,7 @@ def test_t08_spl_and_plr_exact_on_known_shortest_path() -> None:
     )
     assert ev_golden["evaluation_summary"]["spl"] == pytest.approx(1.0, abs=1e-9)
     assert ev_golden["evaluation_summary"]["plr"] == pytest.approx(1.0, abs=1e-9)
+    assert ev_golden["quality_metrics"]["plr"]["raw_path_ratio"] == pytest.approx(1.0)
 
     # 2. Native MuJoCo straight path (goal_tolerance_m=0.05 so robot travels nearly full 3.0 m)
     cfg_tight = _compose_p5_config(

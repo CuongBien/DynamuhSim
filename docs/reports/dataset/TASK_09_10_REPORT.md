@@ -1,8 +1,11 @@
 # Báo cáo Nghiệm thu TASK 09.10 — Termination, Interaction Events & Evaluation (P5)
 
-- **Trạng thái cổng thoát (Exit Status):** `READY_WITH_LIMITATIONS`
-  - **Cổng kỹ thuật Local:** `PASS` 100% (`11/11` bài kiểm T01–T11 PASS trên MuJoCo native; toàn bộ hồi quy repository `444 passed, 4 skipped, 0 failed`; `ruff check .` 0 lỗi; `verify_release.py` 08F `PASS`).
-  - **Lý do giữ `READY_WITH_LIMITATIONS` (không tự ý gắn `PASS` cho phần cần phê duyệt khoa học):** Exit gate yêu cầu *"P5 rule được phê duyệt"*, trong khi các quyết định nghiên cứu `D14` (`AC`, hệ số timeout `1,5` vs `2,0`) và `D15` (`intentional_wait` vs `deadlock_freezing` với trần `12,0 s`, hướng/ngưỡng/quy ước khoảng cách `PSC` & `DH_min`, `STL`, công thức `PLR`, và `jerk_vector` vs `jerk_speed`) thuộc thẩm quyền phê duyệt của researcher theo `COMMON_CONTRACT.md` và đang được ghi tách riêng tại [RESEARCHER_DECISION_REGISTER.md](../../research/RESEARCHER_DECISION_REGISTER.md). Đồng thời TASK 09.09 (fixture rẽ nhánh đối chứng) chưa chạy và cổng Colab giữ `NOT_EXECUTED_ON_COLAB`.
+- **Trạng thái cổng thoát** `PASS` theo quyết định D15c ngày 2026-12-08.
+- **Kiểm chứng hiện hành** 15/15 test P5 và PSC/DH_min trên MuJoCo native, 0 lỗi, 0 skip. Kết quả nằm tại `runs/task_pipe/p5_verified.log`.
+- STL rời bảng P5 v1 vì đặc tả chỉ nêu tên. ST tiếp tục báo thời lượng chững lại. PLR chỉ tính trên ca thành công; bản ghi giữ `raw_path_ratio = PL / L_ref` và đánh dấu khi áp cận 1,0 do bán kính dừng trước tâm đích. `average_jerk_mps3` lấy từ jerk vector và giữ thêm jerk theo tốc độ để đối chiếu 08F. Đầu ra P5 dùng schema 5.
+- **Lệnh kiểm chứng** `python -m pytest -q -p no:cacheprovider tests/simulation/test_p5_termination_evaluation_09_10.py tests/simulation/test_d15b_psc_dh_min_09_10.py` với EGL, không DISPLAY/WAYLAND_DISPLAY, một thread BLAS/OpenMP và fixture P1 của 09.01.
+- Các phần bên dưới lưu lịch sử nghiệm thu trước khi chốt D15c.
+
 - **Nhiệm vụ:** [TASK_09_10.md](../../tasks/dataset/TASK_09_10.md) · [COMMON_CONTRACT.md](../../tasks/dataset/COMMON_CONTRACT.md) · [AGENTS.md](../../../AGENTS.md)
 - **Nguồn đặc tả gốc:** [PBL6_DATASET_SPECIFICATION.docx](../../research/PBL6_DATASET_SPECIFICATION.docx) (SHA-256 `d998beb2dab042ba4acaa20962d550f82cb525d8f3c23ec602375caa31c44d64` — giữ nguyên vẹn)
 - **Báo cáo phụ thuộc:** [TASK_09_00_REPORT.md](TASK_09_00_REPORT.md) (`PASS`) · [TASK_09_01_REPORT.md](TASK_09_01_REPORT.md) (`PASS` Local) · [TASK_09_03_REPORT.md](TASK_09_03_REPORT.md) (`READY_WITH_LIMITATIONS` Local) · [TASK_09_07_REPORT.md](TASK_09_07_REPORT.md) (`PASS` Local) · [TASK_09_08_REPORT.md](TASK_09_08_REPORT.md) (`PASS` Local)
