@@ -410,7 +410,14 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         world_catalog = bool(catalog.get("world_diversity"))
         if world_catalog != bool(self.split_config["splits"].get("novelty")):
             raise ValueError("D-WORLD catalog and novelty allocation must be used together")
-        if world_catalog:
+        world2_catalog = catalog.get("world_diversity_v2")
+        if bool(world2_catalog) != bool(self.split_config["splits"].get("world2")):
+            raise ValueError("p1/v4 catalog and p1-v6 split policy must be used together")
+        if world2_catalog:
+            self.generator_version = "p1-v6"
+            if self.split_config != world2_catalog["split_config"]:
+                raise ValueError("p1-v6 split policy differs from the catalog pin")
+        elif world_catalog:
             self.generator_version = "p1-v5"
         elif isolated:
             self.generator_version = "p1-v4"
@@ -425,6 +432,8 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             )
         )
         self.allocation = SplitAllocation(self.catalog, self.split_config, self.plan_id)
+        if world2_catalog and self.allocation.eval_iou_by_geometry != world2_catalog["eval_iou_by_geometry"]:
+            raise ValueError("p1-v6 allocation differs from the catalog eval geometry map")
         self.cases_by_id = {case["case_id"]: case for case in self.cases}
         self.total_records = len(self.allocation.families) * len(self.schedules)
 
