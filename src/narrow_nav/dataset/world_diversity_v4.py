@@ -1,0 +1,246 @@
+"""Hash-authored D-WORLD-2 layouts for existing MuJoCo world types."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from .layout_diversity import CorridorVariant
+from .open_space import Candidate, _Draw
+from .world_diversity import CorridorWorld, _actor, _circle, _human
+from .world_semantics import zone_draw
+
+FP_WIDTHS = (1.2, 1.5, 1.7, 1.9, 2.1, 2.4)
+FP_SOURCES = (
+    "https://arxiv.org/abs/2305.01303",
+    "https://arxiv.org/abs/2409.12471",
+    "https://arxiv.org/abs/2206.06994",
+    "https://arxiv.org/abs/2306.11290",
+)
+
+
+def _overrides(fields):
+    return [
+        f"{'+' if key.startswith('+') else ''}worlds.{key.lstrip('+')}={json.dumps(value)}"
+        for key, value in fields.items()
+    ]
+
+
+def _sample(draw, label, region):
+    return zone_draw(draw, label, region, region)
+
+
+def _tee(draw, width, lane, env):
+    length = draw.uniform("main_length_m", 13.0, 18.0)
+    depth = draw.uniform("room_depth_m", 4.0, 6.0)
+    room_length = draw.uniform("room_length_m", 5.0, 8.0)
+    x = draw.uniform("junction_x_m", -1.7, 1.7)
+    low, high = x - room_length / 2, x + room_length / 2
+    top = width / 2 + depth
+    entrance = (-length / 2 + 0.68, -width / 2 + 0.26, low - 0.32, width / 2 - 0.26)
+    exit_zone = (x - 0.65, top - 1.17, x + 0.65, top - 0.62)
+    start = _sample(draw, "robot_entrance", entrance)
+    goal = _sample(draw, "robot_room_goal", exit_zone)
+    hw = env.hw_by_human([f"human_{k + 1:02d}" for k in range(4)])
+    limit = max(k for k in range(1, 5) if k == 1 or width >= env.w_multi_min(list(hw.values())[:k]))
+    n = draw.choice("people_count", (1, 1, 1, limit))
+    pairs, roles = [], []
+    for i in range(n):
+        y = width / 2 + depth * 0.48 + i * 0.90
+        west = (low + lane + 0.09, y - 0.12, low + lane + 0.46, y + 0.12)
+        east = (high - lane - 0.46, y - 0.12, high - lane - 0.09, y + 0.12)
+        a, b = (west, east) if draw.u("crossing_direction") < 0.5 else (east, west)
+        roles.append((a, b))
+        pairs.append((_sample(draw, f"waiting_{i}", a), _sample(draw, f"exit_{i}", b)))
+    fields = {
+        "length_m": length, "width_m": width, "passing_bay_center_x_m": x,
+        "passing_bay_length_m": room_length, "passing_bay_width_m": width + depth,
+    }
+    modules = [
+        ["corridor", -length / 2, -width / 2, low, width / 2],
+        ["tee_junction", low, -width / 2, high, width / 2],
+        ["corridor", high, -width / 2, length / 2, width / 2],
+        ["room", low, width / 2, high, top],
+    ]
+    return "passing_bay", fields, modules, (entrance, exit_zone, roles), start, goal, pairs, width
+
+
+def _elbow(draw, width, lane):
+    west = draw.uniform("west_arm_m", 4.8, 8.4)
+    north = draw.uniform("north_arm_m", 3.2, 6.0)
+    h = width / 2
+    safe = h - lane - 0.025
+    entrance = (-west - h + 0.5, -0.18, -west - h + 1.15, 0.18)
+    exit_zone = (-0.20, north + h - 1.05, 0.20, north + h - 0.55)
+    start = _sample(draw, "robot_entrance", entrance)
+    goal = _sample(draw, "robot_exit", exit_zone)
+    a = (-safe, 0.37 * north, -safe * 0.55, 0.50 * north)
+    b = (safe * 0.55, 0.38 * north, safe, 0.51 * north)
+    if draw.u("crossing_direction") < 0.5:
+        a, b = b, a
+    pairs = [(_sample(draw, "waiting", a), _sample(draw, "crossing_exit", b))]
+    fields = {
+        "length_m": west, "width_m": width, "+turn_length_m": north,
+    }
+    modules = [
+        ["corridor", -west - h, -h, -h, h],
+        ["elbow", -h, -h, h, h],
+        ["corridor", -h, h, h, north + h],
+    ]
+    return "corridor_l", fields, modules, (entrance, exit_zone, [(a, b)]), start, goal, pairs, width
+
+
+def _door(draw, lane):
+    width = FP_WIDTHS[0]
+    gap = draw.uniform("door_gap_m", 1.06, 1.18)
+    thickness = draw.uniform("door_thickness_m", 0.10, 0.25)
+    inset = (width - gap) / 2 - 0.004
+    offset = draw.uniform("door_offset_y_m", -inset, inset)
+    left = draw.uniform("west_corridor_m", 4.6, 7.2)
+    right = draw.uniform("room_length_m", 5.0, 8.0)
+    w = draw.uniform("room_width_m", 4.0, 6.0)
+    entrance = (-left + 0.55, offset - 0.08, -left + 1.3, offset + 0.08)
+    exit_zone = (right - 1.12, -1.0, right - 0.65, 1.0)
+    start = _sample(draw, "robot_entrance", entrance)
+    goal = _sample(draw, "robot_room_goal", exit_zone)
+    a = (1.6, -w / 2 + lane + 0.10, 2.8, -w / 2 + lane + 0.48)
+    b = (1.6, w / 2 - lane - 0.48, 2.8, w / 2 - lane - 0.10)
+    if draw.u("crossing_direction") < 0.5:
+        a, b = b, a
+    pairs = [(_sample(draw, "waiting", a), _sample(draw, "crossing_exit", b))]
+    fields = {
+        "width_m": gap, "length_m": left + right, "door_rooms_m": [[left, width], [right, w]],
+        "door_offset_y_m": offset, "door_thickness_m": thickness,
+    }
+    h = thickness / 2
+    modules = [
+        ["corridor", -left, -width / 2, -h, width / 2],
+        ["door", -h, offset - gap / 2, h, offset + gap / 2],
+        ["room", h, -w / 2, right, w / 2],
+    ]
+    return "doorway_variant", fields, modules, (entrance, exit_zone, [(a, b)]), start, goal, pairs, gap
+
+
+def floorplan_candidate(width, trial, settings, env, lane):
+    draw = _Draw(f"p1/v4|FP|{width:g}|{trial}")
+    recipes = ("tee_room", "tee_room", "elbow", "door_room") if width == 1.2 else ("tee_room", "tee_room", "elbow")
+    recipe = draw.choice("recipe", recipes)
+    if recipe == "tee_room":
+        result = _tee(draw, width, lane, env)
+    elif recipe == "elbow":
+        result = _elbow(draw, width, lane)
+    else:
+        result = _door(draw, lane)
+    world, fields, modules, zones, start, goal, pairs, bottleneck = result
+    people = [_human(i, first, last, draw.uniform(f"human_{i}_speed_mps", 0.82, 1.10))
+              for i, (first, last) in enumerate(pairs)]
+    robot = _actor("robot", start, goal)
+    robot["initial_pose"][2] = 0.0
+    from .world_diversity import check_endpoint_spacing
+
+    roster = [_actor(h["id"], a, b) for h, (a, b) in zip(people, pairs, strict=True)]
+    check_endpoint_spacing(robot, roster, env.hw_by_human([h["id"] for h in people]),
+                           env.limits.radius_m, settings["spawn_jitter_m"])
+    room_id = f"w{round(width * 100):03d}"
+    overrides = _overrides(fields)
+    floor = {
+        "schema_version": 1, "frame_id": "world", "length_unit": "m", "recipe": recipe,
+        "world_id": world, "world_overrides": overrides,
+        "modules_world_bounds_m": modules,
+        "bottleneck_width_m": bottleneck,
+        "width_nominal_m": min(FP_WIDTHS, key=lambda nominal: abs(nominal - bottleneck)),
+        "robot_regions_world_bounds_m": list(zones[:2]),
+        "human_regions_world_bounds_m": {h["id"]: region for h, region in zip(people, zones[2], strict=True)},
+        "parameters": draw.record,
+    }
+    return Candidate(
+        case_id=f"fp_{room_id}_v4_t{trial:03d}", pattern="FP", room_m=(bottleneck, fields["length_m"]),
+        trial=trial, pillars_xy_m=[], robot_start=tuple(robot["initial_pose"]), robot_goal=goal,
+        humans=people, params={"room_id": room_id, "floorplan": floor},
+    )
+
+
+@dataclass(frozen=True)
+class CorridorV4(CorridorVariant):
+    @property
+    def case_id(self):
+        return super().case_id.replace("_v2_", "_v4_")
+
+
+@dataclass(frozen=True)
+class JunctionV4(CorridorWorld):
+    @property
+    def case_id(self):
+        return super().case_id.replace("_v3_", "_v4_")
+
+    def roster(self, width, lane_from_wall):
+        p = self.parameters
+        lateral = (width / 2 - lane_from_wall) * 0.65
+        robot = _actor("robot", (-p["robot_approach_m"], p["robot_lateral_m"] * lateral),
+                       (p["robot_exit_m"], p["robot_lateral_m"] * lateral))
+        human = _actor("human_01", (p["human_start_fraction"] * lateral, -p["human_start_m"]),
+                       (p["human_goal_fraction"] * lateral, p["human_goal_m"]))
+        return robot, [human]
+
+
+def corridor_v4(card, width, interaction, trial, settings):
+    draw = _Draw(f"p1/v4|{card}|{width:g}|{interaction}|{trial}")
+    speeds = settings["human_preferred_speed_mps"]
+    speed = speeds.get(interaction, speeds["default"])
+    draw.uniform("human_speed_mps", max(0.7, speed - 0.10), min(1.3, speed + 0.10))
+    if card == "IN":
+        arm = draw.uniform("length_m", 3.5, 6.0)
+        draw.record["minimum_people"] = 1
+        draw.uniform("robot_approach_m", 1.15, min(3.8, arm - 0.35))
+        draw.uniform("robot_exit_m", 1.8, min(4.3, arm - 0.35))
+        draw.uniform("human_start_m", 2.0, arm - 0.5)
+        draw.uniform("human_goal_m", 2.0, arm - 0.5)
+        for key in ("robot_lateral_m", "human_start_fraction", "human_goal_fraction"):
+            draw.uniform(key, -1.0, 1.0)
+        draw.record["main_route_crossing_fraction"] = (
+            draw.record["robot_approach_m"] / (draw.record["robot_approach_m"] + draw.record["robot_exit_m"])
+        )
+        return JunctionV4(card, width, interaction, trial, draw.record)
+    if card == "ND":
+        delay = draw.uniform("arrival_shift_s", -1.7, 2.0)
+        draw.record["departure_delay_s"] = max(0.0, round(delay / 0.1) * 0.1)
+        draw.uniform("door_thickness_m", 0.10, 0.25)
+        draw.uniform("door_offset_y_m", -1.0, 1.0)
+        draw.record["door_rooms_m"] = [
+            [draw.uniform(f"{side}_length_m", 4.25, 7.5), draw.uniform(f"{side}_width_m", 4.2, 6.4)]
+            for side in ("left", "right")
+        ]
+        draw.uniform("robot_start_distance_m", 1.7, 3.5)
+        draw.uniform("robot_goal_distance_m", 2.1, 3.7)
+        draw.uniform("human_start_distance_m", 0.9, 2.75)
+        draw.uniform("human_goal_distance_m", 2.8, 3.9)
+        draw.record["waiting_offset_y_m"] = (-1 if draw.record["door_offset_y_m"] > 0 else 1) * draw.uniform(
+            "waiting_offset_m", 0.85, 1.5
+        )
+        draw.record["try_two_people"] = width >= 2.1 and draw.u("two_walkers") < 0.25
+    else:
+        draw.uniform("length_m", 9.2 if card == "BC" else 10.0, 15.8 if card == "BC" else 22.0)
+        draw.uniform("robot_start_shift_m", -1.15, 1.0)
+        draw.uniform("robot_goal_shift_m", -0.85, 0.8)
+        draw.uniform("human_start_shift_m", -0.5, 0.55)
+        if card == "BC":
+            draw.uniform("turn_length_m", 4.0, 6.8)
+            draw.uniform("bay_center_x_m", -3.35, -1.25)
+    return CorridorV4(card, width, interaction, trial, draw.record)
+
+
+def small_circle(trial, settings, env):
+    draw = _Draw(f"p1/v4|OS_CIRCLE|6x8|{trial}")
+    room = (6.0, draw.uniform("length_m", 7.5, 8.5))
+    n = draw.choice("people_count", (3, 3, 4, 5))
+    jitter = settings["spawn_jitter_m"]
+    start, goal, pairs = _circle(draw, n, room, {"radius_m": (2.0, 2.0), "endpoint_jitter_m": 0.5}, jitter)
+    robot = _actor("robot", start, goal)
+    humans = [_human(i, a, b, draw.uniform(f"speed_{i}_mps", 0.8, 1.12)) for i, (a, b) in enumerate(pairs)]
+    from .world_diversity import check_endpoint_spacing
+
+    people = [_actor(h["id"], a, b) for h, (a, b) in zip(humans, pairs, strict=True)]
+    check_endpoint_spacing(robot, people, env.hw_by_human([h["id"] for h in humans]), env.limits.radius_m, jitter)
+    return Candidate(case_id=f"os_circle_6x8_v4_t{trial:03d}", pattern="OS_CIRCLE", room_m=room,
+                     trial=trial, pillars_xy_m=[], robot_start=tuple(robot["initial_pose"]),
+                     robot_goal=goal, humans=humans, params={"room_id": "6x8", "room_nominal_m": [6, 8], **draw.record})
