@@ -23,7 +23,26 @@ cd "$repo"
 git fetch -q "$bundles/DynamuhSim_${short}.bundle" "+refs/heads/*:refs/remotes/bundle/*" || true
 git checkout -q --detach "$commit"
 test "$(git rev-parse HEAD)" = "$commit"
-tar -xzf "$bundles/d_env_inputs_${short}.tar.gz" -C "$repo"
+# Dataset v1 inputs (INTEGRATE): plan p1-v7 snapshot and the freeze record, checked against git.
+mkdir -p "$repo/runs/dataset_v1"
+tar -xzf "$bundles/dataset_v1_inputs_${short}.tar.gz" -C "$repo/runs/dataset_v1"
+cmp "$repo/runs/dataset_v1/inputs/dataset_v1_freeze.json" "$repo/configs/dataset/dataset_v1_freeze.json"
+python3 - "$repo" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+repo = Path(sys.argv[1])
+freeze = json.loads((repo / "configs/dataset/dataset_v1_freeze.json").read_text())
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+assert sha(repo / freeze["catalog"]["path"]) == freeze["catalog"]["file_sha256"], "catalog"
+assert sha(repo / freeze["catalog"]["manifest_path"]) == freeze["catalog"]["manifest_sha256"], "MANIFEST"
+assert sha(repo / "runs/dataset_v1/inputs/plan_p1_v7.jsonl") == freeze["plan"]["snapshot_sha256"], "plan"
+print("dataset v1 inputs match the freeze record")
+PY
 
 if [ ! -x "$venv/bin/python" ]; then
   work=$(mktemp -d /content/nav_setup.XXXXXX)

@@ -4,7 +4,7 @@
 # Steps (each logged, none stops the others): environment and EGL GPU check, ruff, the full
 # pytest suite in parallel shards (by test file, separate temp dirs; pytest-xdist is not a
 # dependency, file shards give the same parallelism), a rerun of the failed tests and
-# pytest_summary.md, catalog preflight and p1-v5 plan dry-run. The stratified
+# pytest_summary.md, catalog p1/v5 preflight and p1-v7 plan dry-run. The stratified
 # natural-run dry-run is in the Colab notebook. Writes summary.json.
 set -uo pipefail
 cd "$REPO"
@@ -53,19 +53,18 @@ if [ "${#failed[@]}" -gt 0 ]; then
 fi
 "$PY" -B scripts/colab/pytest_summary.py report "$res" "$res/pytest_summary.md"
 
-release=data/catalogs/p1/v3/catalog.json
+release=data/catalogs/p1/v5/catalog.json
 step catalog_preflight "$PY" -B - <<'PYCODE'
 import json
 from pathlib import Path
 from narrow_nav.dataset.catalog_release import verify_catalog_release
 
-meta = verify_catalog_release(Path("data/catalogs/p1/v3/catalog.json").resolve(), repo=Path.cwd())
+meta = verify_catalog_release(Path("data/catalogs/p1/v5/catalog.json").resolve(), repo=Path.cwd())
 if not meta:
-    raise SystemExit("missing D-WORLD release MANIFEST")
+    raise SystemExit("missing dataset v1 release MANIFEST")
 print(json.dumps(meta, sort_keys=True))
 PYCODE
-step plan_dry_run "$PY" -B -m scripts.dataset.plan dry-run --catalog "$release" \
-  --split-config configs/dataset/d18_splits_qa_v4.yaml --size 24000
+step plan_dry_run "$PY" -B -m scripts.dataset.plan dry-run --catalog "$release" --size 24000
 
 "$PY" - "$res" <<'PY'
 import json, re, sys
