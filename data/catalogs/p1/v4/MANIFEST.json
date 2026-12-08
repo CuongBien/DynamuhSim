@@ -1,9 +1,9 @@
 {
-  "cases": 1823,
+  "cases": 1841,
   "catalog_file": "catalog.json",
-  "catalog_file_sha256": "4f58f9b9f2b08675b8c5999a4020edbf366fc6a3bf024fc39c318cf8c6af934d",
-  "catalog_sha256": "b5316767f1ec69ee5546fb2b3d04b5f122546beb1171df96a3efa03b93efed70",
-  "command": "python -m scripts.dataset.world2_release --qualified runs/d_world2/initial_qualified.json runs/d_world2/round_1_qualified.json runs/d_world2/round_2_qualified.json --release-dir data/catalogs/p1/v4",
+  "catalog_file_sha256": "798938aeff77e994e481df3ae167b8ea1815d7a0b97aa79ef20976a057d11210",
+  "catalog_sha256": "729b83528d2842d7cb474fb6d24e9acb706e94f7636dde43c5fea06d262979b0",
+  "command": "python -m scripts.dataset.world2_release --qualified runs/d_world2/initial_qualified.json runs/d_world2/round_1_qualified.json runs/d_world2/round_2_qualified.json runs/d_world2/mg21/qualified.json --release-dir runs/d_world2/mg21/v4_stage",
   "complexity_thresholds": {
     "definitions": {
       "crossing_count": "Distinct human nominal routes intersecting the robot reference transversely and passing within 1.5 m at the same nominal time.",
@@ -31,28 +31,28 @@
           3.0
         ],
         "min_clearance_m": [
-          0.8999999999999999,
-          2.297066580836487
+          0.9000000000000004,
+          2.286395355359236
         ],
         "path_length_m": [
-          5.909116508534823,
-          7.444118138215117
+          5.925074818460777,
+          7.466319849681917
         ],
         "static_obstacle_ratio": [
           0.0,
-          0.0010633016448363816
+          0.0010491390008223558
         ]
       }
     },
     "version": "complexity_v3"
   },
   "complexity_tier_counts": {
-    "easy": 860,
+    "easy": 866,
     "hard": 478,
-    "medium": 485
+    "medium": 497
   },
   "git": {
-    "commit": "bda4c0dea32a52577afbd3a56b0c12374774c9bf",
+    "commit": "935bcf7dc638663e37257f1551a940b97cf1f28b",
     "dirty": false
   },
   "inputs": {
@@ -1150,7 +1150,7 @@
       "target": 120,
       "train_geometries": 123
     },
-    "geometry_count": 1808,
+    "geometry_count": 1826,
     "phases": [
       {
         "cells": [
@@ -1800,6 +1800,22 @@
           }
         ],
         "journal_key": "88b78b4d98316b46c3bda75102f120acb7ff4e46ee1f7878ee4d4f0cb5832cad"
+      },
+      {
+        "cells": [
+          {
+            "accepted": 18,
+            "attempt_limit": 90,
+            "attempted": 19,
+            "cell": [
+              "MG",
+              2.1,
+              ""
+            ],
+            "target": 18
+          }
+        ],
+        "journal_key": "d86784e0a187e283555cfd65271de16e2ad3eb79e3b93e1dc7aa3708bd0db526"
       }
     ],
     "split_config_sha256": "93f7ad138331bd1296c9eab40c79a9f3c0d37b8d172cbd4bdc4f6f5e0b1ffd5b"

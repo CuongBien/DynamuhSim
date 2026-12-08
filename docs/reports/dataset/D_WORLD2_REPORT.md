@@ -2,7 +2,7 @@
 
 Commit gốc `adafdf7a2faef484bd8167d2c0ce6778f6d4938f`. Qualification chạy trong worktree riêng trên nhánh `feat/d-world-2`, với tối đa 10 tiến trình `spawn` và 4 GiB không gian địa chỉ mỗi worker. BLAS và OpenMP dùng một thread, không dùng DISPLAY hoặc WAYLAND_DISPLAY. Venv và journal của D-WORLD được đọc từ checkout gốc. Mọi journal D-WORLD-2 được ghi dưới `runs/d_world2/`.
 
-Catalog `p1/v4` có **1.823 case và 1.808 hình học duy nhất**, tăng 538 case và 538 hình học so với `p1/v3`. SHA-256 của cả ba catalog v1–v3 và MANIFEST giữ nguyên. Plan `p1-v6` giữ 10.000 family train, 500 val ID, 500 test ID và 1.000 test OOD, trong đó mỗi trục OOD có 500 family. NC là **2.295/12.000 (19,125%)**. [Catalog](../../../data/catalogs/p1/v4/catalog.json) · [MANIFEST](../../../data/catalogs/p1/v4/MANIFEST.json) · [Sổ quyết định 3e](../../research/RESEARCHER_DECISION_REGISTER.md#3e-d-world-2--phạm-vi-dataset-v1--2026-12-08)
+Catalog **p1/v4** có **1.841 case và 1.826 hình học duy nhất**, tăng 556 case và hình học so với p1/v3. Bản cập nhật MG giữ nguyên payload của 1.823 case và 1.808 layout của p1/v4 trước sửa. SHA-256 của cả ba catalog v1–v3 và MANIFEST giữ nguyên. Plan p1-v6 giữ 10.000 family train, 500 val ID, 500 test ID và 1.000 test OOD, với 500 family mỗi trục OOD. NC là **2.295/12.000 (19,125%)**. [Catalog](../../../data/catalogs/p1/v4/catalog.json) · [MANIFEST](../../../data/catalogs/p1/v4/MANIFEST.json) · [Sổ quyết định 3e](../../research/RESEARCHER_DECISION_REGISTER.md#3e-d-world-2--phạm-vi-dataset-v1--2026-12-08)
 
 ## Ước lượng trước khi chạy
 
@@ -31,69 +31,86 @@ Catalog `p1/v4` có **1.823 case và 1.808 hình học duy nhất**, tăng 538 c
 | Bù hình học vòng 1 | 383 case, trần 1.915 lượt, 134–306 phút | 876 | 358 | 518 | 60,65 phút | 665,2 MiB |
 | Bù hình học vòng 2 | 25 case, trần 125 lượt, 9–20 phút | 68 | 23 | 45 | 6,55 phút | 531,3 MiB |
 | Rà vòng 3 | 0 lượt theo ngân sách còn lại | 0 | 0 | 0 | Tính lại plan nháp | — |
+| Sửa MG 2,10 m | 18 case, trần 90 lượt | 19 | 18 | 1 | 8,09 phút | 510,6 MiB |
 
-Tổng số của ba pha tạo release là **1.289 lượt, 538 case đạt và 751 case loại**. Lô thử dùng chung cache với pha đầu. Tổng thời gian theo các mốc log là khoảng 107 phút, gồm lô thử và lượt trước resume. Môi trường dùng CPython 3.12.3, MuJoCo 4.0.0, Shapely 2.2.0 và JuPedSim 1.4.2+task04u. Journal cũ khớp nguyên 332 case P0 và 399 case P1 kế thừa. Khi sửa tâm giao lộ và nhóm CONVERGE, hai witness FP/OS_CIRCLE mẫu biên dịch lại trùng JSON sau khi bỏ số đo RSS. Tiếp tục từ cache FP/OS_CIRCLE và chạy lại ứng viên IN/CONVERGE đã đổi.
+Tổng số của bốn pha tạo bản v4 cuối là **1.308 lượt, 556 case đạt và 752 case loại**. Lô thử dùng chung cache với pha đầu. Ba pha đầu dùng khoảng 107 phút theo log, gồm lô thử và lượt trước resume. Môi trường dùng CPython 3.12.3, MuJoCo 4.0.0, Shapely 2.2.0 và JuPedSim 1.4.2+task04u. Journal D-WORLD cũ khớp nguyên 332 case P0 và 399 case P1 kế thừa. Lượt MG tái sử dụng ba tệp qualification đã khóa để bảo toàn case, bằng chứng và danh sách hình học cần khử trùng.
 
 | Hạng mục | Kết quả cuối |
 | --- | --- |
 | Trần train | Đạt ở cả bảy card. TB cao nhất là 11,81 ở BC, max toàn plan là 40. |
-| Ô thiếu train | BC 1,20 m có 6 hình học train so với mục tiêu 10, thêm 3/40 ứng viên và 37 lượt thiếu witness. MG 2,10 m có 6 so với mục tiêu 12, thêm 0/90, gồm 87 lượt thiếu khoảng cách endpoint và 3 lượt thiếu witness. Chuyển 45 và 116 family tương ứng sang bề rộng kề. |
+| Ô thiếu train | BC 1,20 m có 6 hình học train so với mục tiêu 10, thêm 3/40 ứng viên và 37 lượt thiếu witness. Chuyển 45 family BC sang 1,50 m. Ô MG 2,10 m có 24 hình học train so với mục tiêu 12. Quota MG 2,10 m được cấp đủ tại ô. |
 | IN | Bù 20 hình học. Mỗi bề rộng có 8 biến thể từ D-WORLD và D-WORLD-2 cộng 1 case kế thừa. Chỉ ở trục card của test OOD. |
 | OS_CIRCLE 6 × 8 m | Đạt 15 case sau đủ 80 lượt cho mục tiêu thiết kế 16. Loại phần thiếu khỏi dataset v1 vì 54 lượt trượt khoảng cách endpoint và 11 lượt thiếu witness. |
 | OS_CONVERGE | Mỗi phòng 8 × 10 và 10 × 12 m thêm đúng một case có witness và replay NC đạt. |
 | FP | Đạt 141 hình học, gồm 120 ngã T/phòng, 11 góc L và 10 cửa/phòng. Có 123 hình học train và nhận 1.429 family train, 72 family trong mỗi val ID, test ID và trục SFM của test OOD. |
-| Độ phức tạp | Tính lại năm yếu tố cho 1.823 case. Q1/Q2 của `crossing_count` là 0/1 và của `static_obstacle_ratio` là 0/0,0010633. |
+| Độ phức tạp | Tính lại năm yếu tố cho 1.841 case. Q1/Q2 của crossing_count là 0/1 và của static_obstacle_ratio là 0/0,0010491. |
 | Loại khỏi dataset v1 | Approaching, Accompanying, bottleneck xếp hàng, nhiễu tham số kiểu HuNavSim 2.0, OS_MIRROR và lật ảnh train nhận 0 case hoặc phép biến đổi mới. Các lý do khóa trong quyết định 3e. |
+
+### Bù hình học MG 2,10 m
+
+Lượt bù cũ đạt 0/90, gồm 87 lượt trượt khoảng cách đích của human_03 và human_04 và 3 lượt thiếu witness. Hai đích cách 0,75 m, thấp hơn yêu cầu khoảng 0,764 m của cặp nhân vật đó. Bộ sinh riêng của ô 2,10 m giữ hai làn D13-A và xếp từng hướng theo hàng dọc. Khoảng cách tại điểm đầu và đích chừa tổng bán bề rộng hai người, 0,10 m biên và hai lần bán kính jitter. Cổng E1 xét đúng những người cùng chiếm mặt cắt. Khi đội hình bốn người không đạt, bộ sinh thử lại số người nhỏ hơn trong khoảng 2–4 theo hash. Các cổng E0–E2, replay NC và B4 áp như các pha trước.
+
+Chỉ chạy lại ô MG 2,10 m và đạt **18/19** trong ngân sách 90 lượt (6 case 2 người, 7 case 3 người, 5 case 4 người). Một ứng viên bị loại vì gần trùng hình học (`near_duplicate`). Lô cuối đã tính trước hai ứng viên xếp sau mốc đủ 18 case. Replay NC của cả 18 case có 0 bước con bị guard chặn. Ba cặp case với CSM bị loại theo B4 vì chạm ngưỡng guard.
+
+| Chỉ số | Trước sửa | Sau sửa |
+| --- | ---: | ---: |
+| Hình học MG 2,10 m trong catalog | 9 | 27 |
+| Hình học MG 2,10 m có family train | 6 | 24 |
+| Family train ở MG 2,10 m | 240 | 356 |
+| Family chuyển từ MG 2,10 m sang 2,40 m | 116 | 0 |
+| TB / max family mỗi hình học trong ô MG 2,10 m | 40,00 / 40 | 14,83 / 15 |
+| TB / max family mỗi hình học của cả card MG train | 11,62 / 40 | 10,13 / 15 |
 
 ### Giới hạn novelty đo được
 
-Ở các cohort thực sự có family, 35/70 hình học val ID và 27/66 hình học test ID có max IoU ≤0,85. FA, FP, MG, ND và OT đạt ít nhất một nửa ở mỗi split. BC đạt 0/5 ở cả hai split. Trong 136 hình học BC, quota và trần trung bình buộc tối thiểu 120 hình học vào train. Một hình học eval chỉ có thể thấp hơn hoặc bằng 0,85 nếu có tối đa 15 láng giềng trên ngưỡng trong toàn card. Chỉ 2 hình học thỏa điều kiện cần này, trong khi hai cohort BC hiện có cần tổng ít nhất 6 hình học đạt. OS đạt 7/32 ở val ID và 4/28 ở test ID. Với train đã cấp, 17/24 ô OS thiếu ứng viên có max IoU ≤0,85, kể cả khi đối chiếu toàn bộ case trong ô với train cùng card. Các quota eval giữ nguyên.
+Trong các hình học thực sự có family, 34/70 ở val ID và 28/66 ở test ID có max IoU ≤ 0,85. BC đạt 0/5 ở cả hai split ID. OS đạt 6/32 ở val ID và 3/28 ở test ID. Danh sách case đủ điều kiện mới dẫn đến tính lại seed gán split. So với v4 trước sửa, số hình học OS đạt ngưỡng giảm từ 7 xuống 6 ở val ID và từ 4 xuống 3 ở test ID. MG đạt 3/4 ở mỗi split ID và các quota eval giữ nguyên. Trong 136 hình học BC, quota và trần trung bình buộc ít nhất 120 hình học vào train. Chỉ 2 hình học có tối đa 15 láng giềng trên ngưỡng IoU trong toàn card, là điều kiện cần để một hình học BC đạt ngưỡng khi vào eval. Hai cohort BC hiện cần tổng ít nhất 6 hình học đạt. Bảng novelty bên dưới ghi phân bố theo card.
 
 ## Kiểm chứng và lệnh tái lập
 
-Bộ `tests/dataset` chạy theo sáu shard và đạt **194 test, 0 lỗi, 0 skip**. Lượt kiểm tra đầu bắt được lỗi lấy lại thứ tự trước chuyển quota khi dựng tập train lồng nhau. Sau khi cố định thứ tự theo slot đã lập, cổng kiểm chứng xác nhận cả ba prefix và lịch của mọi split. `ruff check --no-cache .` đạt. Hai bản dựng cuối với `PYTHONHASHSEED=31` và `98` khớp từng byte. Catalog chính thức có cùng byte và MANIFEST ghi cây sạch. SHA-256 của tệp catalog là `4f58f9b9f2b08675b8c5999a4020edbf366fc6a3bf024fc39c318cf8c6af934d`.
+Bộ `tests/dataset` chạy theo sáu shard và đạt **195 test, 0 lỗi, 0 skip**. Lệnh gốc và kết quả JUnit nằm tại `runs/d_world2/mg21/verify_installed.sh` và `runs/d_world2/mg21/pytest/`. Kiểm thử MG 2,10 m xác nhận khoảng cách sau jitter và khả năng giảm số người khi đội hình vượt cổng E1. Lệnh `ruff check --no-cache .` đạt. Hai bản dựng v4 với `PYTHONHASHSEED` 31 và 98 khớp từng byte. SHA-256 của catalog là `798938aeff77e994e481df3ae167b8ea1815d7a0b97aa79ef20976a057d11210`. MANIFEST ghi commit nguồn tại thời điểm worktree sạch.
 
-Các lệnh `dry-run`, `build` và `inspect` đều đạt. Snapshot `runs/d_world2/plan_p1_v6.jsonl` có **24.000 bản ghi** và thêm một dòng header. `inspect` kiểm đúng số lượng, định danh plan `ac993d0bcd1b1717f86ac0dfda760a1be8a5e072b7b151cf019c9009938fa920` và cùng header với `dry-run`. Smoke `prepare_episode` biên dịch đúng geometry hash và roster từ bảy bản ghi thật, gồm ba recipe FP, IN, ND, OS_CIRCLE 6 × 8 và OS_CONVERGE.
+Cả ba lệnh dry-run, build và inspect đều đạt. Snapshot `runs/d_world2/plan_p1_v6.jsonl` có **24.000 bản ghi** và một dòng header. Ba lệnh xác nhận cùng header và plan ID `ddee5f17b3dc861e49c3a216e239a415a3b0177e17bc1592ec1243183e28f6b9`.
 
-Các lệnh bên dưới chạy từ worktree D-WORLD-2. Đường dẫn venv tuyệt đối giữ đúng môi trường gốc và `PYTHONPATH` ưu tiên mã của worktree.
+Chạy khối đầu trong một checkout sạch của commit nguồn ghi trong MANIFEST. Biến `release_worktree` trỏ tới worktree chứa catalog v4 đã kiểm chứng. Lệnh qualify kiểm tra khả năng tiếp tục từ journal và ghi kết quả vào thư mục riêng. Lệnh dựng dùng bốn tệp qualification của lần phát hành để tái lập byte.
 
 ```bash
 dw_python=/home/haduckien/nav_ws/runs/d_world_venv/bin/python
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 unset DISPLAY WAYLAND_DISPLAY
-work=runs/d_world2
-
+release_worktree=/home/haduckien/.codex/worktrees/d-world-2/nav_ws
+work="$release_worktree/runs/d_world2"
+out=$(mktemp -d "$work/repro_mg21.XXXXXX")
+prior=("$work/initial_qualified.json" "$work/round_1_qualified.json" "$work/round_2_qualified.json")
+printf '%s\n' '[[["MG",2.1,""],18,90]]' > "$out/targets.json"
 "$dw_python" -m scripts.dataset.world2_qualify --work-dir "$work" --workers 10 \
-  --batch-ranks 2 --output "$work/initial_qualified.json"
-stages=("$work/initial_qualified.json")
-for n in 1 2; do
-  "$dw_python" -m scripts.dataset.world2_release --qualified "${stages[@]}" \
-    --draft "$work/round_${n}_targets.json"
-  "$dw_python" -m scripts.dataset.world2_qualify --work-dir "$work" --workers 10 \
-    --batch-ranks 2 --targets "$work/round_${n}_targets.json" \
-    --prior "${stages[@]}" --output "$work/round_${n}_qualified.json"
-  stages+=("$work/round_${n}_qualified.json")
-done
-PYTHONHASHSEED=31 "$dw_python" -m scripts.dataset.world2_release \
-  --qualified "${stages[@]}" --preview "$work/v4_verified.json"
-PYTHONHASHSEED=98 "$dw_python" -m scripts.dataset.world2_release \
-  --qualified "${stages[@]}" --preview "$work/v4_verified_repeat.json"
-cmp "$work/v4_verified.json" "$work/v4_verified_repeat.json"
+  --batch-ranks 3 --targets "$out/targets.json" --prior "${prior[@]}" \
+  --output "$out/qualified.json"
 
-D_WORLD2_TEST_CATALOG="$work/v4_verified.json" "$dw_python" -m pytest -q tests/dataset
-"$dw_python" -m scripts.dataset.world2_release --qualified "${stages[@]}" \
-  --release-dir data/catalogs/p1/v4
-catalog=data/catalogs/p1/v4/catalog.json
-"$dw_python" -m scripts.dataset.plan dry-run --catalog "$catalog" --size 24000
-"$dw_python" -m scripts.dataset.plan build --catalog "$catalog" --size 24000 \
-  --output "$work/plan_p1_v6.jsonl"
-"$dw_python" -m scripts.dataset.plan inspect --catalog "$catalog" \
-  --snapshot "$work/plan_p1_v6.jsonl"
-"$dw_python" -m scripts.dataset.world2_report --catalog "$catalog" --out "$work/report_tables.md"
+stages=("${prior[@]}" "$work/mg21/qualified.json")
+for seed in 31 98; do
+  PYTHONHASHSEED="$seed" "$dw_python" -m scripts.dataset.world2_release \
+    --qualified "${stages[@]}" --preview "$out/v4_seed_$seed.json"
+done
+cmp "$out/v4_seed_31.json" "$out/v4_seed_98.json"
+cmp "$out/v4_seed_31.json" "$release_worktree/data/catalogs/p1/v4/catalog.json"
 ```
 
-Đối chiếu từng byte dùng ba tệp qualification đã khóa của lần phát hành. Các lần qualification mới ghi fingerprint của mã và phiên bản môi trường tại thời điểm chạy.
+Kiểm chứng trên catalog và MANIFEST đã đặt tại đường dẫn chính thức.
+
+```bash
+cd "$release_worktree"
+export PYTHONPATH="$PWD/src:$PWD"
+catalog=data/catalogs/p1/v4/catalog.json
+"$dw_python" -m pytest -q tests/dataset
+/home/haduckien/nav_ws/.venv/bin/ruff check --no-cache .
+"$dw_python" -m scripts.dataset.plan dry-run --catalog "$catalog" --size 24000
+"$dw_python" -m scripts.dataset.plan build --catalog "$catalog" --size 24000 \
+  --output "$out/plan_p1_v6.jsonl"
+"$dw_python" -m scripts.dataset.plan inspect --catalog "$catalog" \
+  --snapshot "$out/plan_p1_v6.jsonl"
+"$dw_python" -m scripts.dataset.world2_report --catalog "$catalog" --out "$out/report_tables.md"
+```
 
 ## Hình học theo card
 
@@ -103,7 +120,7 @@ catalog=data/catalogs/p1/v4/catalog.json
 | FA | 93 → 147 | 69 → 123 | 8 → 8 | 8 → 8 | 8 → 8 |
 | FP | 0 → 141 | 0 → 123 | 0 → 6 | 0 → 6 | 0 → 6 |
 | IN | 34 → 54 | 0 → 0 | 0 → 0 | 0 → 0 | 34 → 54 |
-| MG | 57 → 135 | 45 → 123 | 4 → 4 | 4 → 4 | 4 → 4 |
+| MG | 57 → 153 | 45 → 141 | 4 → 4 | 4 → 4 | 4 → 4 |
 | ND | 54 → 141 | 36 → 123 | 6 → 6 | 6 → 6 | 6 → 6 |
 | OS | 888 → 905 | 811 → 803 | 17 → 32 | 17 → 28 | 26 → 27 |
 | OT | 102 → 149 | 75 → 122 | 9 → 9 | 9 → 9 | 9 → 9 |
@@ -139,7 +156,7 @@ catalog=data/catalogs/p1/v4/catalog.json
 | IN | 1.7 |  | 7 → 9 | 0 → 0 | 0 → 0 | 0 → 0 | 7 → 9 |
 | IN | 1.9 |  | 6 → 9 | 0 → 0 | 0 → 0 | 0 → 0 | 6 → 9 |
 | IN | 2.1 |  | 6 → 9 | 0 → 0 | 0 → 0 | 0 → 0 | 6 → 9 |
-| MG | 2.1 |  | 9 → 9 | 6 → 6 | 1 → 1 | 1 → 1 | 1 → 1 |
+| MG | 2.1 |  | 9 → 27 | 6 → 24 | 1 → 1 | 1 → 1 | 1 → 1 |
 | MG | 2.4 |  | 16 → 40 | 13 → 37 | 1 → 1 | 1 → 1 | 1 → 1 |
 | MG | 3.0 |  | 16 → 46 | 13 → 43 | 1 → 1 | 1 → 1 | 1 → 1 |
 | MG | 3.6 |  | 16 → 40 | 13 → 37 | 1 → 1 | 1 → 1 | 1 → 1 |
@@ -202,7 +219,7 @@ catalog=data/catalogs/p1/v4/catalog.json
 | IN | test_ood | 14.71 / 21 | 9.26 / 10 | 100/500 (20.00%) | 100/500 (20.00%) |
 | MG | test_id | 21.00 / 23 | 17.75 / 20 | 17/84 (20.24%) | 14/71 (19.72%) |
 | MG | test_ood | 21.00 / 21 | 17.75 / 18 | 0/84 (0.00%) | 0/71 (0.00%) |
-| MG | train | 37.00 / 112 | 11.62 / 40 | 333/1665 (20.00%) | 286/1429 (20.01%) |
+| MG | train | 37.00 / 112 | 10.13 / 15 | 333/1665 (20.00%) | 286/1429 (20.01%) |
 | MG | val_id | 21.00 / 23 | 17.75 / 20 | 17/84 (20.24%) | 14/71 (19.72%) |
 | ND | test_id | 13.33 / 21 | 11.83 / 14 | 17/80 (21.25%) | 14/71 (19.72%) |
 | ND | test_ood | 14.00 / 15 | 11.83 / 12 | 0/84 (0.00%) | 0/71 (0.00%) |
@@ -229,16 +246,6 @@ catalog=data/catalogs/p1/v4/catalog.json
 | BC | 1.2 |  | 1.5 |  | orca | H2 | 5 |
 | BC | 1.2 |  | 1.5 |  | orca | H3 | 4 |
 | BC | 1.2 |  | 1.5 |  | scripted_noncoop | NC | 9 |
-| MG | 2.1 |  | 2.4 |  | avm_jupedsim | H1 | 8 |
-| MG | 2.1 |  | 2.4 |  | avm_jupedsim | H2 | 8 |
-| MG | 2.1 |  | 2.4 |  | avm_jupedsim | H3 | 7 |
-| MG | 2.1 |  | 2.4 |  | csm_jupedsim | H1 | 18 |
-| MG | 2.1 |  | 2.4 |  | csm_jupedsim | H2 | 18 |
-| MG | 2.1 |  | 2.4 |  | csm_jupedsim | H3 | 19 |
-| MG | 2.1 |  | 2.4 |  | orca | H1 | 7 |
-| MG | 2.1 |  | 2.4 |  | orca | H2 | 7 |
-| MG | 2.1 |  | 2.4 |  | orca | H3 | 8 |
-| MG | 2.1 |  | 2.4 |  | scripted_noncoop | NC | 16 |
 
 ## FP và qualification
 
@@ -313,6 +320,7 @@ catalog=data/catalogs/p1/v4/catalog.json
 | 3 | MG | 2.4 |  | 11 | 6 | 6 | corridor_below_multi_min 1, no_witness 4 |
 | 3 | MG | 3.0 |  | 18 | 6 | 6 | near_duplicate 5, no_witness 7 |
 | 3 | MG | 3.6 |  | 13 | 6 | 6 | near_duplicate 2, no_witness 5 |
+| 4 | MG | 2.1 |  | 19 | 18 | 18 | near_duplicate 1 |
 
 | Lý do loại case | Số lượt |
 | --- | --- |
@@ -322,12 +330,12 @@ catalog=data/catalogs/p1/v4/catalog.json
 | floorplan_reference_length | 10 |
 | invalid_geometry_or_roster | 5 |
 | nc_replay_not_qualified | 52 |
-| near_duplicate | 43 |
+| near_duplicate | 44 |
 | no_witness | 422 |
 
 | Backend | Lý do loại cặp | Số cặp |
 | --- | --- | --- |
-| csm_jupedsim | guard | 24 |
+| csm_jupedsim | guard | 27 |
 | csm_jupedsim | replay_simulation_error | 1 |
 | orca | guard | 1 |
 | sfm_jupedsim | guard | 7 |
@@ -335,46 +343,46 @@ catalog=data/catalogs/p1/v4/catalog.json
 
 ## Novelty và thẻ độ phức tạp
 
-Catalog ghi IoU cho 259 hình học được gán eval, gồm 4 hình học không có family trong plan.
+Catalog ghi IoU cho 260 hình học được gán eval, gồm 5 hình học không có family trong plan.
 
 | Phần eval | Card | Hình học | Thiếu train cùng card | ≤0,85 | >0,85 | % đạt | min / P25 / P50 / P75 / P95 / max |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| test_id | BC | 5 | 0 | 0 | 5 | 0.0% | 0.930 / 0.937 / 0.938 / 0.941 / 0.952 / 0.955 |
-| test_id | FA | 8 | 0 | 6 | 2 | 75.0% | 0.710 / 0.756 / 0.806 / 0.856 / 0.910 / 0.921 |
-| test_id | FP | 6 | 0 | 3 | 3 | 50.0% | 0.807 / 0.818 / 0.847 / 0.859 / 0.870 / 0.873 |
-| test_id | MG | 4 | 0 | 3 | 1 | 75.0% | 0.800 / 0.812 / 0.819 / 0.852 / 0.924 / 0.942 |
-| test_id | ND | 6 | 0 | 6 | 0 | 100.0% | 0.431 / 0.477 / 0.583 / 0.597 / 0.639 / 0.652 |
-| test_id | OS | 28 | 0 | 4 | 24 | 14.3% | 0.547 / 0.934 / 0.952 / 0.969 / 1.000 / 1.000 |
-| test_id | OT | 9 | 0 | 5 | 4 | 55.6% | 0.696 / 0.773 / 0.815 / 0.898 / 0.930 / 0.939 |
-| test_ood_backend | BC | 5 | 0 | 0 | 5 | 0.0% | 0.950 / 0.952 / 0.954 / 0.958 / 0.963 / 0.964 |
-| test_ood_backend | FA | 8 | 0 | 1 | 7 | 12.5% | 0.850 / 0.898 / 0.926 / 1.000 / 1.000 / 1.000 |
-| test_ood_backend | FP | 6 | 0 | 0 | 6 | 0.0% | 0.874 / 0.883 / 0.895 / 0.923 / 0.930 / 0.931 |
-| test_ood_backend | MG | 4 | 0 | 0 | 4 | 0.0% | 0.935 / 0.984 / 1.000 / 1.000 / 1.000 / 1.000 |
-| test_ood_backend | ND | 6 | 0 | 5 | 1 | 83.3% | 0.622 / 0.661 / 0.675 / 0.791 / 0.881 / 0.899 |
-| test_ood_backend | OS | 27 | 0 | 3 | 24 | 11.1% | 0.564 / 0.948 / 0.969 / 1.000 / 1.000 / 1.000 |
-| test_ood_backend | OT | 9 | 0 | 2 | 7 | 22.2% | 0.771 / 0.896 / 0.917 / 1.000 / 1.000 / 1.000 |
+| test_id | BC | 5 | 0 | 0 | 5 | 0.0% | 0.930 / 0.935 / 0.937 / 0.941 / 0.952 / 0.954 |
+| test_id | FA | 8 | 0 | 6 | 2 | 75.0% | 0.627 / 0.725 / 0.806 / 0.856 / 0.910 / 0.921 |
+| test_id | FP | 6 | 0 | 3 | 3 | 50.0% | 0.811 / 0.829 / 0.847 / 0.859 / 0.870 / 0.873 |
+| test_id | MG | 4 | 0 | 3 | 1 | 75.0% | 0.800 / 0.812 / 0.819 / 0.833 / 0.857 / 0.864 |
+| test_id | ND | 6 | 0 | 6 | 0 | 100.0% | 0.431 / 0.477 / 0.579 / 0.595 / 0.639 / 0.652 |
+| test_id | OS | 28 | 0 | 3 | 25 | 10.7% | 0.547 / 0.933 / 0.952 / 0.969 / 1.000 / 1.000 |
+| test_id | OT | 9 | 0 | 7 | 2 | 77.8% | 0.684 / 0.696 / 0.773 / 0.815 / 0.921 / 0.939 |
+| test_ood_backend | BC | 5 | 0 | 0 | 5 | 0.0% | 0.952 / 0.954 / 0.970 / 0.976 / 0.985 / 0.987 |
+| test_ood_backend | FA | 8 | 0 | 2 | 6 | 25.0% | 0.844 / 0.907 / 1.000 / 1.000 / 1.000 / 1.000 |
+| test_ood_backend | FP | 6 | 0 | 0 | 6 | 0.0% | 0.888 / 0.899 / 0.914 / 0.922 / 0.942 / 0.948 |
+| test_ood_backend | MG | 4 | 0 | 0 | 4 | 0.0% | 0.886 / 0.891 / 0.946 / 1.000 / 1.000 / 1.000 |
+| test_ood_backend | ND | 6 | 0 | 6 | 0 | 100.0% | 0.670 / 0.691 / 0.714 / 0.720 / 0.725 / 0.726 |
+| test_ood_backend | OS | 27 | 0 | 3 | 24 | 11.1% | 0.564 / 0.960 / 0.983 / 1.000 / 1.000 / 1.000 |
+| test_ood_backend | OT | 9 | 0 | 3 | 6 | 33.3% | 0.803 / 0.812 / 0.907 / 0.976 / 1.000 / 1.000 |
 | test_ood_scenario_card | IN | 54 | 54 | 0 | 0 | — |  |
 | val_id | BC | 5 | 0 | 0 | 5 | 0.0% | 0.862 / 0.901 / 0.927 / 0.929 / 0.949 / 0.954 |
-| val_id | FA | 8 | 0 | 7 | 1 | 87.5% | 0.512 / 0.662 / 0.707 / 0.755 / 0.860 / 0.909 |
+| val_id | FA | 8 | 0 | 7 | 1 | 87.5% | 0.512 / 0.669 / 0.699 / 0.718 / 0.853 / 0.909 |
 | val_id | FP | 6 | 0 | 5 | 1 | 83.3% | 0.780 / 0.797 / 0.822 / 0.839 / 0.849 / 0.852 |
-| val_id | MG | 4 | 0 | 3 | 1 | 75.0% | 0.776 / 0.786 / 0.799 / 0.841 / 0.921 / 0.940 |
-| val_id | ND | 6 | 0 | 6 | 0 | 100.0% | 0.387 / 0.430 / 0.508 / 0.581 / 0.592 / 0.595 |
-| val_id | OS | 32 | 0 | 7 | 25 | 21.9% | 0.534 / 0.925 / 0.936 / 0.958 / 0.993 / 1.000 |
-| val_id | OT | 9 | 0 | 7 | 2 | 77.8% | 0.546 / 0.689 / 0.707 / 0.786 / 0.887 / 0.890 |
+| val_id | MG | 4 | 0 | 3 | 1 | 75.0% | 0.776 / 0.786 / 0.799 / 0.819 / 0.844 / 0.851 |
+| val_id | ND | 6 | 0 | 6 | 0 | 100.0% | 0.427 / 0.440 / 0.500 / 0.576 / 0.592 / 0.595 |
+| val_id | OS | 32 | 0 | 6 | 26 | 18.8% | 0.534 / 0.925 / 0.936 / 0.957 / 0.988 / 1.000 |
+| val_id | OT | 9 | 0 | 7 | 2 | 77.8% | 0.610 / 0.680 / 0.720 / 0.793 / 0.887 / 0.890 |
 
 | Phạm vi | easy | medium | hard |
 | --- | --- | --- | --- |
-| catalog (case) | 860 | 485 | 478 |
-| train (family) | 7323 | 1971 | 706 |
-| val_id (family) | 343 | 96 | 61 |
-| test_id (family) | 348 | 112 | 40 |
-| test_ood (family) | 836 | 127 | 37 |
+| catalog (case) | 866 | 497 | 478 |
+| train (family) | 7212 | 2076 | 712 |
+| val_id (family) | 346 | 93 | 61 |
+| test_id (family) | 366 | 89 | 45 |
+| test_ood (family) | 845 | 121 | 34 |
 
 | Yếu tố | Q1 | Q2 |
 | --- | --- | --- |
 | crossing_count | 0.0 | 1.0 |
 | humans_near_path | 1.0 | 3.0 |
-| min_clearance_m | 0.8999999999999999 | 2.297066580836487 |
-| path_length_m | 5.909116508534823 | 7.444118138215117 |
-| static_obstacle_ratio | 0.0 | 0.0010633016448363816 |
+| min_clearance_m | 0.9000000000000004 | 2.286395355359236 |
+| path_length_m | 5.925074818460777 | 7.466319849681917 |
+| static_obstacle_ratio | 0.0 | 0.0010491390008223558 |
 | score | 3.0 | 5.0 |
