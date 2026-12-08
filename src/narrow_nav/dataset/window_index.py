@@ -22,7 +22,7 @@ class WindowIndex:
 
     def _metadata(self):
         stable_scope = {key: self.store.plan.scope[key] for key in ("plan_id", "catalog_sha256")}
-        return json.dumps({"schema_version": 1, "scope": stable_scope, "window_spec": asdict(self.spec)},
+        return json.dumps({"schema_version": 1, "scope": stable_scope, "window_spec": asdict(self.spec), "window_spec_sha256": self.spec.digest},
                           sort_keys=True)
 
     def _rows(self, family, descriptor):
@@ -96,7 +96,7 @@ class WindowIndex:
             query = """SELECT row FROM windows WHERE (part != 'train' OR family_index <= ?)
                        AND (? IS NULL OR part = ?)
                        AND (? IS NULL OR (json_extract(row, '$.branch_file') IS NOT NULL) = ?)
-                       ORDER BY family_index, anchor_ns, id"""
+                       ORDER BY family_index, anchor_ns, json_extract(row, '$.branch_file'), id"""
             for (encoded,) in db.execute(query, (limit, split, split, interventional, interventional)):
                 yield json.loads(encoded)
 
@@ -132,7 +132,7 @@ class WindowIndex:
         rows = list(self.rows(train_size=train_size))
         revision = {
             "schema_version": 1, "scope": self.store.plan.scope,
-            "window_spec": asdict(self.spec), "train_size": train_size,
+            "window_spec": asdict(self.spec), "window_spec_sha256": self.spec.digest, "train_size": train_size,
             "windows_by_split": dict(Counter(row["split"] for row in rows)),
             "members": [{k: row[k] for k in ("window_id", "split", "family_id", "content_sha256")} for row in rows],
         }

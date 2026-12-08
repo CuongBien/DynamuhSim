@@ -15,7 +15,13 @@ from narrow_nav.perception.calibration import build_mecanum_calibration
 from narrow_nav.perception.policy_view import PolicyObservationReader
 from narrow_nav.perception.synchronizer import CausalSensorSynchronizer
 from narrow_nav.perception.tracker import SensorHumanTracker, TrackerConfig
-from narrow_nav.simulation.world_builder import build_world
+from narrow_nav.simulation.depth_config import DepthOutputConfig, depth_from_config
+from narrow_nav.simulation.lidar_config import lidar_from_config
+from narrow_nav.simulation.proprioception_config import (
+    imu_from_config,
+    odometry_from_config,
+    wheel_encoder_from_config,
+)
 from narrow_nav.simulation.world_geometry import (
     Circle,
     Rectangle,
@@ -24,6 +30,7 @@ from narrow_nav.simulation.world_geometry import (
 )
 
 from .action_branching import _default_sync_specs
+from .collection_plan import file_sha256
 from .episode_archive import EpisodeObservations, iter_jsonl, read_json
 from .ground_truth import load_gt_primitives_config, rasterize_gt_bev
 from .m1_targets import build_m1_human_trajectory_target
@@ -55,7 +62,9 @@ class WindowSpec:
 
     @property
     def digest(self):
-        return fingerprint(asdict(self))
+        configs = ("dataset/rgbd_preprocessing_v1.yaml", "dataset/gt_primitives_v1.yaml",
+                   "perception/sync_tracking_v1.yaml")
+        return fingerprint((asdict(self), {path: file_sha256(CONFIG_ROOT / path) for path in configs}))
 
 
 def intervention_records(run):
@@ -65,24 +74,25 @@ def intervention_records(run):
                 yield path.name, ordinal, branch
 
 
+def _interval_command(actions, start, stop, field):
+    velocity = np.zeros(3)
+    covered = 0
+    for row in actions:
+        overlap = min(row["end_time_ns"], stop) - max(row["start_time_ns"], start)
+        if overlap > 0:
+            twist = row[field]["robot"]["velocity"]
+            velocity += overlap * np.array([twist["linear_x"], twist["linear_y"], twist["angular_z"]])
+            covered += overlap
+        if row["end_time_ns"] >= stop:
+            break
+    if covered != stop - start:
+        raise ValueError(f"missing native {field} action for a valid window interval")
+    return velocity / covered
+
+
 def _history_commands(run, times):
     actions = list(iter_jsonl(run / "actions.jsonl"))
-    out = []
-    for start, stop in pairwise(times):
-        uv = np.zeros(3)
-        covered = 0
-        for row in actions:
-            overlap = min(row["end_time_ns"], stop) - max(row["start_time_ns"], start)
-            if overlap > 0:
-                velocity = row["limited"]["robot"]["velocity"]
-                uv += overlap * np.array([velocity["linear_x"], velocity["linear_y"], velocity["angular_z"]])
-                covered += overlap
-            if row["end_time_ns"] >= stop:
-                break
-        if covered != stop - start:
-            raise ValueError("missing historical native action")
-        out.append(uv / covered)
-    return np.stack(out)
+    return np.stack([_interval_command(actions, start, stop, "limited") for start, stop in pairwise(times)])
 
 
 def load_inputs(run: Path, anchor_ns: int, spec: WindowSpec) -> dict:
@@ -96,10 +106,9 @@ def load_inputs(run: Path, anchor_ns: int, spec: WindowSpec) -> dict:
     pending = {sid: next(iterator, None) for sid, iterator in streams.items()}
     scene = archive.scene()
     cfg = OmegaConf.load(run / "resolved.yaml")
-    world = build_world(cfg)
     calibration = build_mecanum_calibration(
-        depth_config=world.depth_camera, lidar_config=world.lidar, imu_config=world.imu,
-        wheel_encoder_config=world.wheel_encoder, odometry_config=world.odometry,
+        depth_config=depth_from_config(cfg), lidar_config=lidar_from_config(cfg), imu_config=imu_from_config(cfg),
+        wheel_encoder_config=wheel_encoder_from_config(cfg), odometry_config=odometry_from_config(cfg),
         lidar_height_m=float(cfg.robots.lidar_height_m), depth_camera_height_m=float(cfg.robots.depth_camera_height_m),
     )
     tracker = SensorHumanTracker(calibration, TrackerConfig(enabled=True, use_depth_fusion=True)) if spec.tracks else None
@@ -113,11 +122,7 @@ def load_inputs(run: Path, anchor_ns: int, spec: WindowSpec) -> dict:
     if spec.rgbd:
         image_config = load_rgbd_preprocessing_config(CONFIG_ROOT / "dataset/rgbd_preprocessing_v1.yaml")
         image_h, image_w = image_config.model_image_shape
-        geometry = replace(world.depth_camera.output, width=image_w, height=image_h) if world.depth_camera.output else None
-        if geometry is None:
-            from narrow_nav.simulation.depth_config import DepthOutputConfig
-
-            geometry = DepthOutputConfig(width=image_w, height=image_h, mode="resize_nearest")
+        geometry = DepthOutputConfig(width=image_w, height=image_h, mode="resize_nearest")
         image_process = RgbdPreprocessor.from_manifest(replace(image_config, geometry=geometry), run / "manifest.json")
     proprio, proprio_mask, pointgoal, pointgoal_mask, clock = [], [], [], [], []
     images, depths, masks, tracks, track_masks = [], [], [], [], []
@@ -205,6 +210,10 @@ def _observational_labels(run, manifest, anchor_ns, spec):
     ids = [actor["entity_id"] for actor in anchor["humans"]]
     n = len(ids)
     mask = np.array([int(t) in rows for t in future])
+    actions = list(iter_jsonl(run / "actions.jsonl"))
+    execution = [row for row in iter_jsonl(run / "ground_truth.jsonl") if "executed" in row]
+    limited = np.full((spec.future_intervals, 3), np.nan)
+    realized = np.full_like(limited, np.nan)
     people = np.full((spec.future_intervals, slots, 4), np.nan)
     robot = np.full((spec.future_intervals, 3), np.nan)
     anchor_people = np.full((slots, 4), np.nan)
@@ -217,6 +226,9 @@ def _observational_labels(run, manifest, anchor_ns, spec):
                 raise ValueError("actor order changed within the archived rollout")
             people[i, :n] = _human_state(row["humans"])
             robot[i] = pose(row)
+            start = timestamp - spec.grid_dt_ns
+            limited[i] = _interval_command(actions, start, timestamp, "limited")
+            realized[i] = _interval_command(execution, start, timestamp, "executed")
     human_mask = mask[:, None] & actor_mask[None, :]
     m1 = build_m1_human_trajectory_target(
         anchor_robot_pose_world=np.array(pose(anchor)), anchor_human_states_world=anchor_people,
@@ -228,6 +240,7 @@ def _observational_labels(run, manifest, anchor_ns, spec):
         "timestamps_ns": future, "valid_horizon_mask": mask, "future_human_states_10hz": people,
         "future_human_valid_mask": human_mask, "future_robot_pose_10hz": robot,
         "anchor_robot_pose_world": pose(anchor), "m1_human_trajectory_target": m1,
+        "applied_limited_10hz": limited, "executed_realized_10hz": realized,
     }
 
 
@@ -266,7 +279,10 @@ def load_window(run, row, spec):
     anchor = row["anchor_ns"]
     inputs = load_inputs(run, anchor, spec)
     if row["branch_file"]:
-        result = read_json(run / "branches" / row["branch_file"])
+        branch_path = Path(row["branch_file"])
+        if branch_path.name != row["branch_file"] or branch_path.suffix != ".json":
+            raise ValueError("window index names an invalid branch path")
+        result = read_json(run / "branches" / branch_path)
         branch = result["branches"][row["branch_ordinal"]]
         if branch["anchor_time_ns"] != anchor or branch["branch_family_id"] != manifest["branch_family_id"]:
             raise ValueError("branch identity differs from the window index")
@@ -274,15 +290,18 @@ def load_window(run, row, spec):
             raise ValueError("intervention violates decision-time or shield requirements")
         future = branch["future_10hz"]
         controls = np.asarray(future["proposed_candidate_10hz"], dtype=np.float64)
+        candidate_valid = np.ones(spec.future_intervals, dtype=bool)
     else:
         future = _observational_labels(run, manifest, anchor, spec)
         bundle = _plan_at(run, manifest, anchor)
         if bundle["mppi.planning_timestamp_ns"] > anchor:
             raise ValueError("observational candidate uses a future decision")
         controls = np.asarray(bundle["mppi.optimized_controls"], dtype=np.float64)
+        candidate_valid = np.asarray(bundle["mppi.action_valid_mask"], dtype=bool)
     if controls.shape != (spec.future_intervals, 3) or not np.isfinite(controls).all():
         raise ValueError("invalid decision-time controls at anchor")
     inputs["candidate_controls"] = controls
+    inputs["candidate_valid_mask"] = candidate_valid
     labels = {**future, "cooperation_class": manifest["cooperation_class"]}
     if spec.bev:
         labels["m2_bev_class_channels"] = _future_bev(run, future)

@@ -1,17 +1,24 @@
 """Collection identity, interruption recovery and immutable window revisions."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from narrow_nav.dataset.collection_plan import CollectionPlan, appearance_seed
+from narrow_nav.dataset.collection_plan import (
+    CollectionPlan,
+    PlanFamily,
+    appearance_seed,
+)
 from narrow_nav.dataset.collection_store import CollectionStore
 from narrow_nav.dataset.episode_archive import write_json
 from narrow_nav.dataset.window_index import WindowIndex
 from narrow_nav.dataset.windows import WindowSpec, paired_training_rows
 from narrow_nav.evaluation.scenario_cards import fingerprint
-from scripts.dataset.collect import _inclusive_range, _reservation, main
+from scripts.dataset.collect import _inclusive_range, _reservation, _select, main
 
 
 @pytest.fixture
@@ -141,3 +148,57 @@ def test_training_mixes_one_observation_and_one_branch_family():
          "branch_ordinal": i} for i in range(3)
     ]
     assert list(paired_training_rows([natural, *members])) == [(natural, *members)]
+
+
+
+def test_interrupted_process_leaves_unpublished_prefix(tmp_path, plan):
+    store = CollectionStore(tmp_path / "store", plan)
+    family = plan.families[0]
+    store.path.mkdir()
+    attempt = fingerprint("killed")
+    store.state(family.family_id, "RUNNING", attempt_id=attempt)
+    partial = store.path / "shards" / family.family_id / attempt
+    program = """
+from pathlib import Path
+from sys import argv
+from time import sleep
+path = Path(argv[1])
+path.mkdir(parents=True)
+(path / 'partial-sensor.bin').write_bytes(b'partial')
+print('READY', flush=True)
+sleep(30)
+"""
+    with subprocess.Popen([sys.executable, "-c", program, str(partial)], stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == "READY"
+        child.kill()
+        assert child.wait(timeout=5) < 0
+    assert store.completed(family.family_id, verify=True) is None
+    failure_prefix = partial / "partial-sensor.bin"
+    retry = store.publish(_archive(tmp_path / "retry", plan, family), fingerprint("retry"))
+    assert store.completed(family.family_id, verify=True) == retry
+    assert failure_prefix.read_bytes() == b"partial"
+
+
+def test_select_ranges_and_recover_gap_in_large_plan():
+    families = [
+        PlanFamily(i, 2 * i - 1, 0, str(i), "train", "fixture", "runtime", i)
+        for i in range(1, 10_001)
+    ]
+    completed = {str(i) for i in range(1, 201)} - {"157"}
+    store = SimpleNamespace(
+        plan=SimpleNamespace(families=families),
+        completed=lambda fid, *, verify: {"family_id": fid} if fid in completed else None,
+    )
+
+    def select(selection=None, *, count=None, total=None):
+        args = SimpleNamespace(range=selection, count=count, target_total=total, completed_from=None)
+        return [family.index for family in _select(args, families, store)]
+
+    assert select((1, 100)) == list(range(1, 101))
+    assert select((101, 200)) == list(range(101, 201))
+    assert select((50, 150)) == list(range(50, 151))
+    assert select(count=3) == [157, 201, 202]
+    assert select(total=200) == [157]
+    assert select(total=199) == []
+    with pytest.raises(ValueError, match="remaining"):
+        select(count=10001)

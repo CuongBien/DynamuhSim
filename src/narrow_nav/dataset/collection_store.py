@@ -207,7 +207,7 @@ class CollectionStore:
                 marker_data = read_json(marker)
             except (OSError, ValueError):
                 continue
-            if "shard_sha256" not in marker_data or not marker_sha.is_file():
+            if not isinstance(marker_data, dict) or "shard_sha256" not in marker_data or not marker_sha.is_file():
                 continue
             try:
                 candidate = self._read_shard(marker.parent, verify=verify)
