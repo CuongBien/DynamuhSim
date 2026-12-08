@@ -7,8 +7,15 @@ from dataclasses import dataclass
 from math import dist
 
 from .layout_diversity import CorridorVariant
-from .open_space import Candidate, _Draw
-from .world_diversity import CorridorWorld, _actor, _circle, _human, corridor_world
+from .open_space import Candidate, Rejected, _Draw
+from .world_diversity import (
+    CorridorWorld,
+    _actor,
+    _circle,
+    _human,
+    check_endpoint_spacing,
+    corridor_world,
+)
 from .world_semantics import _tag, zone_draw
 
 FP_WIDTHS = (1.2, 1.5, 1.7, 1.9, 2.1, 2.4)
@@ -140,8 +147,6 @@ def floorplan_candidate(width, trial, settings, env, lane):
               for i, (first, last) in enumerate(pairs)]
     robot = _actor("robot", start, goal)
     robot["initial_pose"][2] = 0.0
-    from .world_diversity import check_endpoint_spacing
-
     roster = [_actor(h["id"], a, b) for h, (a, b) in zip(people, pairs, strict=True)]
     check_endpoint_spacing(robot, roster, env.hw_by_human([h["id"] for h in people]),
                            env.limits.radius_m, settings["spawn_jitter_m"])
@@ -169,6 +174,63 @@ class CorridorV4(CorridorVariant):
     @property
     def case_id(self):
         return super().case_id.replace("_v2_", "_v4_")
+
+
+@dataclass(frozen=True)
+class Mg21CorridorV4(CorridorV4):
+    """Keep each direction in its D13-A lane and retain its longitudinal order."""
+
+    def adjust_roster(self, roster, width, env, lane_from_wall):
+        from .scenarios import ExcludedCase, _head_count_rule
+
+        robot, _ = super().adjust_roster((roster[0], []), width, env, lane_from_wall)
+        p = self.parameters
+        jitter = p["spawn_jitter_m"]
+        lane = width / 2 - lane_from_wall - p["lane_inset_m"]
+        x_limit = p["length_m"] / 2 - lane_from_wall - jitter - 0.05
+        for count in p["people_count_order"]:
+            if lane <= 0:
+                break
+            ids = [f"human_{i + 1:02d}" for i in range(count)]
+            hw = env.hw_by_human(ids)
+            people = []
+            for direction, followers in ((1, ids[:2]), (-1, ids[2:])):
+                if not followers:
+                    continue
+                follow_gap = 0.0
+                if len(followers) == 2:
+                    follow_gap = sum(hw[actor_id] for actor_id in followers) + 0.10 + 2 * jitter + p["gap_slack_m"]
+                if direction > 0:
+                    start = robot["initial_pose"][0] + p["forward_start_lead_m"]
+                    goal = min(p["forward_goal_m"], x_limit - follow_gap)
+                else:
+                    start = p["counterflow_start_m"]
+                    goal = max(p["counterflow_goal_m"], -x_limit)
+                for offset, actor_id in enumerate(followers):
+                    shift = direction * offset * follow_gap
+                    y = -direction * lane
+                    people.append(_actor(actor_id, (start + shift, y), (goal + shift, y)))
+            if any(abs(person[field][0]) > x_limit for person in people for field in ("initial_pose", "goal")):
+                continue
+            if any(
+                (person["goal"][0] - person["initial_pose"][0]) * (1 if i < 2 else -1) <= 0
+                for i, person in enumerate(people)
+            ):
+                continue
+            try:
+                check_endpoint_spacing(robot, people, hw, env.limits.radius_m, jitter)
+                # E1 is also run by the compiler after any E2 spawn repair. It is
+                # checked here so a four-person draw can be retried with fewer people.
+                _head_count_rule(self.card, width, self.width_nominal_m, (robot, people), self.human_speed_mps, env)
+            except (ExcludedCase, Rejected):
+                continue
+            return robot, people
+        raise Rejected("mg21_no_valid_formation")
+
+    def validate_roster(self, roster, env, jitter):
+        robot, people = roster
+        check_endpoint_spacing(robot, people, env.hw_by_human([person["id"] for person in people]),
+                               env.limits.radius_m, jitter)
 
 
 @dataclass(frozen=True)
@@ -235,6 +297,23 @@ def corridor_v4(card, width, interaction, trial, settings, rules):
             "waiting_offset_m", 0.85, 1.5
         )
         draw.record["try_two_people"] = width >= 2.1 and draw.u("two_walkers") < 0.25
+    elif card == "MG" and width == 2.1:
+        draw.uniform("length_m", 12.0, 22.0)
+        draw.uniform("robot_start_shift_m", -1.0, 0.85)
+        draw.uniform("robot_goal_shift_m", -0.85, 0.8)
+        draw.uniform("forward_start_lead_m", 0.95, 1.45)
+        draw.uniform("forward_goal_m", 3.75, 4.35)
+        draw.uniform("counterflow_start_m", -1.45, -0.7)
+        draw.uniform("counterflow_goal_m", -4.55, -3.7)
+        draw.uniform("gap_slack_m", 0.08, 0.23)
+        draw.uniform("lane_inset_m", 0.014, 0.034)
+        low, high = rules["worlds"]["MG_WIDE"]["people"]
+        requested = draw.integer("requested_people", low, high)
+        draw.record["people_count_order"] = [requested, *sorted(
+            range(low, requested), key=lambda count: draw.u(f"fallback_people_{count}"),
+        )]
+        draw.record["spawn_jitter_m"] = settings["spawn_jitter_m"]
+        return Mg21CorridorV4(card, width, interaction, trial, draw.record)
     else:
         draw.uniform("length_m", 9.2 if card == "BC" else 10.0, 15.8 if card == "BC" else 22.0)
         draw.uniform("robot_start_shift_m", -1.15, 1.0)
@@ -254,8 +333,6 @@ def small_circle(trial, settings, env):
     start, goal, pairs = _circle(draw, n, room, {"radius_m": (2.0, 2.0), "endpoint_jitter_m": 0.5}, jitter)
     robot = _actor("robot", start, goal)
     humans = [_human(i, a, b, draw.uniform(f"speed_{i}_mps", 0.8, 1.12)) for i, (a, b) in enumerate(pairs)]
-    from .world_diversity import check_endpoint_spacing
-
     people = [_actor(h["id"], a, b) for h, (a, b) in zip(humans, pairs, strict=True)]
     check_endpoint_spacing(robot, people, env.hw_by_human([h["id"] for h in humans]), env.limits.radius_m, jitter)
     return Candidate(case_id=f"os_circle_6x8_v4_t{trial:03d}", pattern="OS_CIRCLE", room_m=room,
@@ -299,8 +376,6 @@ def converge_v4(room, trial, settings, env):
         h["legs"][0]["depart_s"] = round(arrived - travel, 6)
         h["legs"][1]["depart_s"] = round(arrived + dwell, 6)
     robot = _actor("robot", start, goal)
-    from .world_diversity import check_endpoint_spacing
-
     roster = [_actor(h["id"], h["start"], h["legs"][-1]["target_xy_m"]) for h in people]
     check_endpoint_spacing(robot, roster, env.hw_by_human([h["id"] for h in people]),
                            env.limits.radius_m, settings["spawn_jitter_m"])

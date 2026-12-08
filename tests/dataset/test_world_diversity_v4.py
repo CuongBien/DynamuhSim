@@ -3,13 +3,17 @@
 import json
 import os
 from collections import Counter, defaultdict
+from dataclasses import replace
 from hashlib import sha256
+from itertools import combinations
+from math import dist
 from pathlib import Path
 
 import pytest
 from shapely.geometry import LineString, box
 
 from narrow_nav.dataset.catalog_release import verify_catalog_release
+from narrow_nav.dataset.human_articulation_profile import human_lane_from_wall
 from narrow_nav.dataset.human_lanes import free_space_polygon
 from narrow_nav.dataset.layout_diversity import ND_COUNTEREXAMPLE
 from narrow_nav.dataset.master_plan import StratifiedMasterPlan, canonical_json
@@ -21,7 +25,8 @@ from narrow_nav.dataset.splits import (
     nested_train_subsets,
     select_release,
 )
-from narrow_nav.dataset.world_diversity_v4 import FP_SOURCES, FP_WIDTHS
+from narrow_nav.dataset.world_diversity import _actor
+from narrow_nav.dataset.world_diversity_v4 import FP_SOURCES, FP_WIDTHS, corridor_v4
 from narrow_nav.dataset.world_novelty import WorldNovelty
 from narrow_nav.evaluation.scenario_cards import fingerprint
 from scripts.dataset.world2_qualify import context
@@ -73,6 +78,36 @@ def test_cap_uses_geometry_identity_and_nearest_eligible_cell():
     assert max(Counter(geometries[c] for cases in picked.values() for c in cases).values()) == 2
 
 
+def test_mg21_staggers_both_endpoints_and_retries_a_smaller_e1_roster():
+    _, rules, settings, profile, env, *_ = context()
+    variants = (corridor_v4("MG", 2.1, "small_group", trial, settings, rules) for trial in range(90))
+    variant = next(v for v in variants if v.parameters["requested_people"] == 4)
+    lane_from_wall = human_lane_from_wall(profile, max_speed_mps=1.3, human_radius_m=0.25)
+
+    def formation(quantities):
+        robot = _actor("robot", (-4.0, 0.0), (4.0, 0.0))
+        return variant.adjust_roster((robot, []), 2.1, quantities, lane_from_wall)
+
+    robot, people = formation(env)
+    assert len(people) == 4
+    assert (robot, people) == formation(env)
+    hw = env.hw_by_human([p["id"] for p in people])
+    spacing_buffer = 0.10 + 2 * settings["spawn_jitter_m"]
+    for i, person in enumerate(people):
+        x, y, _ = person["initial_pose"]
+        gx, gy = person["goal"]
+        direction = 1 if i < 2 else -1
+        assert (gx - x) * direction > 0
+        assert y * direction < 0 and y == gy
+        assert 2.1 / 2 - abs(y) >= lane_from_wall
+    for a, b in combinations(people, 2):
+        for field in ("initial_pose", "goal"):
+            assert dist(a[field][:2], b[field][:2]) >= hw[a["id"]] + hw[b["id"]] + spacing_buffer
+    # A larger robot rules out the shared cross-section without changing the formation draw.
+    _, smaller = formation(replace(env, d_robot_m=env.d_robot_m + 0.20))
+    assert [p["id"] for p in smaller] == ["human_01", "human_02"]
+
+
 def test_inherits_exact_payloads_and_preserves_native_gates(catalog):
     base = json.loads((RELEASES / "v3/catalog.json").read_bytes())
     by_id = {c["case_id"]: c for c in catalog["cases"]}
@@ -104,6 +139,18 @@ def test_inherits_exact_payloads_and_preserves_native_gates(catalog):
             if result["guard_blocked_max"] >= 250 or result["end_reason"] == "simulation_error":
                 assert backend in case["backend_exclusions"]
         check_qualified_endpoint_spacing(case, env.limits.radius_m, settings["spawn_jitter_m"])
+        if "people_count_order" in case.get("layout_parameters", {}):
+            p = case["layout_parameters"]
+            assert case["scenario_card_id"] == "MG" and case["width_nominal_m"] == 2.1
+            assert 12 <= p["length_m"] <= 22
+            assert 2 <= case["people_count"] <= p["requested_people"] <= 4
+            assert case["people_count"] in p["people_count_order"]
+            people = {key: value for key, value in case["actors"].items() if key != "robot"}
+            hw = env.hw_by_human(sorted(people))
+            for a, b in combinations(people, 2):
+                minimum = hw[a] + hw[b] + 0.10 + 2 * settings["spawn_jitter_m"]
+                for field in ("pose_world_m_rad", "goal_world_m"):
+                    assert dist(people[a][field][:2], people[b][field][:2]) >= minimum
         if case["scenario_card_id"] in ("ND", "IN"):
             p = case["layout_parameters"]
             if case["scenario_card_id"] == "ND":
