@@ -1,14 +1,15 @@
 """D-ENV C12: Local-Colab parity on a fixed subset of natural MPPI episodes (part of D19).
 
-    # side A: 12 trials (one per OS cell) from a dry-run output
-    python scripts/diagnostics/d_env_parity.py extract --dryrun dryrun_os.json --out parity_subset.json
+    # side A: 12 fixed cases from d_env_dryrun.py --parity-12
+    python scripts/diagnostics/d_env_parity.py extract --dryrun dryrun_parity.json --out parity_subset.json
     # side B (the other platform): run the same episodes again and compare
     python scripts/diagnostics/d_env_parity.py check --subset parity_subset.json \\
-        --catalog data/catalogs/p1/v1/catalog.json --out parity_check.json
+        --catalog data/catalogs/p1/v3/catalog.json --out parity_check.json --diagnostic-only
 
 Compared per episode: mppi_hard and its first reason, end reason, number of ticks, final
 robot position (bit for bit) and the trajectory digest. 12/12 equal -> ``parity_subset_ok``;
-any difference is listed and flagged ``platform_mismatch`` (researcher: pilot 09.13 checks it).
+any difference is listed and flagged ``platform_mismatch``. D19-PARITY uses the exit status
+only to flag incomplete execution when ``--diagnostic-only`` is supplied.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def extract(dryrun_path: Path, out: Path) -> int:
     return 0
 
 
-def check(subset_path: Path, catalog_path: Path, out: Path) -> int:
+def check(subset_path: Path, catalog_path: Path, out: Path, *, diagnostic_only: bool = False) -> int:
     from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
     from scripts.dataset.d_env_common import _platform
 
@@ -57,7 +58,7 @@ def check(subset_path: Path, catalog_path: Path, out: Path) -> int:
               "this_platform": _platform(), "rows": rows}
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "rows"}))
-    return 0 if ok else 1
+    return 0 if ok or (diagnostic_only and len(rows) == 12) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,8 +71,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--subset", type=Path, required=True)
     c.add_argument("--catalog", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
+    c.add_argument("--diagnostic-only", action="store_true",
+                   help="report disagreements without failing a completed 12-trial comparison")
     args = parser.parse_args(argv)
-    return extract(args.dryrun, args.out) if args.cmd == "extract" else check(args.subset, args.catalog, args.out)
+    if args.cmd == "extract":
+        return extract(args.dryrun, args.out)
+    return check(args.subset, args.catalog, args.out, diagnostic_only=args.diagnostic_only)
 
 
 if __name__ == "__main__":
