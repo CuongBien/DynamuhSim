@@ -174,7 +174,9 @@ def test_v6_plan_training_caps_split_isolation_and_eval_iou(catalog, plan):
     for part, counts in card_counts.items():
         assert max(counts.values()) - min(counts.values()) <= 1, part
     world = catalog["world_diversity_v2"]
-    assert set(world["eval_iou_by_geometry"]) == eval_ids
+    assigned_eval = {plan.cases_by_id[cid]["geometry_sha256"] for cid, part in alloc.case_parts.items() if part != "train"}
+    assert set(world["eval_iou_by_geometry"]) == assigned_eval
+    assert {g for g, row in world["eval_iou_by_geometry"].items() if row["used_in_plan"]} == eval_ids
     index = WorldNovelty(catalog, list(plan.cases_by_id.values()), {"resolution_m": 0.1, "max_preferred_iou": 0.85})
     audited = set()
     for geometry, row in world["eval_iou_by_geometry"].items():

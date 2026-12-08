@@ -61,10 +61,10 @@ class WorldNovelty:
             } for part in ("val_id", "test_id")
         }
 
-    def evaluation_geometry(self, cases, families):
-        """Publish the actual eval cohorts against actual same-card training usage."""
+    def evaluation_geometry(self, cases, families, assignment):
+        """Score every eval-assigned geometry against actual same-card train usage."""
         by_id = {c["case_id"]: (c["scenario_card_id"], c["geometry_sha256"]) for c in cases}
-        training, active = defaultdict(set), defaultdict(set)
+        training, scheduled = defaultdict(set), set()
         for family in families:
             if family.is_reserve:
                 continue
@@ -72,12 +72,20 @@ class WorldNovelty:
             if family.part == "train":
                 training[card].add(geometry)
             else:
-                active[family.split, family.part, geometry].add(card)
+                scheduled.add(geometry)
+        evaluation = defaultdict(set)
+        for case_id, (card, geometry) in by_id.items():
+            part = assignment[case_id]
+            if part != "train":
+                evaluation[part, geometry].add(card)
         rows = {}
-        for (split, part, geometry), cards in sorted(active.items()):
+        for (part, geometry), cards in sorted(evaluation.items()):
             by_card = {card: self.max_iou(geometry, [card], training[card]) for card in sorted(cards)}
             rows[geometry] = {
-                "split": split, "part": part, "by_card": by_card,
+                "split": "test_ood" if part.startswith("test_ood_") else part,
+                "part": part,
+                "by_card": by_card,
+                "used_in_plan": geometry in scheduled,
                 "iou_max_train": max((v for v in by_card.values() if v is not None), default=None),
             }
         return rows

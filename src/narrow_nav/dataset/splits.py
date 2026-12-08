@@ -649,7 +649,7 @@ class SplitAllocation:
             self.families.extend(families)
         self.eval_iou_by_geometry = {}
         if world2:
-            self.eval_iou_by_geometry = novelty.evaluation_geometry(cases, self.families)
+            self.eval_iou_by_geometry = novelty.evaluation_geometry(cases, self.families, self.case_parts)
         ids = [f.family_id for f in self.families]
         if len(set(ids)) != len(ids):
             raise ValueError("family_id collision in the split allocation")

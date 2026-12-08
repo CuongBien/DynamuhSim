@@ -81,10 +81,22 @@ def render(before, after):
                       ((b, reason, n) for (b, reason), n in sorted(pairs.items())))
     yield "## Novelty và thẻ độ phức tạp"
     yield ""
+    active = {
+        (f.part, c["scenario_card_id"], c["geometry_sha256"])
+        for f in after.allocation.families
+        if f.split != "train" and not f.is_reserve
+        for c in (after.cases_by_id[f.case_id],)
+    }
+    assigned = data["eval_iou_by_geometry"]
+    unscheduled = sum(not row["used_in_plan"] for row in assigned.values())
+    yield f"Catalog ghi IoU cho {len(assigned)} hình học được gán eval, gồm {unscheduled} hình học không có family trong plan."
+    yield ""
     scores = defaultdict(list)
-    for row in data["eval_iou_by_geometry"].values():
+    for geometry, row in assigned.items():
         for card, value in row["by_card"].items():
-            scores[row["part"], card].append(value)
+            key = row["part"], card
+            if (*key, geometry) in active:
+                scores[key].append(value)
     rows = []
     for (part, card), ious in sorted(scores.items()):
         values = [v for v in ious if v is not None]
