@@ -21,7 +21,14 @@ from narrow_nav.dataset.human_lanes import (
 from narrow_nav.dataset.qualification_records import GUARD_LIMIT_SUBSTEPS
 from narrow_nav.dataset.world_semantics import historic_semantic_annotations
 from narrow_nav.evaluation.scenario_cards import fingerprint
-from scripts.dataset.world_diversity import ROOT, RULES, SPLIT, _context, _git
+from scripts.dataset.world_diversity import (
+    ROOT,
+    RULES,
+    SPLIT,
+    _context,
+    _git,
+    check_qualified_endpoint_spacing,
+)
 
 DIRECTION = {"path_length_m": 1, "humans_near_path": 1, "min_clearance_m": -1, "tortuosity": 1}
 
@@ -54,6 +61,7 @@ def assemble(inputs):
         geometry.update(item["geometry_by_layout_id"])
         for case in item["cases"]:
             cid, geom = case["case_id"], case["geometry_sha256"]
+            check_qualified_endpoint_spacing(case, env.limits.radius_m, settings["spawn_jitter_m"])
             if cid in seen or geom in geometry_hashes:
                 raise ValueError(f"qualified case {cid} duplicates a case ID or geometry")
             runs = evidence["witness_replays"][cid]

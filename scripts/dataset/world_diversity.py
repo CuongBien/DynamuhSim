@@ -176,6 +176,20 @@ def _replay(payload):
     return out
 
 
+def check_qualified_endpoint_spacing(case, robot_radius_m, spawn_jitter_m):
+    from narrow_nav.dataset.world_diversity import check_endpoint_spacing
+
+    actors = [
+        {"id": entity_id, "initial_pose": actor["pose_world_m_rad"], "goal": actor["goal_world_m"]}
+        for entity_id, actor in case["actors"].items()
+    ]
+    robot = next(actor for actor in actors if actor["id"] == "robot")
+    check_endpoint_spacing(
+        robot, [actor for actor in actors if actor["id"] != "robot"],
+        case["env_rules"]["hw_by_human_m"], robot_radius_m, spawn_jitter_m,
+    )
+
+
 def _git(*args):
     return subprocess.check_output(("git", "-C", str(ROOT), *args), text=True).strip()
 
@@ -208,11 +222,12 @@ def qualify(work, workers, phase, *, rounds=None, batch_rounds=3, budget_minutes
         near_duplicate,
         occupancy_cells,
     )
+    from narrow_nav.dataset.open_space import Rejected
     from narrow_nav.dataset.qualification_records import GUARD_LIMIT_SUBSTEPS
     from narrow_nav.evaluation.scenario_cards import fingerprint
     from narrow_nav.humans.jupedsim_bridge.coupled_backend import _native_runtime
 
-    rules, source, base, settings, *_ = _context()
+    rules, source, base, settings, _, env, *_ = _context()
     for backend in settings["backends"]:
         if backend.endswith("_jupedsim"):
             _native_runtime(backend, allow_legacy=False)
@@ -292,6 +307,11 @@ def qualify(work, workers, phase, *, rounds=None, batch_rounds=3, budget_minutes
                 row = compiled[key]
                 if "case" in row:
                     case, geometry = row["case"], row["geometry"]
+                    try:
+                        check_qualified_endpoint_spacing(case, env.limits.radius_m, settings["spawn_jitter_m"])
+                    except Rejected as exc:
+                        compiled[key] = {"reason": "endpoint_separation", "detail": str(exc)}
+                        continue
                     raster = occupancy_cells(geometry, resolution)
                     rasters[key] = raster
                     if not duplicate(case, raster, cell):
