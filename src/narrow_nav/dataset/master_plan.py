@@ -18,6 +18,9 @@ from .env_rules import nominal_width, validate_catalog_env_rules
 from .human_lanes import validate_catalog_human_lanes
 
 GENERATOR_VERSION = "p1-v1"
+# INTEGRATE (2026-12-08): catalog block of the dataset v1 release and its plan generator.
+DATASET_V1_RELEASE = "dataset_v1_release"
+COLLECTION_GENERATOR_VERSION = "p1-v7"
 STREAMS = ("spawn", "sensor", "robot_policy", "human_backend", "engine")
 
 
@@ -198,6 +201,7 @@ class MasterEpisodePlan:
             "qualification": "PLANNED_ONLY",
         }
         branch["schedule_id"] = fingerprint((self.anchor_ns, intervention))
+        runtime = self._collection_runtime(runtime, case, backend=backend, profile=profile, seed=seed)
         config_hash = fingerprint(runtime)
         geom = self.catalog["geometry_by_layout_id"][case["layout_id"]]
         robot = case["actors"]["robot"]
@@ -258,6 +262,10 @@ class MasterEpisodePlan:
             "config_sha256": config_hash,
         }
         return deepcopy(result)
+
+    def _collection_runtime(self, runtime, case, *, backend, profile, seed):
+        """Runtime stored in a record; plans before p1-v7 keep the catalog base runtime."""
+        return runtime
 
     def records(self, first, last):
         integer(first, "first logical index", minimum=1)
@@ -413,7 +421,13 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         world2_catalog = catalog.get("world_diversity_v2")
         if bool(world2_catalog) != bool(self.split_config["splits"].get("world2")):
             raise ValueError("p1/v4 catalog and p1-v6 split policy must be used together")
-        if world2_catalog:
+        # INTEGRATE (2026-12-08): catalog p1/v5 and plan p1-v7 (dataset v1 final).
+        self.release_v1 = catalog.get(DATASET_V1_RELEASE)
+        if self.release_v1:
+            self.generator_version = COLLECTION_GENERATOR_VERSION
+            if self.split_config != self.release_v1["split_config"]:
+                raise ValueError("p1-v7 split policy differs from the catalog pin")
+        elif world2_catalog:
             self.generator_version = "p1-v6"
             if self.split_config != world2_catalog["split_config"]:
                 raise ValueError("p1-v6 split policy differs from the catalog pin")
@@ -431,8 +445,26 @@ class StratifiedMasterPlan(MasterEpisodePlan):
                 self.split_config_sha256,
             )
         )
-        self.allocation = SplitAllocation(self.catalog, self.split_config, self.plan_id)
-        if world2_catalog and self.allocation.eval_iou_by_geometry != world2_catalog["eval_iou_by_geometry"]:
+        self.collection_runtime_pin = None
+        if self.release_v1:
+            from .collection_runtime import collection_runtime_pin
+
+            pinned = self.release_v1["collection_runtime"]
+            current = collection_runtime_pin(self.catalog)
+            if {k: pinned[k] for k in current} != current:
+                raise ValueError("p1-v7 collection runtime differs from the catalog pin")
+            self.collection_runtime_pin = pinned
+            excluded = set(self.release_v1["excluded_cases"])
+            allocation_catalog = {
+                **self.catalog, "cases": [c for c in self.catalog["cases"] if c["case_id"] not in excluded],
+            }
+            self.allocation = SplitAllocation(allocation_catalog, self.split_config, self.plan_id)
+            if self.allocation.eval_iou_by_geometry != self.release_v1["eval_iou_by_geometry"]:
+                raise ValueError("p1-v7 allocation differs from the catalog eval geometry map")
+        else:
+            self.allocation = SplitAllocation(self.catalog, self.split_config, self.plan_id)
+        if (world2_catalog and not self.release_v1
+                and self.allocation.eval_iou_by_geometry != world2_catalog["eval_iou_by_geometry"]):
             raise ValueError("p1-v6 allocation differs from the catalog eval geometry map")
         self.cases_by_id = {case["case_id"]: case for case in self.cases}
         self.total_records = len(self.allocation.families) * len(self.schedules)
@@ -468,6 +500,8 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         result["schema_version"] = 2
         result["generator_version"] = self.generator_version
         result["split_config_sha256"] = self.split_config_sha256
+        if self.collection_runtime_pin is not None:
+            result["collection_runtime_version"] = self.collection_runtime_pin["version"]
         result["split_assignment"] = {
             "part": family.part,
             "ood_axis": family.ood_axis,
@@ -493,7 +527,23 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             "train_nested_sizes": list(self.allocation.train_nested_sizes),
             "qualification": "PROVISIONAL_LOCAL",
             **({"catalog_release": self.catalog_release} if self.catalog_release else {}),
+            **(
+                {"collection_runtime": self.collection_runtime_pin,
+                 "excluded_cases": sorted(self.release_v1["excluded_cases"])}
+                if self.collection_runtime_pin is not None
+                else {}
+            ),
         }
+
+    def _collection_runtime(self, runtime, case, *, backend, profile, seed):
+        if self.collection_runtime_pin is None:
+            return runtime
+        from .collection_runtime import resolve_collection_runtime
+
+        return resolve_collection_runtime(
+            runtime, case, backend=backend, cooperation_class=profile, episode_seed=seed,
+            catalog=self.catalog,
+        )
 
     def new_coverage(self, size):
         return SplitCoverage(self, size)

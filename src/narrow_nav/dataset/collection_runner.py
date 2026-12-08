@@ -162,6 +162,14 @@ def _record_stamp(record, catalog, scope, platform_id, phase, appearance, natura
 def collect_family(record, catalog, run, *, scope, platform_id, phase, natural_only=False):
     sensors, branch, mppi, p5, policy = collection_settings()
     storage, trace_digest = _profile_for(record, policy, phase)
+    if release := catalog.get("dataset_v1_release"):
+        # INTEGRATE: the dataset v1 catalog only runs p1-v7 records with the pinned collection
+        # runtime (articulated colliders, cooperation class); never a fixed_cylinder row.
+        from .collection_runtime import check_collection_runtime
+
+        if record.get("generator_version") != "p1-v7":
+            raise ValueError("the dataset v1 catalog requires a p1-v7 plan record")
+        check_collection_runtime(record, release["collection_runtime"])
     locked = prepare_episode(record, catalog, repo=ROOT)
     cfg = OmegaConf.create(OmegaConf.to_container(locked, resolve=True))
     cfg.sensors = sensors

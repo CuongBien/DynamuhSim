@@ -85,6 +85,18 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
         if v4["split_config_sha256"] != fingerprint(v4["split_config"]):
             raise ValueError("p1-v6 split configuration fingerprint mismatch")
         inputs["world2_split"] = {"sha256": v4["split_config_sha256"]}
+    if v5 := catalog.get("dataset_v1_release"):
+        # INTEGRATE (2026-12-08): the v4 base, the collection runtime and its resolution code.
+        path = v5["base_catalog"]
+        manifest = (Path(path).parent / "MANIFEST.json").as_posix()
+        for key, value in (("v1_base_catalog", path), ("v1_base_manifest", manifest),
+                           ("cooperation_config", v5["collection_runtime"]["cooperation"]["path"]),
+                           ("collection_runtime_code", "src/narrow_nav/dataset/collection_runtime.py"),
+                           ("native_reset_code", "src/narrow_nav/dataset/native_reset.py")):
+            inputs[key] = {"path": value, "sha256": _file_sha(repo / value)}
+        if v5["split_config_sha256"] != fingerprint(v5["split_config"]):
+            raise ValueError("p1-v7 split configuration fingerprint mismatch")
+        inputs["v1_split"] = {"sha256": v5["split_config_sha256"]}
     return inputs
 
 
@@ -104,6 +116,20 @@ def release_blockers(catalog: dict[str, Any]) -> list[str]:
         tags_complete = all("complexity" in c for c in catalog["cases"])
     if not catalog.get("complexity") or not tags_complete:
         out.append("complexity tags missing")
+    if v5 := catalog.get("dataset_v1_release"):
+        # INTEGRATE: every case has native reset evidence; a failed case is excluded, with a
+        # recorded reason, 0 families and a replacement in its cell.
+        reset = v5.get("native_reset", {})
+        evidence = reset.get("record_sha256_by_case", {})
+        ids = {c["case_id"] for c in catalog["cases"]}
+        if set(evidence) != ids:
+            out.append(f"native reset evidence covers {len(evidence)} of {len(ids)} cases")
+        excluded = v5.get("excluded_cases", {})
+        if set(reset.get("failed_cases", ())) != set(excluded):
+            out.append("native reset failures and excluded cases differ")
+        for cid, info in excluded.items():
+            if info.get("families") != 0 or not info.get("reason") or not info.get("replacement_case_ids"):
+                out.append(f"excluded case {cid} lacks a reason, 0 families or a replacement")
     return out
 
 
@@ -168,6 +194,19 @@ def write_catalog_release(
         manifest["world_diversity_v2"]["phases"] = [
             {key: phase[key] for key in ("journal_key", "cells")} for phase in v4["phases"]
         ]
+    if v5 := catalog.get("dataset_v1_release"):
+        manifest["dataset_v1_release"] = {
+            key: v5[key] for key in ("base_catalog_sha256", "replacement_case_ids", "split_config_sha256", "nc_fraction", "d13b")
+        }
+        manifest["dataset_v1_release"]["excluded_cases"] = {
+            cid: {k: info[k] for k in ("reason", "gate", "errors", "replacement_case_ids")}
+            for cid, info in v5["excluded_cases"].items()
+        }
+        manifest["dataset_v1_release"]["collection_runtime"] = v5["collection_runtime"]
+        manifest["dataset_v1_release"]["native_reset"] = {
+            k: v5["native_reset"][k] for k in ("version", "sources_key", "cases", "resets", "failed_cases")
+        }
+        manifest["dataset_v1_release"]["complexity_tier_counts_included"] = v5["complexity_tier_counts_included"]
     (release_dir / "MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

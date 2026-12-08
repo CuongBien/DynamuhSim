@@ -79,6 +79,7 @@ def main(argv=None):
             catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
             split_config = args.split_config
             world2 = catalog.get("world_diversity_v2")
+            release_v1 = catalog.get("dataset_v1_release")
             if split_config is None and catalog.get("world_diversity") and not world2:
                 split_config = ROOT / "configs/dataset/d18_splits_qa_v4.yaml"
             if split_config is None and catalog.get("layout_diversity") and not world2:
@@ -88,7 +89,10 @@ def main(argv=None):
             else:
                 from narrow_nav.dataset.splits import load_split_qa_config
 
-                config = load_split_qa_config(split_config) if split_config else world2["split_config"]
+                config = (
+                    load_split_qa_config(split_config) if split_config
+                    else (release_v1 or world2)["split_config"]
+                )
                 pinned_path = config["splits"].get("catalog_release")
                 if pinned_path is not None and (release is None or release["path"] != pinned_path):
                     raise ValueError(f"the split configuration requires release {pinned_path}")

@@ -114,6 +114,23 @@ def compile_candidate(job):
             "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024}
 
 
+@lru_cache(maxsize=1)
+def _reset_catalog():
+    """Catalog context of the native reset gate: the release base's backends and D13 profile."""
+    from narrow_nav.dataset.catalog_release import verify_catalog_release
+
+    release = ROOT / "data/catalogs/p1/v4/catalog.json"
+    verify_catalog_release(release, repo=ROOT)
+    catalog = json.loads(release.read_bytes())
+    return {"profile": catalog["profile"]}
+
+
+def _native_reset(case):
+    from narrow_nav.dataset.native_reset import reset_case
+
+    return reset_case(case, _reset_catalog(), repo=ROOT)
+
+
 def fingerprints(base):
     from narrow_nav.dataset.qualification_records import (
         REPLAY_SOURCES,
@@ -128,6 +145,7 @@ def fingerprints(base):
         "configs/worlds/passing_bay.yaml", "configs/worlds/corridor_l.yaml",
         "configs/worlds/doorway_variant.yaml", "configs/worlds/d_world_intersection.yaml",
         "data/catalogs/p1/v3/catalog.json", "data/catalogs/p1/v3/MANIFEST.json",
+        "src/narrow_nav/dataset/native_reset.py", "src/narrow_nav/dataset/collection_runtime.py",
         *base["provenance"]["source_sha256"],
     }
     return source_fingerprints(ROOT, tuple(sorted(paths)))
@@ -156,8 +174,8 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=No
     sources = fingerprints(base)
     key = fingerprint((sources, packages))
     journal = work / "journal" / key[:16]
-    witness_dir, replay_dir = journal / "witness", journal / "replay"
-    for folder in (witness_dir, replay_dir):
+    witness_dir, replay_dir, reset_dir = journal / "witness", journal / "replay", journal / "native_reset"
+    for folder in (witness_dir, replay_dir, reset_dir):
         folder.mkdir(parents=True, exist_ok=True)
     geometry = dict(base["geometry_by_layout_id"])
     existing = list(base["cases"])
@@ -193,7 +211,7 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=No
     print(json.dumps({"journal_key": key, "workers": workers, "max_rss_limit_bytes": layout.CAP_BYTES,
                       "case_targets": [[cell, n] for cell, n in sorted(targets.items())]}), flush=True)
     accepted, attempted = defaultdict(list), Counter()
-    rejects, pairs, summaries = [], [], {}
+    rejects, pairs, summaries, native_resets = [], [], {}, {}
     began = time.monotonic()
     peak = 0.0
     stop = max(map(len, orders.values()), default=0)
@@ -234,6 +252,30 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=No
             replays.update(layout._cached_map(pool, legacy._replay, sorted(coop, key=layout._replay_work), replay_dir))
             if replays:
                 peak = max(peak, *(r["diagnostics"]["peak_rss_mib"] for r in replays.values()))
+            # INTEGRATE (2026-12-08): a case that passes E0-E2, the NC replay, the guard and B4
+            # must also build, compile and reset natively under the collection runtime
+            # (articulated D13 profile, every allowed backend, both jitter ends).
+            provisional = {}
+            for job_id, (cell, trial, interaction) in jobs:
+                row = compiled[job_id]
+                if "reason" in row or job_id not in rasters:
+                    continue
+                case = deepcopy(row["case"])
+                control = replays.get(f"{job_id}_{nc}")
+                if duplicate(case, cell, rasters[job_id]) or not control or not control["ok"] \
+                        or control["guard_blocked_max"] >= GUARD_LIMIT_SUBSTEPS:
+                    continue
+                runs = {b: {k: v for k, v in replays[f"{job_id}_{b}"].items() if k != "diagnostics"}
+                        for b in (*settings["backends"], nc)}
+                result = layout._apply_replay(case, runs, replay_sha=fingerprint(runs),
+                                              policy="D-WORLD-2 E0–E2/NC/guard/B4",
+                                              record_path="scripts/dataset/world2_qualify.py")
+                if "reason" not in result and set(settings["backends"]) - set(case.get("backend_exclusions", ())):
+                    provisional[job_id] = case
+            resets = layout._cached_map(
+                pool, _native_reset, [(f"{job_id}_reset", case) for job_id, case in sorted(provisional.items())],
+                reset_dir,
+            )
             for job_id, (cell, trial, interaction) in jobs:
                 if len(accepted[cell]) >= targets[cell]:
                     continue
@@ -262,6 +304,12 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=No
                     rejects.append({**ident, "reason": result.get("reason", "all_cooperative_backends_excluded"),
                                     "detail": result.get("detail", case.get("backend_exclusions"))})
                     continue
+                reset = resets[f"{job_id}_reset"]
+                if not reset["ok"]:
+                    rejects.append({**ident, "reason": "native_reset_failed",
+                                    "detail": {k: v.get("error") for k, v in reset["runs"].items() if not v["ok"]}})
+                    continue
+                native_resets[case["case_id"]] = reset
                 accepted[cell].append(case)
                 occupied[cell].append((rasters[job_id], endpoints(case)))
                 hashes.add(case["geometry_sha256"])
@@ -277,7 +325,8 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=No
         "schema_version": 1, "partial": probe is not None, "base_catalog_sha256": base["catalog_sha256"],
         "journal_key": key, "packages": packages, "source_sha256": sources, "cases": cases,
         "geometry_by_layout_id": {case["layout_id"]: geometry[case["layout_id"]] for case in cases},
-        "witness_replays": summaries, "excluded_pairs": pairs, "rejected_trials": rejects,
+        "witness_replays": summaries, "native_resets": native_resets,
+        "excluded_pairs": pairs, "rejected_trials": rejects,
         "cells": [{"cell": cell, "target": target, "attempted": attempted[cell], "accepted": len(accepted[cell]),
                    "attempt_limit": len(orders[cell])} for cell, target in sorted(targets.items())],
     }

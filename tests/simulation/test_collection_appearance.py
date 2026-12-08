@@ -50,9 +50,11 @@ def test_family_rgb_seed_preserves_depth_lidar_physics_and_mppi_bits(tmp_path):
     assert sensors == tinted_sensors and physics == tinted_physics
     assert len(rgb) == len(tinted_rgb) and rgb and any(a != b for a, b in zip(rgb, tinted_rgb, strict=True))
     for a, b in zip(baseline.plans, tinted.plans, strict=True):
-        # Host elapsed time is telemetry and is never fed back to record-only MPPI.
-        assert {k: v for k, v in a.items() if k != "planning_time_ms"} == {
-            k: v for k, v in b.items() if k != "planning_time_ms"
+        # Host elapsed time and its deadline flag are telemetry (D20 record_only) and are
+        # never fed back to MPPI; the flag flips with host load.
+        telemetry = ("planning_time_ms", "planning_deadline_exceeded")
+        assert {k: v for k, v in a.items() if k not in telemetry} == {
+            k: v for k, v in b.items() if k not in telemetry
         }
     for key, tensor in baseline.tensors.items():
         assert tensor.tobytes() == tinted.tensors[key].tobytes(), key

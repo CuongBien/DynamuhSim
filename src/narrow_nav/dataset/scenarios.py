@@ -1514,7 +1514,22 @@ def prepare_episode(record, catalog, *, repo=None):
         if repo is None
         else build_world(config, mjcf_root=repo / "sim/mujoco")
     )
-    if dict(world.source_sha256) != case["mjcf_sources_sha256"]:
+    sources = dict(world.source_sha256)
+    expected = case["mjcf_sources_sha256"]
+    # p1-v7 (INTEGRATE 2026-12-08): the collection runtime renders Quaternius humans with
+    # articulated colliders, which adds the character files and clip digests to the sources of
+    # the qualified (proxy) compile. They must equal the digests pinned by the catalog release.
+    human_assets = {k: v for k, v in sources.items() if k.startswith("assets/humans/") and k not in expected}
+    if human_assets:
+        pinned = (
+            catalog.get("dataset_v1_release", {})
+            .get("collection_runtime", {})
+            .get("human_asset_sources_sha256", {})
+        )
+        if any(pinned.get(k) != v for k, v in human_assets.items()):
+            raise ValueError("episode human assets differ from the catalog's pinned collection runtime")
+        sources = {k: v for k, v in sources.items() if k not in human_assets}
+    if sources != expected:
         raise ValueError("episode MJCF assets differ from qualified catalog")
     walkable = build_walkable(inspect_world(world).planar_world())
     if walkable.geometry_hash != case["geometry_sha256"]:
