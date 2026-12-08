@@ -109,6 +109,13 @@ def test_inherits_exact_payloads_and_preserves_native_gates(catalog):
             else:
                 assert 3.5 <= p["length_m"] <= 6.0
                 assert 0 < p["main_route_crossing_fraction"] < 1
+                x = p["intersection_center_x_m"]
+                assert -0.9 <= x <= 0.9
+                geom = catalog["geometry_by_layout_id"][case["layout_id"]]
+                polygon = free_space_polygon(geom["free_space_polygon_world_m"])
+                line = LineString([(-10, p["length_m"] * 0.8), (10, p["length_m"] * 0.8)])
+                lo, _, hi, _ = polygon.intersection(line).bounds
+                assert (lo + hi) / 2 == pytest.approx(x)
         if case.get("os_pattern") == "OS_CIRCLE":
             params = case["os_parameters"]
             assert params["radius_m"] == 2.0 and 3 <= case["people_count"] <= 5
@@ -195,5 +202,6 @@ def test_five_complexity_factors_and_frozen_thresholds(catalog):
         polygon = free_space_polygon(catalog["geometry_by_layout_id"][case["layout_id"]]["free_space_polygon_world_m"])
         factors = v4_factors(case, polygon, env, settings)
         assert factors.keys() == DIRECTION.keys()
+        assert tags[case["case_id"]]["factors"] == factors
         assert 0 <= factors["crossing_count"] <= case["people_count"]
         assert factors["static_obstacle_ratio"] >= 0

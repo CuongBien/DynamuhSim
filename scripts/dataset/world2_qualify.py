@@ -133,7 +133,7 @@ def fingerprints(base):
     return source_fingerprints(ROOT, tuple(sorted(paths)))
 
 
-def qualify(work, targets, workers, batch_ranks, prior, *, probe=None):
+def qualify(work, targets, workers, batch_ranks, prior, *, probe=None, limits=None):
     from narrow_nav.dataset.cooperation import NONCOOPERATIVE_ENGINE as nc
     from narrow_nav.dataset.layout_diversity import (
         ND_COUNTEREXAMPLE,
@@ -183,7 +183,10 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None):
         # Five trials per outstanding case per design round. Use an independent ranked
         # block for each round, so previously attempted hash jobs cannot be drawn twice.
         offset = 1000 * attempted_before[cell]
-        trials = sorted(range(offset, offset + ATTEMPT_MULTIPLIER * target),
+        count = limits[cell] if limits else ATTEMPT_MULTIPLIER * target
+        if not 1 <= count <= ATTEMPT_MULTIPLIER * target:
+            raise ValueError(f"invalid attempt limit for {cell}")
+        trials = sorted(range(offset, offset + count),
                         key=lambda trial: fingerprint(("d_world_2", cell, trial)))
         interactions = cards[card][0]["interactions"] if card not in ("OS", "FP") else [""]
         orders[cell] = [(cell, t, i) for t, i in zip(trials, cycle(interactions))]
@@ -275,8 +278,8 @@ def qualify(work, targets, workers, batch_ranks, prior, *, probe=None):
         "journal_key": key, "packages": packages, "source_sha256": sources, "cases": cases,
         "geometry_by_layout_id": {case["layout_id"]: geometry[case["layout_id"]] for case in cases},
         "witness_replays": summaries, "excluded_pairs": pairs, "rejected_trials": rejects,
-        "cells": [{"cell": cell, "target": target, "attempted": attempted[cell], "accepted": len(accepted[cell])}
-                  for cell, target in sorted(targets.items())],
+        "cells": [{"cell": cell, "target": target, "attempted": attempted[cell], "accepted": len(accepted[cell]),
+                   "attempt_limit": len(orders[cell])} for cell, target in sorted(targets.items())],
     }
 
 
@@ -297,11 +300,17 @@ def main(argv=None):
     if any(k in os.environ for k in ("DISPLAY", "WAYLAND_DISPLAY")):
         parser.error("run headless with DISPLAY and WAYLAND_DISPLAY unset")
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    targets = {tuple(cell): n for cell, n in json.loads(args.targets.read_bytes())} if args.targets else initial_targets(context()[0])
+    limits = None
+    if args.targets:
+        rows = json.loads(args.targets.read_bytes())
+        targets = {tuple(row[0]): row[1] for row in rows}
+        limits = {tuple(row[0]): row[2] if len(row) == 3 else ATTEMPT_MULTIPLIER * row[1] for row in rows}
+    else:
+        targets = initial_targets(context()[0])
     with (args.work_dir / "qualify.lock").open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
         result = qualify(args.work_dir, targets, args.workers, args.batch_ranks,
-                         [json.loads(p.read_bytes()) for p in args.prior], probe=args.probe)
+                         [json.loads(p.read_bytes()) for p in args.prior], probe=args.probe, limits=limits)
         layout._atomic_write(args.output, result)
     print(args.output, flush=True)
 

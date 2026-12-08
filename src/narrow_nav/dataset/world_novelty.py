@@ -44,6 +44,13 @@ class WorldNovelty:
         same_card = set().union(*(self.cards[card] for card in cards))
         return max((self.iou(geometry, other) for other in (same_card & training) - {geometry}), default=None)
 
+    def rank_same_card_iou(self, geometry, cards, training):
+        same_card = set().union(*(self.cards[card] for card in cards))
+        return sorted(
+            ((self.iou(geometry, other), other) for other in (same_card & training) - {geometry}),
+            reverse=True,
+        )
+
     def scores(self, cases, assignment):
         training = {c["geometry_sha256"] for c in cases if assignment[c["case_id"]] == "train"}
         return {

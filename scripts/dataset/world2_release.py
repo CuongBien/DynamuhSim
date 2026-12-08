@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from collections import Counter, defaultdict
+from fractions import Fraction
 from math import ceil
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from narrow_nav.dataset.splits import SplitAllocation, world2_split_config
 from narrow_nav.dataset.world_semantics import historic_semantic_annotations
 from narrow_nav.evaluation.scenario_cards import fingerprint
 from scripts.dataset.layout_diversity import _atomic_write
-from scripts.dataset.world2_qualify import BASE, ROOT, context
+from scripts.dataset.world2_qualify import ATTEMPT_MULTIPLIER, BASE, ROOT, context
 from scripts.dataset.world_diversity import _git, check_qualified_endpoint_spacing
 
 DIRECTION = {
@@ -95,7 +96,7 @@ def append_cases(inputs, *, preview_probes=False):
         geometry.update(item["geometry_by_layout_id"])
         pairs.extend(item["excluded_pairs"])
         phases.append({k: item[k] for k in (
-            "journal_key", "source_sha256", "cells", "rejected_trials", "witness_replays", "excluded_pairs",
+            "journal_key", "source_sha256", "cells", "rejected_trials", "witness_replays", "excluded_pairs", "partial",
         )})
     return {**base, "cases": [*cases, *additions], "geometry_by_layout_id": geometry,
             "excluded_pairs": pairs}, additions, phases
@@ -105,7 +106,7 @@ def fp_outcome(catalog, phases, *, draft=False):
     homes = sum(c["scenario_card_id"] == "FP" for c in catalog["cases"])
     fp_cells = [r for p in phases for r in p["cells"] if r["cell"][0] == "FP"]
     attempts = sum(row["attempted"] for row in fp_cells)
-    included = homes >= 60 or (draft and homes > 0)
+    included = homes >= 60 or (draft and homes > 0 and any(p["partial"] for p in phases))
     return {"included": included, "qualified": homes, "attempted": attempts, "target": 120, "exclusion_threshold": 60}
 
 
@@ -159,24 +160,58 @@ def draft_targets(catalog, phases):
             else:
                 eval_parts[cell].add(family.part)
 
-    targets, table = {}, []
-    reuse = train_reuse(catalog, alloc)
+    accepted, attempted, prior_accepted, prior_attempted = Counter(), Counter(), Counter(), Counter()
+    historic = (catalog["layout_diversity"], *catalog["world_diversity"]["phases"])
+    for phase in (*historic, *phases):
+        for row in phase["cells"]:
+            cell = tuple(row["cell"])
+            accepted[cell] += row["accepted"]
+            attempted[cell] += row["attempted"]
+    for phase in phases:
+        for row in phase["cells"]:
+            cell = tuple(row["cell"])
+            prior_accepted[cell] += row["accepted"]
+            prior_attempted[cell] += row["attempted"]
+
+    def trial_limit(cell, target):
+        remaining = ATTEMPT_MULTIPLIER * (prior_accepted[cell] + target) - prior_attempted[cell]
+        return min(ATTEMPT_MULTIPLIER * target, max(0, remaining))
+
+    table, requested = {}, Counter()
+    by_card = defaultdict(list)
     for cell, families in sorted(family_cells.items()):
-        card = cell[0]
-        per_width_min = ceil(families / 30)
-        # The 30-family cell target alone cannot satisfy a 12-family card mean.
-        # Use local demand / 11.5 in cards that miss the hard mean, with integer slack
-        # for future evaluation reservations and sparsely admissible backends.
-        for_mean = ceil(families * 2 / 23) if reuse[card]["mean"] > 12 else per_width_min
+        minimum = ceil(families / 30)
         held = len(eval_parts[cell])
         count = len(geometry_cells[cell])
-        minimum = max(per_width_min, for_mean)
-        missing = max(0, minimum - count, minimum + held - len(total_cells[cell]))
-        if missing:
-            targets[cell] = missing
-        table.append({"cell": cell, "families": families, "train_geometries": count, "eval_parts": held,
-                      "min_train_at_30": per_width_min, "train_target": minimum, "deficit": missing})
-    return fp, reuse, table, targets
+        target = max(0, minimum - count, minimum + held - len(total_cells[cell]))
+        if trial_limit(cell, target):
+            requested[cell] = target
+        by_card[cell[0]].append(cell)
+        table[cell] = {"cell": cell, "families": families, "train_geometries": count,
+                       "eval_parts": held, "min_train_at_30": minimum, "cell_deficit": target}
+    reuse = train_reuse(catalog, alloc)
+    for card, cells in sorted(by_card.items()):
+        card_need = max(0, ceil(reuse[card]["families"] / 12) + 3 - reuse[card]["geometries"])
+        if reuse[card]["mean"] <= 12 and not any(requested[c] for c in cells):
+            continue
+        remaining = max(0, card_need - sum(requested[c] for c in cells))
+        for _ in range(remaining):
+            # Spread across widths proportionally to measured qualification yield.
+            # A cell with exhausted attempts can only get extra trials if its design
+            # genuinely needs more distinct geometries.
+            options = [c for c in cells if trial_limit(c, requested[c] + 1)
+                       and requested[c] + len(geometry_cells[c]) < family_cells[c]]
+            if not options:
+                break
+            cell = min(options, key=lambda c: (
+                Fraction((requested[c] + 1) * (attempted[c] + 4), accepted[c] + 2), c,
+            ))
+            requested[cell] += 1
+    targets = {cell: (n, trial_limit(cell, n)) for cell, n in requested.items() if n and trial_limit(cell, n)}
+    for cell, row in table.items():
+        n, limit = targets.get(cell, (0, 0))
+        row.update(deficit=n, attempt_limit=limit, train_target=row["train_geometries"] + n)
+    return fp, reuse, list(table.values()), targets
 
 
 def assemble(inputs):
@@ -246,8 +281,8 @@ def main(argv=None):
     if args.draft:
         c, _, phases = append_cases(inputs, preview_probes=True)
         fp, stats, table, targets = draft_targets(c, phases)
-        _atomic_write(args.draft, [[cell, n] for cell, n in sorted(targets.items())])
-        print(json.dumps({"fp": fp, "reuse": stats, "cells": table, "next_cases": sum(targets.values())}, sort_keys=True))
+        _atomic_write(args.draft, [[cell, n, limit] for cell, (n, limit) in sorted(targets.items())])
+        print(json.dumps({"fp": fp, "reuse": stats, "cells": table, "next_cases": sum(n for n, _ in targets.values())}, sort_keys=True))
         return 0
     if not inputs:
         parser.error("catalog assembly requires qualification")

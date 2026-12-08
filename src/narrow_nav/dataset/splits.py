@@ -321,7 +321,10 @@ def _capped_training(design, counts, buckets, geometries, cap):
             chosen[stratum].append(case_id)
         return case_id
 
-    overflow = [s for s in interleave(design, counts) if pick(s) is None]
+    overflow = []
+    for stratum in interleave(design, counts):
+        if pick(stratum) is None:
+            overflow.append(stratum)
     moves = Counter()
     for source in overflow:
         destinations = alternatives[source.scenario_card_id, source.backend, source.cooperation_class]
@@ -375,8 +378,8 @@ def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends
             geometry for geometry, pairs in needs_by_part["train"].items()
             if pairs and assignment.get(geometry, "train") == "train"
         }
-        novelty_scores = {}
-        if prefer_novel:
+        novelty_scores, rankings = {}, {}
+        if prefer_novel and not prefer_lowest_iou:
             # Compare to every layout still eligible for training. This upper bound can
             # only fall as other layouts are reserved for evaluation.
             for geometry in remaining:
@@ -386,13 +389,20 @@ def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends
                 )
                 novelty_scores[geometry] = 0.0 if score is None else score
 
+        def current_iou(geometry, rankings=rankings, potential_training=potential_training):
+            if geometry not in rankings:
+                cards = {case["scenario_card_id"] for case in groups[geometry]}
+                rankings[geometry] = novelty.rank_same_card_iou(geometry, cards, potential_training)
+            return next((score for score, other in rankings[geometry] if other in potential_training), 0.0)
+
         while uncovered:
             if prefer_novel and prefer_lowest_iou:
                 scarcest = min(uncovered, key=lambda pair: (counts[pair], pair))
                 geometry = min(
                     (g for g, cover in remaining.items() if scarcest in cover),
-                    key=lambda g: (novelty_scores[g], -len(remaining[g] & uncovered), fingerprint((plan_id, part, g))),
+                    key=lambda g: (current_iou(g), -len(remaining[g] & uncovered), fingerprint((plan_id, part, g))),
                 )
+                potential_training.discard(geometry)
             else:
                 geometry = min(remaining, key=lambda g: (
                     -sum(Fraction(1, counts[pair]) for pair in sorted(remaining[g] & uncovered)),
