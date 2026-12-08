@@ -1,0 +1,1919 @@
+{
+  "cases": 1841,
+  "catalog_file": "catalog.json",
+  "catalog_file_sha256": "9375f1d3ce223906d5841a69b84958e7f9d09aa1ce53d21e870981f4edba204a",
+  "catalog_sha256": "034de0d6926694a6b110b76923c0a0c5ac375715b455fc5b898f4fc15eb36f48",
+  "command": "python -m scripts.dataset.integrate_release --case-reset runs/integrate/release/cases_v4_final.json --release-dir data/catalogs/p1/v5",
+  "complexity_thresholds": {
+    "definitions": {
+      "crossing_count": "Distinct human nominal routes intersecting the robot reference transversely and passing within 1.5 m at the same nominal time.",
+      "frame_id": "world",
+      "humans_near_path": "Nominal simultaneous closest approach within 3 m; includes nearby static human proxies.",
+      "literature_ref": "https://arxiv.org/abs/2008.13315",
+      "min_clearance_m": "Twice the minimum static boundary distance along the nominal witness, metres.",
+      "path_length_m": "Shortest E0 feasible robot centre path, metres.",
+      "static_obstacle_ratio": "Sum of enclosed static obstacle footprint areas divided by the walkable area."
+    },
+    "rule": "group 0/1/2 = value <= q1 / <= q2 / above (q at 1/3 and 2/3); harder factor values score higher",
+    "source": "derived_from_this_catalog_quantiles",
+    "thresholds": {
+      "complexity_score": [
+        3.0,
+        5.0
+      ],
+      "factors": {
+        "crossing_count": [
+          0.0,
+          1.0
+        ],
+        "humans_near_path": [
+          1.0,
+          3.0
+        ],
+        "min_clearance_m": [
+          0.9000000000000004,
+          2.286395355359236
+        ],
+        "path_length_m": [
+          5.925074818460777,
+          7.466319849681917
+        ],
+        "static_obstacle_ratio": [
+          0.0,
+          0.0010491390008223558
+        ]
+      }
+    },
+    "version": "complexity_v3"
+  },
+  "complexity_tier_counts": {
+    "easy": 866,
+    "hard": 478,
+    "medium": 497
+  },
+  "dataset_v1_release": {
+    "base_catalog_sha256": "729b83528d2842d7cb474fb6d24e9acb706e94f7636dde43c5fea06d262979b0",
+    "collection_runtime": {
+      "cooperation": {
+        "config_sha256": "487cc89acabb1f9832ddb64383a47f22e7c17964517228f954789a4f23eca878",
+        "path": "configs/dataset/cooperation_v1.yaml",
+        "profile_id": "cooperation_v1",
+        "variant": "steady"
+      },
+      "human_articulation_profile": {
+        "clip_sha256": {
+          "casual_female": {
+            "idle": "145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e",
+            "run": "f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a",
+            "walk": "9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948"
+          },
+          "casual_male": {
+            "idle": "5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798",
+            "run": "e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9",
+            "walk": "a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105"
+          }
+        },
+        "human_body_twist_mode": "none",
+        "human_collider_mode": "articulated",
+        "human_visuals": "quaternius",
+        "path": "configs/dataset/d13_articulated_v4.yaml",
+        "profile_id": "d13_articulated",
+        "profile_sha256": "dda8b5eb7999ee9fa1f536d6b1e0899f0b880f8a91149b17c20b389bbb7875d6",
+        "profile_version": 4,
+        "release_excluded_variants": {
+          "step_slide_rotate": "requires_sidestep_clip_v1_1"
+        }
+      },
+      "human_asset_sources_sha256": {
+        "assets/humans/casual_female/character.npz": "10eca8deae057066c99f554cc65a598289f6d59e0364dc5301a302289f6d0e91",
+        "assets/humans/casual_female/clips/idle": "145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e",
+        "assets/humans/casual_female/clips/run": "f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a",
+        "assets/humans/casual_female/clips/walk": "9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948",
+        "assets/humans/casual_female/manifest.json": "81042165e888a95bd0d85ed3bc59e9d9c8d2069947663d58f1c4a2cb10d6f785",
+        "assets/humans/casual_male/character.npz": "9916b80d6617c7d2a9dc08dc395239ea0d02743b887e52dd2993310863c28a7c",
+        "assets/humans/casual_male/clips/idle": "5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798",
+        "assets/humans/casual_male/clips/run": "e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9",
+        "assets/humans/casual_male/clips/walk": "a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105",
+        "assets/humans/casual_male/manifest.json": "5a6301f5358fa46a0f5de522d6eb5b7129d3fa16081cc71d63dd20bd30b76e47"
+      },
+      "version": "collection_runtime_v1"
+    },
+    "complexity_tier_counts_included": {
+      "easy": 866,
+      "hard": 478,
+      "medium": 497
+    },
+    "d13b": {
+      "capability_matrix": "32/48",
+      "decided": "2026-12-08",
+      "excluded_variant": {
+        "step_slide_rotate": "requires_sidestep_clip_v1_1"
+      },
+      "reason": "humans/assets/source/ual/ holds no UAL package on 2026-12-08; the D13-B acceptance gates (foot-skate p95 <= 0.15 m/s, overhang <= 0.08 m, N01b XPASS) cannot be measured, so release v1 keeps the D13-A scope.",
+      "status": "FINAL_DEFERRED_TO_V1_1"
+    },
+    "excluded_cases": {},
+    "native_reset": {
+      "cases": 1841,
+      "failed_cases": [],
+      "resets": 17024,
+      "sources_key": "47b1581a953e9432485a04c651cfda35435fb1d7d5f04adeeda6b05afbf8eee9",
+      "version": "native_reset_v1"
+    },
+    "nc_fraction": 0.19125,
+    "replacement_case_ids": [],
+    "split_config_sha256": "4507a47e713deb4083adbcb2a3884087940627a05fa136eb445d3600b0f0b2a8"
+  },
+  "git": {
+    "commit": "32a1d6371489140a942501753795ecb95545541b",
+    "dirty": false
+  },
+  "inputs": {
+    "base_catalog": {
+      "path": "data/catalogs/p1/v1/catalog.json",
+      "sha256": "92d024292aa80db530ca76510a7b69aa43e616df867187b525164e11102c05fc"
+    },
+    "base_catalog_manifest": {
+      "path": "data/catalogs/p1/v1/MANIFEST.json",
+      "sha256": "b05d7b2c0ffd75c037748f0183bdd1ee2b938a9023b8ec90655214f6685793ca"
+    },
+    "collection_runtime_code": {
+      "path": "src/narrow_nav/dataset/collection_runtime.py",
+      "sha256": "708c12bb0b4bb269c6ce35aa2870e603aab475f8294a408be3c7b1662e5163d0"
+    },
+    "cooperation_config": {
+      "path": "configs/dataset/cooperation_v1.yaml",
+      "sha256": "487cc89acabb1f9832ddb64383a47f22e7c17964517228f954789a4f23eca878"
+    },
+    "d13_profile": {
+      "path": "configs/dataset/d13_articulated_v4.yaml",
+      "profile_id": "d13_articulated",
+      "profile_sha256": "dda8b5eb7999ee9fa1f536d6b1e0899f0b880f8a91149b17c20b389bbb7875d6",
+      "profile_version": 4,
+      "sha256": "b12a3b17b6839d492054f16577f57f6136afd453d109127e9563ce0ef5c7ed2d"
+    },
+    "human_backend_configs": {
+      "avm_jupedsim": {
+        "path": "configs/humans/avm_jupedsim.yaml",
+        "sha256": "73bb341ac0376904e5015e65e4bbee6c110d9281fda6f359aa21ed99b096d330"
+      },
+      "csm_jupedsim": {
+        "path": "configs/humans/csm_jupedsim.yaml",
+        "sha256": "251cfef5ccc5d3e43b0af5a32fee68b8f9ad27e7e4136def1b7f12661d644ec3"
+      },
+      "orca": {
+        "path": "configs/humans/orca.yaml",
+        "sha256": "edb2233b3da273b2cbdb5f35fdab15bd54b819d2316b9df8923e5d94ece4d297"
+      },
+      "scripted_noncoop": {
+        "path": "configs/humans/scripted_noncoop.yaml",
+        "sha256": "dd2c269df4a798b074eedaea6a57bdcfec9b0adda1cf9e8d468e2996df2fe265"
+      },
+      "sfm_jupedsim": {
+        "path": "configs/humans/sfm_jupedsim.yaml",
+        "sha256": "68edb8e7c7bf55521b828b71fc72061020793537f7bf32966dea1581ca009a0c"
+      }
+    },
+    "layout_diversity": {
+      "path": "configs/dataset/layout_diversity_v2.yaml",
+      "sha256": "529cfb760e14d7d52f6d53523093dd29326c2c86e56728049891ec0f97a02aab"
+    },
+    "native_reset_code": {
+      "path": "src/narrow_nav/dataset/native_reset.py",
+      "sha256": "52688428bb5d295ca497e86af5323bf08af86d022146d5d51c3055573db398fc"
+    },
+    "p1_profile": {
+      "path": "configs/dataset/p1_provisional.yaml",
+      "sha256": "73647156dd4abb4445848f4edcb667f7d5c3bdbca8e73b0387d6f0402ba758c3"
+    },
+    "robot_mjcf": {
+      "path": "sim/mujoco/models/robots/mecanum_robot/robot.xml",
+      "sha256": "d8dc550acc9d275d251e6100d90729550763ab45514b22291e7dc322940fc6e6"
+    },
+    "v1_base_catalog": {
+      "path": "data/catalogs/p1/v4/catalog.json",
+      "sha256": "798938aeff77e994e481df3ae167b8ea1815d7a0b97aa79ef20976a057d11210"
+    },
+    "v1_base_manifest": {
+      "path": "data/catalogs/p1/v4/MANIFEST.json",
+      "sha256": "468fa7a9e2ae6c496673deffb19e7347e6c17bd23d15765b8dcfbbf8bc751e41"
+    },
+    "v1_split": {
+      "sha256": "4507a47e713deb4083adbcb2a3884087940627a05fa136eb445d3600b0f0b2a8"
+    },
+    "world2_base_catalog": {
+      "path": "data/catalogs/p1/v3/catalog.json",
+      "sha256": "13ee25c2bc48b7682443faf620a0864d1cef2f7abc3d5520bf6cf3ba7c46eb17"
+    },
+    "world2_base_manifest": {
+      "path": "data/catalogs/p1/v3/MANIFEST.json",
+      "sha256": "385f39837c249c16e86f268b3d0ae1b0ea605b4696389df16768b7670c003cda"
+    },
+    "world2_split": {
+      "sha256": "93f7ad138331bd1296c9eab40c79a9f3c0d37b8d172cbd4bdc4f6f5e0b1ffd5b"
+    },
+    "world_base_catalog": {
+      "path": "data/catalogs/p1/v2/catalog.json",
+      "sha256": "1b4348d62f4a0e5e2b5ca58e2eef0fd8bb75d8414337343f2454edc0664803c0"
+    },
+    "world_base_manifest": {
+      "path": "data/catalogs/p1/v2/MANIFEST.json",
+      "sha256": "0894f9b841a66bb7ed97c32dffc1614876b36c80f6430773f7c1c1bd7e2045fd"
+    },
+    "world_diversity": {
+      "path": "configs/dataset/d_world_v3.yaml",
+      "sha256": "fe237a62d0b216e17b6e0b53f8490ea25f2c3393832e8dcb128ce60e9c602f4b"
+    },
+    "world_p0_rules": {
+      "path": "configs/dataset/d_world_v3.yaml",
+      "sha256": "fe237a62d0b216e17b6e0b53f8490ea25f2c3393832e8dcb128ce60e9c602f4b"
+    },
+    "world_p1_rules": {
+      "path": "configs/dataset/d_world_os_v3.yaml",
+      "sha256": "90d6edc8cedb4ea179b6e792239fa03d48f4918296f2d3dcda3cd951880f33e2"
+    },
+    "world_split": {
+      "path": "configs/dataset/d18_splits_qa_v4.yaml",
+      "sha256": "5bf8f55c47fe76ee08fe3765e7fcdb0b3cad88abbb8fba77adc67e514cd3e7d2"
+    }
+  },
+  "layout_diversity": {
+    "base_catalog_sha256": "192bb9eb8840923808e537b6edf96f826bf0bc9720bc146c4f420b5acc8521aa",
+    "cells": [
+      {
+        "accepted": 0,
+        "attempted": 24,
+        "cell": [
+          "BC",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 5,
+        "attempted": 24,
+        "cell": [
+          "BC",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 16,
+        "cell": [
+          "BC",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 11,
+        "cell": [
+          "BC",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 10,
+        "cell": [
+          "BC",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "BC",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 0,
+        "attempted": 24,
+        "cell": [
+          "FA",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "FA",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "FA",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 8,
+        "attempted": 17,
+        "cell": [
+          "MG",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 39,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 31,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 38,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 41,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 26,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 30,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 31,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 27,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 30,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 6,
+        "attempted": 24,
+        "cell": [
+          "OT",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 10,
+        "cell": [
+          "OT",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "OT",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      }
+    ],
+    "rules": {
+      "base_catalog": "data/catalogs/p1/v1",
+      "corridor_candidates_per_cell": 8,
+      "duplicate_endpoint_distance_m": 0.3,
+      "duplicate_grid_m": 0.1,
+      "duplicate_iou": 0.95,
+      "os_candidates_per_cell": 24,
+      "pillar_count": [
+        0,
+        3
+      ],
+      "robot_lateral_jitter_m": 1.0,
+      "room_jitter_m": 0.5,
+      "schema_version": 1,
+      "trial_multiplier": 3
+    }
+  },
+  "qualification": "PROVISIONAL_LOCAL",
+  "release": "data/catalogs/p1/v5",
+  "schema_version": 1,
+  "world_diversity": {
+    "base_catalog_sha256": "f30ad2d217a91b8014c1058874029f50d1e6db254f4f8aa22f65de8c49933371",
+    "geometry_count": 1270,
+    "phases": [
+      {
+        "cells": [
+          {
+            "accepted": 16,
+            "attempted": 27,
+            "cell": [
+              "FA",
+              2.4,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 36,
+            "cell": [
+              "FA",
+              3.0,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 26,
+            "cell": [
+              "FA",
+              3.6,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 5,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              0.9,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 3,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              1.2,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 4,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              1.5,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 6,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              1.7,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 5,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              1.9,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 5,
+            "attempted": 24,
+            "cell": [
+              "IN",
+              2.1,
+              ""
+            ],
+            "target_new": 8,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 33,
+            "cell": [
+              "MG",
+              2.4,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 24,
+            "cell": [
+              "MG",
+              3.0,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 32,
+            "cell": [
+              "MG",
+              3.6,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 0,
+            "attempted": 0,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": "circle_radius_below_minimum_for_room"
+          },
+          {
+            "accepted": 35,
+            "attempted": 108,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 24,
+            "attempted": 108,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 36,
+            "attempted": 57,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 29,
+            "attempted": 108,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 36,
+            "attempted": 62,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 36,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 22,
+            "cell": [
+              "OT",
+              2.4,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 21,
+            "cell": [
+              "OT",
+              3.0,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 16,
+            "attempted": 23,
+            "cell": [
+              "OT",
+              3.6,
+              ""
+            ],
+            "target_new": 16,
+            "unavailable_reason": null
+          }
+        ],
+        "journal_key": "e0cfa6aa1dbccecea2c4404fbf0501b68891c9a5995f46ace5b5a094981f8764",
+        "phase": "p0"
+      },
+      {
+        "cells": [
+          {
+            "accepted": 0,
+            "attempted": 0,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": "circle_radius_below_minimum_for_room"
+          },
+          {
+            "accepted": 64,
+            "attempted": 143,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_CLUTTER"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 8,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_CONVERGE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 7,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_DISPERSE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_PARALLEL"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 2,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_SPLIT"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 64,
+            "attempted": 139,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_STATIC"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 2,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 64,
+            "attempted": 93,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_CLUTTER"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 0,
+            "attempted": 9,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_CONVERGE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_DISPERSE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_PARALLEL"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_SPLIT"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 3,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 64,
+            "attempted": 93,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_STATIC"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 5,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_CIRCLE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 64,
+            "attempted": 120,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_CLUTTER"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 0,
+            "attempted": 9,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_CONVERGE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 7,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_DISPERSE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 3,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_PARALLEL"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_SPLIT"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 1,
+            "attempted": 2,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_SQUARE"
+            ],
+            "target_new": 1,
+            "unavailable_reason": null
+          },
+          {
+            "accepted": 64,
+            "attempted": 120,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_STATIC"
+            ],
+            "target_new": 64,
+            "unavailable_reason": null
+          }
+        ],
+        "journal_key": "510efe02f7353af5fa0bbb10edebe0357ed66ccd7db216aa95d8a4588aff656d",
+        "phase": "p1"
+      }
+    ]
+  },
+  "world_diversity_v2": {
+    "base_catalog_sha256": "e59a8d491816d0c2d206baa1afdc2d3be3b22e3153ddd35da9e11a5005f5935a",
+    "fp": {
+      "attempted": 271,
+      "exclusion_threshold": 60,
+      "included": true,
+      "qualified": 141,
+      "target": 120,
+      "train_geometries": 123
+    },
+    "geometry_count": 1826,
+    "phases": [
+      {
+        "cells": [
+          {
+            "accepted": 20,
+            "attempted": 34,
+            "cell": [
+              "FP",
+              1.2,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 20,
+            "attempted": 41,
+            "cell": [
+              "FP",
+              1.5,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 20,
+            "attempted": 33,
+            "cell": [
+              "FP",
+              1.7,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 20,
+            "attempted": 38,
+            "cell": [
+              "FP",
+              1.9,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 20,
+            "attempted": 38,
+            "cell": [
+              "FP",
+              2.1,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 20,
+            "attempted": 54,
+            "cell": [
+              "FP",
+              2.4,
+              ""
+            ],
+            "target": 20
+          },
+          {
+            "accepted": 3,
+            "attempted": 4,
+            "cell": [
+              "IN",
+              0.9,
+              ""
+            ],
+            "target": 3
+          },
+          {
+            "accepted": 5,
+            "attempted": 7,
+            "cell": [
+              "IN",
+              1.2,
+              ""
+            ],
+            "target": 5
+          },
+          {
+            "accepted": 4,
+            "attempted": 5,
+            "cell": [
+              "IN",
+              1.5,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 2,
+            "attempted": 2,
+            "cell": [
+              "IN",
+              1.7,
+              ""
+            ],
+            "target": 2
+          },
+          {
+            "accepted": 3,
+            "attempted": 4,
+            "cell": [
+              "IN",
+              1.9,
+              ""
+            ],
+            "target": 3
+          },
+          {
+            "accepted": 3,
+            "attempted": 3,
+            "cell": [
+              "IN",
+              2.1,
+              ""
+            ],
+            "target": 3
+          },
+          {
+            "accepted": 15,
+            "attempted": 80,
+            "cell": [
+              "OS",
+              6.0,
+              "OS_CIRCLE"
+            ],
+            "target": 16
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              8.0,
+              "OS_CONVERGE"
+            ],
+            "target": 1
+          },
+          {
+            "accepted": 1,
+            "attempted": 1,
+            "cell": [
+              "OS",
+              10.0,
+              "OS_CONVERGE"
+            ],
+            "target": 1
+          }
+        ],
+        "journal_key": "098e61ea8b5a460578d2fd8a36c6189b1ab0c34a91048c9bbbab5cee8b2c7c6f"
+      },
+      {
+        "cells": [
+          {
+            "accepted": 3,
+            "attempt_limit": 40,
+            "attempted": 40,
+            "cell": [
+              "BC",
+              1.2,
+              ""
+            ],
+            "target": 8
+          },
+          {
+            "accepted": 14,
+            "attempt_limit": 80,
+            "attempted": 80,
+            "cell": [
+              "BC",
+              1.5,
+              ""
+            ],
+            "target": 16
+          },
+          {
+            "accepted": 22,
+            "attempt_limit": 110,
+            "attempted": 92,
+            "cell": [
+              "BC",
+              1.7,
+              ""
+            ],
+            "target": 22
+          },
+          {
+            "accepted": 23,
+            "attempt_limit": 115,
+            "attempted": 79,
+            "cell": [
+              "BC",
+              1.9,
+              ""
+            ],
+            "target": 23
+          },
+          {
+            "accepted": 27,
+            "attempt_limit": 135,
+            "attempted": 93,
+            "cell": [
+              "BC",
+              2.1,
+              ""
+            ],
+            "target": 27
+          },
+          {
+            "accepted": 7,
+            "attempt_limit": 35,
+            "attempted": 7,
+            "cell": [
+              "FA",
+              1.2,
+              ""
+            ],
+            "target": 7
+          },
+          {
+            "accepted": 7,
+            "attempt_limit": 35,
+            "attempted": 7,
+            "cell": [
+              "FA",
+              1.5,
+              ""
+            ],
+            "target": 7
+          },
+          {
+            "accepted": 8,
+            "attempt_limit": 40,
+            "attempted": 8,
+            "cell": [
+              "FA",
+              1.7,
+              ""
+            ],
+            "target": 8
+          },
+          {
+            "accepted": 8,
+            "attempt_limit": 40,
+            "attempted": 9,
+            "cell": [
+              "FA",
+              1.9,
+              ""
+            ],
+            "target": 8
+          },
+          {
+            "accepted": 8,
+            "attempt_limit": 40,
+            "attempted": 8,
+            "cell": [
+              "FA",
+              2.1,
+              ""
+            ],
+            "target": 8
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 9,
+            "cell": [
+              "FA",
+              2.4,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 4,
+            "attempt_limit": 20,
+            "attempted": 10,
+            "cell": [
+              "FA",
+              3.0,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 10,
+            "cell": [
+              "FA",
+              3.6,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 4,
+            "attempt_limit": 20,
+            "attempted": 12,
+            "cell": [
+              "FP",
+              1.2,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 3,
+            "attempt_limit": 15,
+            "attempted": 4,
+            "cell": [
+              "FP",
+              1.5,
+              ""
+            ],
+            "target": 3
+          },
+          {
+            "accepted": 4,
+            "attempt_limit": 20,
+            "attempted": 4,
+            "cell": [
+              "FP",
+              1.7,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 4,
+            "attempt_limit": 20,
+            "attempted": 5,
+            "cell": [
+              "FP",
+              1.9,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 4,
+            "attempt_limit": 20,
+            "attempted": 6,
+            "cell": [
+              "FP",
+              2.1,
+              ""
+            ],
+            "target": 4
+          },
+          {
+            "accepted": 2,
+            "attempt_limit": 10,
+            "attempted": 2,
+            "cell": [
+              "FP",
+              2.4,
+              ""
+            ],
+            "target": 2
+          },
+          {
+            "accepted": 0,
+            "attempt_limit": 90,
+            "attempted": 90,
+            "cell": [
+              "MG",
+              2.1,
+              ""
+            ],
+            "target": 18
+          },
+          {
+            "accepted": 18,
+            "attempt_limit": 90,
+            "attempted": 43,
+            "cell": [
+              "MG",
+              2.4,
+              ""
+            ],
+            "target": 18
+          },
+          {
+            "accepted": 24,
+            "attempt_limit": 120,
+            "attempted": 61,
+            "cell": [
+              "MG",
+              3.0,
+              ""
+            ],
+            "target": 24
+          },
+          {
+            "accepted": 18,
+            "attempt_limit": 90,
+            "attempted": 37,
+            "cell": [
+              "MG",
+              3.6,
+              ""
+            ],
+            "target": 18
+          },
+          {
+            "accepted": 15,
+            "attempt_limit": 75,
+            "attempted": 16,
+            "cell": [
+              "ND",
+              0.9,
+              ""
+            ],
+            "target": 15
+          },
+          {
+            "accepted": 15,
+            "attempt_limit": 75,
+            "attempted": 16,
+            "cell": [
+              "ND",
+              1.2,
+              ""
+            ],
+            "target": 15
+          },
+          {
+            "accepted": 15,
+            "attempt_limit": 75,
+            "attempted": 17,
+            "cell": [
+              "ND",
+              1.5,
+              ""
+            ],
+            "target": 15
+          },
+          {
+            "accepted": 14,
+            "attempt_limit": 70,
+            "attempted": 16,
+            "cell": [
+              "ND",
+              1.7,
+              ""
+            ],
+            "target": 14
+          },
+          {
+            "accepted": 14,
+            "attempt_limit": 70,
+            "attempted": 14,
+            "cell": [
+              "ND",
+              1.9,
+              ""
+            ],
+            "target": 14
+          },
+          {
+            "accepted": 14,
+            "attempt_limit": 70,
+            "attempted": 16,
+            "cell": [
+              "ND",
+              2.1,
+              ""
+            ],
+            "target": 14
+          },
+          {
+            "accepted": 2,
+            "attempt_limit": 10,
+            "attempted": 6,
+            "cell": [
+              "OT",
+              0.9,
+              ""
+            ],
+            "target": 2
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 8,
+            "cell": [
+              "OT",
+              1.2,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 5,
+            "attempt_limit": 25,
+            "attempted": 5,
+            "cell": [
+              "OT",
+              1.5,
+              ""
+            ],
+            "target": 5
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 7,
+            "cell": [
+              "OT",
+              1.7,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 6,
+            "cell": [
+              "OT",
+              1.9,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 7,
+            "cell": [
+              "OT",
+              2.1,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 5,
+            "attempt_limit": 25,
+            "attempted": 10,
+            "cell": [
+              "OT",
+              2.4,
+              ""
+            ],
+            "target": 5
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 8,
+            "cell": [
+              "OT",
+              3.0,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 5,
+            "attempt_limit": 25,
+            "attempted": 8,
+            "cell": [
+              "OT",
+              3.6,
+              ""
+            ],
+            "target": 5
+          }
+        ],
+        "journal_key": "88b78b4d98316b46c3bda75102f120acb7ff4e46ee1f7878ee4d4f0cb5832cad"
+      },
+      {
+        "cells": [
+          {
+            "accepted": 0,
+            "attempt_limit": 10,
+            "attempted": 10,
+            "cell": [
+              "BC",
+              1.7,
+              ""
+            ],
+            "target": 2
+          },
+          {
+            "accepted": 3,
+            "attempt_limit": 15,
+            "attempted": 10,
+            "cell": [
+              "BC",
+              1.9,
+              ""
+            ],
+            "target": 3
+          },
+          {
+            "accepted": 2,
+            "attempt_limit": 10,
+            "attempted": 6,
+            "cell": [
+              "BC",
+              2.1,
+              ""
+            ],
+            "target": 2
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 11,
+            "cell": [
+              "MG",
+              2.4,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 18,
+            "cell": [
+              "MG",
+              3.0,
+              ""
+            ],
+            "target": 6
+          },
+          {
+            "accepted": 6,
+            "attempt_limit": 30,
+            "attempted": 13,
+            "cell": [
+              "MG",
+              3.6,
+              ""
+            ],
+            "target": 6
+          }
+        ],
+        "journal_key": "88b78b4d98316b46c3bda75102f120acb7ff4e46ee1f7878ee4d4f0cb5832cad"
+      },
+      {
+        "cells": [
+          {
+            "accepted": 18,
+            "attempt_limit": 90,
+            "attempted": 19,
+            "cell": [
+              "MG",
+              2.1,
+              ""
+            ],
+            "target": 18
+          }
+        ],
+        "journal_key": "d86784e0a187e283555cfd65271de16e2ad3eb79e3b93e1dc7aa3708bd0db526"
+      }
+    ],
+    "split_config_sha256": "93f7ad138331bd1296c9eab40c79a9f3c0d37b8d172cbd4bdc4f6f5e0b1ffd5b"
+  }
+}
