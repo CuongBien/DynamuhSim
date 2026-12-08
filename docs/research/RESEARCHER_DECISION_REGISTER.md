@@ -181,14 +181,14 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
 
 **D19-PARITY · Chốt 2026-12-08.** Mỗi split được thu từ đúng một nền tảng đã khóa trước lần thu đầu tiên. Bản ghi episode và manifest phải có dấu nền tảng. Kết quả parity 12 trial Local–Colab dùng để chẩn đoán, kể cả khi hai nền tảng có khác biệt. Với cổng tương thích runtime, xem D19-EXEC.
 
-
 - **Mốc chặn:** Đợt 4 (`TASK 09.11C` / trước khi thu dữ liệu trên Colab Pro).
 
 - **Hiện trạng:** Cổng Local đã đạt `PASS_LOCAL` ([TASK_09_00E_REPORT.md](../reports/dataset/TASK_09_00E_REPORT.md), exact parity 10/10 giữa EGL và OSMesa). Cổng Colab hiện là **`NOT_EXECUTED_ON_COLAB`**, chặn trực tiếp [TASK_09_11C.md](../tasks/dataset/TASK_09_11C.md) và mọi đợt thu trên Colab Pro + Google Drive.
-- **Yêu cầu binary & ABI đã khóa (từ 08F):**
+- **Yêu cầu binary & ABI cho D19-EXEC (từ 08F):**
   - Nền tảng `Linux x86_64`, `CPython 3.12.3`, `uv == 0.13.7`, `mujoco == 4.0.0`, `numpy == 2.5.4`, `shapely == 2.1.2`.
   - `jupedsim-1.4.2+task04u-cp312-cp312-linux_x86_64.whl`: SHA-256 `76997cc89c2cbfd44fb7279925cfa2ac884a06802b14bd2c3f1bed8d8eebd94c` (cần tối đa `GLIBC_2.35`, `GLIBCXX_3.4.32`).
   - `pyrvo2-cp312-installed.tar.gz`: SHA-256 `9a14d2c641249502e056ddee80494acd77e63cdb9ac0443a4e0af6ab800f9617` (cần tối đa `GLIBCXX_3.4.29`).
+- Qualification hình học và dry-run của D-WORLD dùng `shapely == 2.2.0` theo môi trường đã ghim trong [notebook Colab](../../scripts/colab/d_env_colab.ipynb).
 - **Quy trình researcher cần chạy trên Colab Pro** (tối thiểu 1 CPU VM và 1 GPU VM có mount Google Drive thật):
   - *Cell 1 (Python):*
     ```python
@@ -209,7 +209,7 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
     set -euo pipefail
     unset PYTHONPATH DISPLAY WAYLAND_DISPLAY
     cd /content/DynamuhSim
-    expected="<COMMIT_SHA_DA_PUSH_TREN_MUJOCO>"
+    expected="<COMMIT_SHA_DA_CHECKOUT_TREN_COLAB>"
     storage="/content/drive/MyDrive/DynamuhSim"
     local_bundle="<TEN_FILE_BUNDLE_LOCAL>.tar.gz"
     inputs="$storage/native-inputs"
@@ -250,7 +250,7 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
       --publish-dir "$storage/preflight-results" --local-reference "$work/local-reference"
     ```
 - **Artifact cần nộp lại:** `task_09_00e_*.tar.gz`, `task_09_00e_*.tar.gz.sha256` (gồm `manifest.json`, `parity_traces.json`, `pytest.xml`, log `gl_egl.*`/`gl_osmesa.*`) và output của Cell 2.
-- **Chính sách cần chốt sau khi có kết quả:** (1) Yêu cầu bit-exact (thu trên 1 nền tảng duy nhất) hay đặt ngưỡng dung sai định lượng cho `pose (m)`, `yaw (rad)`, `contact (ms)`, `depth (m)` khi trộn shard Local–Colab; (2) Cho phép hay không tạo profile build native riêng cho Colab nếu image Colab khác ABI/Python.
+- **Điểm còn mở của D19-EXEC.** Quyết định về profile build riêng cho Colab chờ kết quả preflight nếu image Colab khác ABI hoặc Python.
 
 ### 6. Hạng mục hậu kỳ `TASK 09.15` (Sim-to-Real & Đồng bộ DOCX) · Đợt 5
 
