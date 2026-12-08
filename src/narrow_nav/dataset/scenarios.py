@@ -243,7 +243,7 @@ def _routes(code, interaction, actors, doorway_y=0.0):
     return routes
 
 
-def _surveys(code, routes, walkable, doorway_y=0.0):
+def _surveys(code, routes, walkable, doorway_y=0.0, crossing_x=0.0):
     robot, human = tuple(routes.values())[:2]
     if code == "BC":
         return [
@@ -262,7 +262,7 @@ def _surveys(code, routes, walkable, doorway_y=0.0):
     ]
     if code == "IN":
         spans.append(
-            survey_sections(walkable, "cross_arm", 1, (human[0][1], human[-1][1]), 0.0)
+            survey_sections(walkable, "cross_arm", 1, (human[0][1], human[-1][1]), crossing_x)
         )
     return spans
 
@@ -345,6 +345,7 @@ def _interaction_checks(
     timeout,
     walkable,
     speed_limits,
+    crossing_x=0.0,
 ):
     robot, human = tuple(routes)[:2]
     params = settings["witness_speed_mps"]
@@ -353,7 +354,7 @@ def _interaction_checks(
     speeds[robot] = selected.get("robot", params["default_robot"])
     if interaction == "crossing":
         # Conflict design: both actors aim for the same arrival time at the crossing.
-        speeds[robot] = speeds[human] * abs(routes[robot][0][0] / routes[human][0][1])
+        speeds[robot] = speeds[human] * abs((routes[robot][0][0] - crossing_x) / routes[human][0][1])
     margin = settings["planning_margin_m"]
     if any(
         not 0
@@ -616,7 +617,8 @@ def _compile_case(
     paths, jitter = _scene_checks(
         actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
     )
-    sections = _surveys(code, routes, walkable, doorway_y)
+    crossing_x = layout_variant.parameters.get("intersection_center_x_m", 0.0) if layout_variant else 0.0
+    sections = _surveys(code, routes, walkable, doorway_y, crossing_x)
     opening = min(section["min_width_m"] for section in sections)
     if not isclose(opening, width, abs_tol=TOLERANCE_M, rel_tol=0):
         raise ValueError(f"{code}/{interaction} aperture {opening} != {width}")
@@ -734,6 +736,7 @@ def _compile_case(
         runtime["experiments"]["duration_ns"] / 1e9,
         polygon,
         (base.robots.max_linear_speed_mps, base.scenarios.human_profile.max_speed_mps),
+        crossing_x,
     )
     corridor = {
         "corridor_width_m": width,
@@ -820,7 +823,11 @@ def _actor_override(actor):
 def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     """D-ENV E4: compile one OS candidate (room, pillars, robot, humans with route legs)."""
     width, length = candidate.room_m
+    floorplan = candidate.params.get("floorplan")
     width_nominal = candidate.params.get("room_nominal_m", candidate.room_m)[0]
+    if floorplan:
+        width = floorplan["bottleneck_width_m"]
+        width_nominal = floorplan["width_nominal_m"]
     humans = candidate.humans
     mean_speed = (
         sum(h["speed_mps"] for h in humans) / len(humans)
@@ -844,14 +851,25 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         static_overrides.append(
             f"+worlds.static_human_proxy_yaws_rad={json.dumps(candidate.static_human_proxy_yaws_rad)}"
         )
-    base = compose_config(
-        repo / "configs",
-        overrides=(
-            "worlds=open_space",
+    world_id = floorplan["world_id"] if floorplan else "open_space"
+    world_mount = (
+        tuple(floorplan["world_overrides"]) if floorplan else (
             f"worlds.length_m={length}",
             f"worlds.width_m={width}",
             f"worlds.pillars_xy_m={json.dumps([list(p) for p in candidate.pillars_xy_m])}",
             *static_overrides,
+        )
+    )
+    floorplan_e1 = None
+    if floorplan:
+        evaluated, floorplan_e1 = _head_count_rule("FP", width, width_nominal, (robot, people), mean_speed, env)
+        if evaluated[1] != people:
+            raise ExcludedCase("floorplan_roster_exceeds_bottleneck_e1", floorplan_e1)
+    base = compose_config(
+        repo / "configs",
+        overrides=(
+            f"worlds={world_id}",
+            *world_mount,
             "scenarios=open_space",
             f"humans={settings['backends'][0]}",
             "robots=mecanum_robot",
@@ -887,6 +905,16 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
     )
     robot_path = paths["robot"]
+    if floorplan:
+        length_m = robot_path["static_shortest_path_m"]
+        if not 6.0 <= length_m <= 16.0:
+            raise ExcludedCase("floorplan_reference_length", {"length_m": length_m})
+        from shapely.geometry import LineString
+
+        reference = LineString(robot_path["static_shortest_path_xy_m"])
+        crossing = [name for name, route in routes.items() if name != "robot" and LineString(route).crosses(reference)]
+        if not crossing:
+            raise ExcludedCase("floorplan_missing_crossing", {})
     dt = base.simulation.control_dt_ns
     ticks = ceil(
         settings["timeout_factor"] * robot_path["static_shortest_path_m"]
@@ -937,12 +965,12 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         norm = dist(a, b)
         jitter_directions[human["id"]] = [(b[0] - a[0]) / norm, (b[1] - a[1]) / norm]
     geometry_id = walkable.geometry_hash
-    layout_id = f"open_space_{geometry_id[:16]}"
+    layout_id = f"{'floorplan' if floorplan else 'open_space'}_{geometry_id[:16]}"
     geometry = {
         "schema_version": 1,
         "frame_id": "world",
         "length_unit": "m",
-        "world_id": "open_space",
+        "world_id": world_id,
         "layout_id": layout_id,
         "geometry_sha256": geometry_id,
         "static_projection_error_m": walkable.projection_error_m,
@@ -967,7 +995,7 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         "os_room_id": candidate.params["room_id"],
         "os_trial": candidate.trial,
         "os_parameters": candidate.params,
-        "world_id": "open_space",
+        "world_id": world_id,
         "layout_id": layout_id,
         "geometry_sha256": geometry_id,
         "corridor_geometry": {
@@ -1007,6 +1035,17 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
             "spawn_shift_m": 0.0,
         },
     }
+    if floorplan:
+        for key in ("os_pattern", "os_room_id", "os_trial", "os_parameters"):
+            case.pop(key)
+        case.update(
+            scenario_card_id="FP",
+            benchmark_card_id="FP_Floorplan",
+            benchmark_binding_approval="docs/research/RESEARCHER_DECISION_REGISTER.md (D-WORLD-2 3e)",
+            interaction=floorplan["recipe"],
+            floorplan={**floorplan, "crossing_humans": crossing},
+            env_rules={**floorplan_e1, "spawn_shift_m": 0.0},
+        )
     lane_rule = {
         "profile_id": lane_profile["profile_id"],
         "profile_version": lane_profile["profile_version"],

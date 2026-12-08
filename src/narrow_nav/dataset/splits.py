@@ -23,9 +23,9 @@ several catalog cases (OT interactions, the ND counterexample), they rotate in t
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import reduce
 from math import ceil, gcd
@@ -96,6 +96,23 @@ def load_split_qa_config(path: Path) -> dict[str, Any]:
             raise ValueError("unsupported parent split configuration")
         raw = OmegaConf.to_container(OmegaConf.merge(load_split_qa_config(path.with_name(base)), raw))
     return validate_split_config(raw)
+
+
+def world2_split_config(repo: Path, *, fp: bool, enforce_caps: bool = True) -> dict[str, Any]:
+    """Versioned p1-v6 policy layered over the approved D18 split."""
+    config = load_split_qa_config(repo / "configs/dataset/d18_splits_qa_v4.yaml")
+    config["config_id"] = "d18_splits_qa_v5"
+    splits = config["splits"]
+    splits["catalog_release"] = "data/catalogs/p1/v4/catalog.json"
+    if fp:
+        splits["expected_id_cards"].append("FP")
+    splits["world2"] = {
+        "train_geometry_max": 40,
+        "train_card_mean_max": 12,
+        "target_families_per_geometry": 30,
+        "enforce_caps": enforce_caps,
+    }
+    return config
 
 
 def validate_split_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -202,6 +219,9 @@ class PartDesign:
     # class only visits cells holding a case that admits scripted_noncoop); None = ``cells``.
     class_cells: tuple[tuple[tuple[str, float, str], ...] | None, ...] | None = None
 
+    # p1-v6 locks the finite slot order after the card quotas and geometry transfers.
+    release_order: tuple[Stratum, ...] | None = None
+
     def cells_for(self, index: int) -> tuple[tuple[str, float, str], ...]:
         own = None if self.class_cells is None else self.class_cells[index]
         return self.cells if own is None else own
@@ -245,6 +265,24 @@ def stratum_quotas(design: PartDesign, quota: int) -> dict[Stratum, int]:
     return counts
 
 
+def _exact_card_quotas(design, quota):
+    """Divide every part equally across cards, subject to its eligible strata."""
+    cards = sorted({s.scenario_card_id for s in design.strata()})
+    each, extra = divmod(quota, len(cards))
+    counts = dict.fromkeys(design.strata(), 0)
+    for rank, card in enumerate(cards):
+        classes, weights, lists = [], [], []
+        for i, key in enumerate(design.classes):
+            cells = tuple(dict.fromkeys(c for c in design.cells_for(i) if c[0] == card))
+            if cells:
+                classes.append(key)
+                weights.append(design.class_weights[i])
+                lists.append(cells)
+        part = PartDesign(tuple(classes), tuple(weights), lists[0], tuple(lists))
+        counts.update(stratum_quotas(part, each + (rank < extra)))
+    return counts
+
+
 def interleave(design: PartDesign, available: dict[Stratum, int]) -> list[Stratum]:
     """Picks of the design sequence until every stratum has used its ``available`` families.
 
@@ -265,7 +303,53 @@ def interleave(design: PartDesign, available: dict[Stratum, int]) -> list[Stratu
     return out
 
 
-def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends, allowed, novelty=None):
+def _capped_training(design, counts, buckets, geometries, cap):
+    """Assign local capacity first and transfer only overflow to the nearest width."""
+    uses = Counter()
+    chosen = defaultdict(list)
+    alternatives = defaultdict(list)
+    eligibility = Counter(g for bucket in buckets.values() for g in {geometries[c] for c in bucket})
+    for s, bucket in buckets.items():
+        if bucket:
+            alternatives[s.scenario_card_id, s.backend, s.cooperation_class].append(s)
+
+    def pick(stratum):
+        case_id = min(
+            (c for c in buckets[stratum] if uses[geometries[c]] < cap),
+            key=lambda c: (uses[geometries[c]], eligibility[geometries[c]], c),
+            default=None,
+        )
+        if case_id is not None:
+            uses[geometries[case_id]] += 1
+            chosen[stratum].append(case_id)
+        return case_id
+
+    overflow = []
+    for stratum in interleave(design, counts):
+        if pick(stratum) is None:
+            overflow.append(stratum)
+    moves = Counter()
+    for source in overflow:
+        destinations = alternatives[source.scenario_card_id, source.backend, source.cooperation_class]
+        ordered = sorted(destinations, key=lambda s: (
+            abs(s.corridor_width_m - source.corridor_width_m),
+            s.subtype != source.subtype,
+            s,
+        ))
+        for dest in ordered:
+            if pick(dest) is not None:
+                moves[source, dest] += 1
+                break
+        else:
+            raise ValueError(f"insufficient train geometry capacity for {source} at cap {cap}")
+    transfers = [
+        {"from": source.as_dict(), "to": dest.as_dict(), "families": count}
+        for (source, dest), count in sorted(moves.items())
+    ]
+    return {s: len(chosen[s]) for s in counts}, chosen, transfers
+
+
+def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends, allowed, novelty=None, prefer_lowest_iou=False):
     """Reserve whole geometries for each evaluation part, with remaining layouts in train."""
     groups = {}
     for case in cases:
@@ -297,8 +381,8 @@ def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends
             geometry for geometry, pairs in needs_by_part["train"].items()
             if pairs and assignment.get(geometry, "train") == "train"
         }
-        novelty_scores = {}
-        if prefer_novel:
+        novelty_scores, rankings = {}, {}
+        if prefer_novel and not prefer_lowest_iou:
             # Compare to every layout still eligible for training. This upper bound can
             # only fall as other layouts are reserved for evaluation.
             for geometry in remaining:
@@ -308,13 +392,27 @@ def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends
                 )
                 novelty_scores[geometry] = 0.0 if score is None else score
 
+        def current_iou(geometry, rankings=rankings, potential_training=potential_training):
+            if geometry not in rankings:
+                cards = {case["scenario_card_id"] for case in groups[geometry]}
+                rankings[geometry] = novelty.rank_same_card_iou(geometry, cards, potential_training)
+            return next((score for score, other in rankings[geometry] if other in potential_training), 0.0)
+
         while uncovered:
-            geometry = min(remaining, key=lambda g: (
-                -sum(Fraction(1, counts[pair]) for pair in sorted(remaining[g] & uncovered)),
-                novelty_scores.get(g, 0.0) > novelty.threshold if prefer_novel else False,
-                novelty_scores.get(g, 0.0),
-                fingerprint((plan_id, part, g)),
-            ))
+            if prefer_novel and prefer_lowest_iou:
+                scarcest = min(uncovered, key=lambda pair: (counts[pair], pair))
+                geometry = min(
+                    (g for g, cover in remaining.items() if scarcest in cover),
+                    key=lambda g: (current_iou(g), -len(remaining[g] & uncovered), fingerprint((plan_id, part, g))),
+                )
+                potential_training.discard(geometry)
+            else:
+                geometry = min(remaining, key=lambda g: (
+                    -sum(Fraction(1, counts[pair]) for pair in sorted(remaining[g] & uncovered)),
+                    novelty_scores.get(g, 0.0) > novelty.threshold if prefer_novel else False,
+                    novelty_scores.get(g, 0.0),
+                    fingerprint((plan_id, part, g)),
+                ))
             uncovered -= remaining.pop(geometry)
             assignment[geometry] = part
     for geometry in sorted(groups):
@@ -336,6 +434,7 @@ class SplitAllocation:
         self.config = config
         self.plan_id = plan_id
         splits = config["splits"]
+        world2 = splits.get("world2")
         ind, held, quotas = splits["in_distribution"], splits["held_out"], splits["quotas"]
         nc = ind["noncooperative"]
         held_card = held["scenario_card"]["scenario_card_id"]
@@ -404,11 +503,19 @@ class SplitAllocation:
             from .world_novelty import WorldNovelty
 
             novelty = WorldNovelty(catalog, cases, rules)
+        # The assignment seed depends on case eligibility rather than final catalog
+        # metadata, since the catalog itself publishes the resulting eval IoU.
+        assignment_seed = (
+            fingerprint(("p1-v6", sorted((c["case_id"], c["geometry_sha256"],
+                                          sorted(self.backend_exclusions[c["case_id"]]),
+                                          self.nc_allowed[c["case_id"]]) for c in cases)))
+            if world2 else plan_id
+        )
         self.case_parts = (
             _assign_layout_parts(
-                cases, plan_id=plan_id, held_card=held_card, held_backend=held_backend,
+                cases, plan_id=assignment_seed, held_card=held_card, held_backend=held_backend,
                 id_backends=tuple(dict.fromkeys(b for b, _ in id_classes)), allowed=self.allowed,
-                novelty=novelty,
+                novelty=novelty, prefer_lowest_iou=bool(world2),
             ) if isolated else {}
         )
 
@@ -478,17 +585,28 @@ class SplitAllocation:
         self.families: list[PlannedFamily] = []
         self.by_part: dict[str, list[PlannedFamily]] = {}
         self.stratum_quota: dict[str, dict[Stratum, int]] = {}
+        self.geometry_quota_transfers = []
+        geometries = {c["case_id"]: c["geometry_sha256"] for c in cases} if world2 else {}
+        self.original_train_quota = {}
         for part in PART_ORDER:
             design = self.designs[part]
-            counts = stratum_quotas(design, self.part_quota[part])
-            self.stratum_quota[part] = counts
-            pools = {s: self._pool_size(n) for s, n in counts.items()}
-            ordered = {s: self._stratum_order(part, s, pools[s]) for s in counts}
-            cursor = dict.fromkeys(counts, 0)
+            quota = _exact_card_quotas if world2 else stratum_quotas
+            counts = quota(design, self.part_quota[part])
             buckets = {
                 s: case_pool((s.scenario_card_id, s.corridor_width_m, s.subtype), s.backend, part)
                 for s in counts
             }
+            chosen = {}
+            if world2 and part == "train":
+                self.original_train_quota = counts.copy()
+                if world2["enforce_caps"]:
+                    counts, chosen, self.geometry_quota_transfers = _capped_training(
+                        design, counts, buckets, geometries, world2["train_geometry_max"],
+                    )
+            self.stratum_quota[part] = counts
+            pools = {s: self._pool_size(n) for s, n in counts.items()}
+            ordered = {s: self._stratum_order(part, s, pools[s]) for s in counts}
+            cursor = dict.fromkeys(counts, 0)
             case_uses: Counter[str] = Counter()
             eligible_strata = Counter(
                 case_id for s, bucket in buckets.items() if pools[s] for case_id in bucket
@@ -503,9 +621,11 @@ class SplitAllocation:
                     raise ValueError(f"no case of cell {s} admits {s.backend}")
                 # Share the rotation across backend and H/NC strata in p1-v4.
                 # Give cases with fewer eligible strata an early slot when tied.
-                if isolated:
-                    case_id = min(bucket, key=lambda c: (case_uses[c], eligible_strata[c], c))
-                    case_uses[case_id] += 1
+                if s in chosen and position < counts[s]:
+                    case_id = chosen[s][position]
+                elif isolated:
+                    case_id = min(bucket, key=lambda c: (case_uses[geometries.get(c, c)], eligible_strata[c], c))
+                    case_uses[geometries.get(case_id, case_id)] += 1
                 else:
                     case_id = bucket[position % len(bucket)]
                 families.append(
@@ -521,8 +641,15 @@ class SplitAllocation:
                         case_id=case_id,
                     )
                 )
+            if world2:
+                self.designs[part] = replace(
+                    design, release_order=tuple(f.stratum for f in families if not f.is_reserve),
+                )
             self.by_part[part] = families
             self.families.extend(families)
+        self.eval_iou_by_geometry = {}
+        if world2:
+            self.eval_iou_by_geometry = novelty.evaluation_geometry(cases, self.families, self.case_parts)
         ids = [f.family_id for f in self.families]
         if len(set(ids)) != len(ids):
             raise ValueError("family_id collision in the split allocation")
@@ -571,9 +698,9 @@ def select_release(
 ) -> list[PlannedFamily]:
     """First ``quota`` QA-kept families of a part, in the design's interleaved order.
 
-    An excluded (infrastructure-rejected) family is skipped and the next family of the same
-    stratum takes its slot, so the stratum proportions survive rejections while reserves last.
-    Raises when a stratum runs out before the quota is met.
+    p1-v6 uses the finite, locked order after quota transfers. Earlier plans use the
+    design's unconstrained sequence. An infrastructure rejection takes the next kept
+    family from the same stratum, with an error if that stratum is out of reserves.
     """
     kept: dict[Stratum, list[PlannedFamily]] = {}
     for family in sorted(families, key=lambda f: (f.stratum, f.stratum_rank)):
@@ -581,7 +708,9 @@ def select_release(
             kept.setdefault(family.stratum, []).append(family)
     cursor: dict[Stratum, int] = {}
     out: list[PlannedFamily] = []
-    picks = design.sequence()
+    if design.release_order is not None and quota > len(design.release_order):
+        raise ValueError(f"release quota {quota} exceeds {len(design.release_order)} planned slots")
+    picks = design.sequence() if design.release_order is None else iter(design.release_order)
     while len(out) < quota:
         s = next(picks)
         bucket = kept.get(s, [])

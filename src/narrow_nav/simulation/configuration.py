@@ -274,6 +274,10 @@ def _world_spec(
             (float(x), float(y), float(w), float(h))
             for x, y, w, h in (OmegaConf.select(world, "boxes_xywh_m") or ())
         ),
+        intersection_center_x_m=finite(
+            OmegaConf.select(world, "intersection_center_x_m", default=0.0),
+            "worlds.intersection_center_x_m",
+        ),
     )
     if width is None:
         return base, None

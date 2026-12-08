@@ -77,6 +77,14 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
         for phase in world.get("phases", []):
             path = phase["rules_path"]
             inputs[f"world_{phase['phase']}_rules"] = {"path": path, "sha256": _file_sha(repo / path)}
+    if v4 := catalog.get("world_diversity_v2"):
+        path = v4["base_catalog"]
+        dirs = Path(path).parent
+        for key, value in (("world2_base_catalog", path), ("world2_base_manifest", (dirs / "MANIFEST.json").as_posix())):
+            inputs[key] = {"path": value, "sha256": _file_sha(repo / value)}
+        if v4["split_config_sha256"] != fingerprint(v4["split_config"]):
+            raise ValueError("p1-v6 split configuration fingerprint mismatch")
+        inputs["world2_split"] = {"sha256": v4["split_config_sha256"]}
     return inputs
 
 
@@ -152,6 +160,13 @@ def write_catalog_release(
         }
         manifest["world_diversity"]["phases"] = [
             {key: p[key] for key in ("phase", "cells", "journal_key")} for p in world["phases"]
+        ]
+    if v4 := catalog.get("world_diversity_v2"):
+        manifest["world_diversity_v2"] = {
+            key: v4[key] for key in ("base_catalog_sha256", "geometry_count", "split_config_sha256", "fp")
+        }
+        manifest["world_diversity_v2"]["phases"] = [
+            {key: phase[key] for key in ("journal_key", "cells")} for phase in v4["phases"]
         ]
     (release_dir / "MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

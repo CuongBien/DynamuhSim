@@ -371,6 +371,7 @@ class WorldSpec:
     door_offset_y_m: float = 0.0
     door_rooms_m: tuple[tuple[float, float], ...] = ()
     boxes_xywh_m: tuple[tuple[float, float, float, float], ...] = ()
+    intersection_center_x_m: float = 0.0
 
     def _doorway_collision(self) -> WorldCollision:
         if len(self.door_rooms_m) != 2 or any(len(room) != 2 for room in self.door_rooms_m):
@@ -411,8 +412,12 @@ class WorldSpec:
         end = self.corridor_length_m + half_width
         outside = end + thickness
         floor = Rectangle(-end, end, -end, end)
-        spans = ((-outside, -half_width), (half_width, outside))
-        corners = tuple(Rectangle(x0, x1, y0, y1) for x0, x1 in spans for y0, y1 in spans)
+        crossing = finite(self.intersection_center_x_m, "intersection_center_x_m")
+        if abs(crossing) >= self.corridor_length_m:
+            raise ConfigurationError("intersection centre must leave a main corridor on both sides")
+        xs = ((-outside, crossing - half_width), (crossing + half_width, outside))
+        ys = ((-outside, -half_width), (half_width, outside))
+        corners = tuple(Rectangle(x0, x1, y0, y1) for x0, x1 in xs for y0, y1 in ys)
         caps = (
             Rectangle(-outside, -end, -outside, outside),
             Rectangle(end, outside, -outside, outside),

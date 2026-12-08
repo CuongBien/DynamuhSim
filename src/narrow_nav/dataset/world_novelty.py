@@ -44,6 +44,13 @@ class WorldNovelty:
         same_card = set().union(*(self.cards[card] for card in cards))
         return max((self.iou(geometry, other) for other in (same_card & training) - {geometry}), default=None)
 
+    def rank_same_card_iou(self, geometry, cards, training):
+        same_card = set().union(*(self.cards[card] for card in cards))
+        return sorted(
+            ((self.iou(geometry, other), other) for other in (same_card & training) - {geometry}),
+            reverse=True,
+        )
+
     def scores(self, cases, assignment):
         training = {c["geometry_sha256"] for c in cases if assignment[c["case_id"]] == "train"}
         return {
@@ -53,3 +60,32 @@ class WorldNovelty:
                                                if assignment[c["case_id"]] == part})
             } for part in ("val_id", "test_id")
         }
+
+    def evaluation_geometry(self, cases, families, assignment):
+        """Score every eval-assigned geometry against actual same-card train usage."""
+        by_id = {c["case_id"]: (c["scenario_card_id"], c["geometry_sha256"]) for c in cases}
+        training, scheduled = defaultdict(set), set()
+        for family in families:
+            if family.is_reserve:
+                continue
+            card, geometry = by_id[family.case_id]
+            if family.part == "train":
+                training[card].add(geometry)
+            else:
+                scheduled.add(geometry)
+        evaluation = defaultdict(set)
+        for case_id, (card, geometry) in by_id.items():
+            part = assignment[case_id]
+            if part != "train":
+                evaluation[part, geometry].add(card)
+        rows = {}
+        for (part, geometry), cards in sorted(evaluation.items()):
+            by_card = {card: self.max_iou(geometry, [card], training[card]) for card in sorted(cards)}
+            rows[geometry] = {
+                "split": "test_ood" if part.startswith("test_ood_") else part,
+                "part": part,
+                "by_card": by_card,
+                "used_in_plan": geometry in scheduled,
+                "iou_max_train": max((v for v in by_card.values() if v is not None), default=None),
+            }
+        return rows

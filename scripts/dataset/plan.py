@@ -78,16 +78,17 @@ def main(argv=None):
             release = verify_catalog_release(args.catalog.resolve(), repo=ROOT)
             catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
             split_config = args.split_config
-            if split_config is None and catalog.get("world_diversity"):
+            world2 = catalog.get("world_diversity_v2")
+            if split_config is None and catalog.get("world_diversity") and not world2:
                 split_config = ROOT / "configs/dataset/d18_splits_qa_v4.yaml"
-            if split_config is None and catalog.get("layout_diversity"):
+            if split_config is None and catalog.get("layout_diversity") and not world2:
                 split_config = ROOT / "configs/dataset/d18_splits_qa_v3.yaml"
-            if split_config is None:
+            if split_config is None and not world2:
                 plan = MasterEpisodePlan(catalog)
             else:
                 from narrow_nav.dataset.splits import load_split_qa_config
 
-                config = load_split_qa_config(split_config)
+                config = load_split_qa_config(split_config) if split_config else world2["split_config"]
                 pinned_path = config["splits"].get("catalog_release")
                 if pinned_path is not None and (release is None or release["path"] != pinned_path):
                     raise ValueError(f"the split configuration requires release {pinned_path}")
