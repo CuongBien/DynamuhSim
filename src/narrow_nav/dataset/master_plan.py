@@ -41,7 +41,7 @@ class MasterEpisodePlan:
         ):
             raise ValueError("catalog schema or fingerprint mismatch")
         if catalog.get("layout_diversity") and type(self) is MasterEpisodePlan:
-            raise ValueError("catalog p1/v2 requires layout-isolated plan p1-v4")
+            raise ValueError("this catalog requires a geometry-isolated stratified plan")
         # D13-PROD lane rule: no human endpoint inside the inflated walls.
         validate_catalog_human_lanes(catalog)
         validate_catalog_env_rules(catalog)
@@ -404,10 +404,15 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         self.split_config_sha256 = fingerprint(self.split_config)
         isolated = self.split_config["splits"].get("case_isolation") == "geometry_sha256"
         if bool(catalog.get("layout_diversity")) != isolated:
-            raise ValueError("catalog p1/v2 and layout-isolated plan p1-v4 must be used together")
+            raise ValueError("catalog and plan geometry-isolation requirements differ")
         # D-ENV E7: the card-balanced design (OS card, OS-pattern strata) is plan p1-v3.
         self.generator_version = SPLIT_GENERATOR_VERSION
-        if isolated:
+        world_catalog = bool(catalog.get("world_diversity"))
+        if world_catalog != bool(self.split_config["splits"].get("novelty")):
+            raise ValueError("D-WORLD catalog and novelty allocation must be used together")
+        if world_catalog:
+            self.generator_version = "p1-v5"
+        elif isolated:
             self.generator_version = "p1-v4"
         elif self.split_config["splits"].get("cell_weighting") == "equal_per_card":
             self.generator_version = "p1-v3"

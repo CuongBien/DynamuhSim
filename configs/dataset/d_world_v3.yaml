@@ -1,0 +1,44 @@
+schema_version: 1
+base_catalog: data/catalogs/p1/v2
+widths_wide_m: [2.4, 3.0, 3.6]
+wide_candidates_per_cell: 16
+in_candidates_per_cell: 8
+os_candidates_per_cell: 36
+trial_multiplier: 3
+wide_length_m: [10.0, 18.0]
+worlds:
+  FA_WIDE:
+    source_family: pedestrian_flow
+    literature_ref: [https://arxiv.org/abs/1710.10263, https://arxiv.org/abs/2305.01303]
+    people: [2, 4]
+  OT_WIDE:
+    source_family: hunavsim
+    literature_ref: [https://arxiv.org/abs/2305.01303, https://arxiv.org/abs/1710.10263]
+    people: [1, 3]
+  MG_WIDE:
+    source_family: pedestrian_flow
+    literature_ref: [https://arxiv.org/abs/1710.10263, https://arxiv.org/abs/2305.01303]
+    people: [2, 4]
+  IN_JUNCTION:
+    source_family: hunavsim
+    literature_ref: [https://arxiv.org/abs/2305.01303]
+    people: [1, 1]
+  OS_CIRCLE:
+    source_family: crowdnav
+    literature_ref: [https://arxiv.org/abs/1809.08835]
+    people: [3, 8]
+    radius_m: [3.0, 5.0]
+    endpoint_jitter_m: 0.5
+  OS_SQUARE:
+    source_family: crowdnav
+    literature_ref: [https://arxiv.org/abs/1809.08835]
+    people: [3, 8]
+    min_crossings: 2
+    crossing_radius_m: 1.5
+novelty:
+  resolution_m: 0.1
+  max_preferred_iou: 0.85
+goals:
+  geometries: 1200
+  train_mean: 12
+  train_max: 40

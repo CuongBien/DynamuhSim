@@ -66,6 +66,14 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
             ("base_catalog_manifest", f"{diversity['rules']['base_catalog']}/MANIFEST.json"),
         ):
             inputs[name] = {"path": path, "sha256": _file_sha(repo / path)}
+    if world := catalog.get("world_diversity"):
+        for name, path in (
+            ("world_diversity", world["rules_path"]),
+            ("world_base_catalog", f"{world['base_catalog']}/catalog.json"),
+            ("world_base_manifest", f"{world['base_catalog']}/MANIFEST.json"),
+            ("world_split", world["split_config_path"]),
+        ):
+            inputs[name] = {"path": path, "sha256": _file_sha(repo / path)}
     return inputs
 
 
@@ -135,6 +143,13 @@ def write_catalog_release(
     if diversity := catalog.get("layout_diversity"):
         manifest["layout_diversity"] = {"rules": diversity["rules"], "cells": diversity["cells"],
                                         "base_catalog_sha256": diversity["base_catalog_sha256"]}
+    if world := catalog.get("world_diversity"):
+        manifest["world_diversity"] = {
+            key: world[key] for key in ("base_catalog_sha256", "geometry_count")
+        }
+        manifest["world_diversity"]["phases"] = [
+            {key: p[key] for key in ("phase", "cells", "journal_key")} for p in world["phases"]
+        ]
     (release_dir / "MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

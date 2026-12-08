@@ -186,9 +186,16 @@ def _runtime_config(
                 for item in world_mount
                 if not item.startswith("corridor_width=")
             )
+        elif code == "IN":
+            width_override = f"worlds.width_m={width}"
+            world_mount = tuple(
+                "worlds=d_world_intersection" if item.startswith("worlds=") else item
+                for item in world_mount
+                if not item.startswith("corridor_width=")
+            )
         world_mount = (*world_mount, *world_fields)
-    robot, people = roster or _roster(
-        code, interaction, width, human_lane_from_wall, width_nominal
+    robot, people = roster or _authored_roster(
+        code, interaction, width, width_nominal, human_lane_from_wall, layout_variant, env=None
     )
 
     def actor_override(actor):
@@ -213,6 +220,13 @@ def _runtime_config(
             f"humans.{speed_field}={human_speed}",
         ),
     )
+
+
+def _authored_roster(code, interaction, width, nominal, lane, variant, env):
+    if variant is not None and hasattr(variant, "roster"):
+        return variant.roster(width, lane)
+    roster = _roster(code, interaction, width, lane, nominal)
+    return variant.adjust_roster(roster, width, env, lane) if variant is not None and env is not None else roster
 
 
 def _routes(code, interaction, actors, doorway_y=0.0):
@@ -558,15 +572,17 @@ def _compile_case(
             "lane_from_wall_m": lane_from_wall,
             "required_min_wall_distance_m": radius + wall_margin,
         }
-        roster = _roster(code, interaction, width, lane_from_wall, width_nominal)
-        if layout_variant is not None:
-            roster = layout_variant.adjust_roster(roster, width, env, lane_from_wall)
+        roster = _authored_roster(
+            code, interaction, width, width_nominal, lane_from_wall, layout_variant, env
+        )
         if spawn_shift_m:
             roster = _shift_spawns(roster, spawn_shift_m)
         if env is not None:
             roster, env_record = _head_count_rule(
                 code, width, width_nominal, roster, human_speed, env
             )
+        if layout_variant is not None and hasattr(layout_variant, "validate_roster"):
+            layout_variant.validate_roster(roster, env, settings["spawn_jitter_m"])
         base = _runtime_config(
             repo,
             card,

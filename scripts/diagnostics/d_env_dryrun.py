@@ -39,28 +39,34 @@ def _load(path: str) -> dict[str, Any]:
     return _CATALOG
 
 
-def _job(args: tuple[str, str]) -> dict[str, Any]:
+def _job(args: tuple[str, str, str, str]) -> dict[str, Any]:
     import resource
 
-    catalog_path, case_id = args
+    catalog_path, case_id, backend, reaction_class = args
     from narrow_nav.dataset.action_branching import (
         detect_interaction_events,
         load_action_branching_config,
     )
     from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
 
-    case = next(c for c in _load(catalog_path)["cases"] if c["case_id"] == case_id)
+    catalog = _load(catalog_path)
+    case = next(c for c in catalog["cases"] if c["case_id"] == case_id)
+    complexity = catalog.get("complexity_by_case_id", {}).get(case_id, case.get("complexity") or {})
     t0 = time.perf_counter()
     row: dict[str, Any] = {
         "case_id": case_id,
         "scenario_card_id": case["scenario_card_id"],
         "os_pattern": case.get("os_pattern"),
         "os_room_id": case.get("os_room_id"),
-        "complexity_tier": (case.get("complexity") or {}).get("complexity_tier"),
-        "complexity_score": (case.get("complexity") or {}).get("complexity_score"),
+        "backend": backend,
+        "reaction_class": reaction_class,
+        "complexity_tier": complexity.get("complexity_tier"),
+        "complexity_score": complexity.get("complexity_score"),
     }
     try:
-        run = run_labelled_natural_episode(case, repo=ROOT, keep_trajectory=True)
+        run = run_labelled_natural_episode(
+            case, repo=ROOT, keep_trajectory=True, backend_id=backend, reaction_class=reaction_class
+        )
         ref = run.pop("reference")
         cfg = load_action_branching_config(ROOT / "configs/dataset/action_branching_v4.yaml")
         det = detect_interaction_events(
@@ -119,6 +125,28 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+
+def stratified_subset(catalog, split_config, extra_count=60):
+    """One natural episode per available plan stratum, then distinct hash-sampled cases."""
+    from narrow_nav.dataset.master_plan import StratifiedMasterPlan
+    from narrow_nav.evaluation.scenario_cards import fingerprint
+
+    allocation = StratifiedMasterPlan(catalog, split_config).allocation
+    cells, by_case = {}, {}
+    for family in allocation.families:
+        if family.is_reserve:
+            continue
+        s = family.stratum
+        entry = (family.case_id, s.backend, s.cooperation_class)
+        by_case.setdefault(family.case_id, entry)
+        current = cells.get(s)
+        if current is None or fingerprint(("d_world_dryrun", entry)) < fingerprint(("d_world_dryrun", current)):
+            cells[s] = entry
+    selected = [cells[s] for s in sorted(cells)]
+    used = {case_id for case_id, _, _ in selected}
+    sampled = sorted(set(by_case) - used, key=lambda cid: fingerprint(("d_world_dryrun_extra", cid)))
+    return [*selected, *(by_case[cid] for cid in sampled[:extra_count])]
+
 def main(argv: list[str] | None = None) -> int:
     from scripts.dataset.d_env_common import (
         _copy_atomic,
@@ -131,51 +159,93 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", default="1")
-    parser.add_argument("--one-per-os-cell", action="store_true", help="first case of every OS pattern x room")
-    parser.add_argument("--cases", nargs="*", default=None)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--one-per-os-cell", action="store_true", help="first case of every OS pattern x room")
+    selection.add_argument("--cases", nargs="+")
+    selection.add_argument("--stratified", type=Path, metavar="SPLIT_CONFIG")
+    selection.add_argument("--parity-12", action="store_true", help="fixed diagnostic sample for the same catalog")
+    parser.add_argument("--extra-cases", type=int, default=60)
+    parser.add_argument("--platform", choices=("local", "colab"), default="local")
     parser.add_argument("--sync-dir", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.extra_cases < 0:
+        parser.error("extra cases must be nonnegative")
     catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
     cases = catalog["cases"]
-    if args.one_per_os_cell:
+    plan_config = None
+    if args.stratified:
+        from narrow_nav.dataset.catalog_release import verify_catalog_release
+        from narrow_nav.dataset.splits import load_split_qa_config
+
+        release = verify_catalog_release(args.catalog.resolve(), repo=ROOT)
+        plan_config = load_split_qa_config(args.stratified)
+        if release is None or release["path"] != plan_config["splits"]["catalog_release"]:
+            parser.error("stratified dry-run requires the catalog release pinned by the plan")
+        selected = stratified_subset(catalog, plan_config, args.extra_cases)
+    elif args.parity_12:
+        from narrow_nav.dataset.layout_diversity import ND_COUNTEREXAMPLE
+        from narrow_nav.evaluation.scenario_cards import fingerprint
+
+        ids = sorted(
+            (c["case_id"] for c in cases if c["case_id"] != ND_COUNTEREXAMPLE
+             and "orca" not in c.get("backend_exclusions", {})),
+            key=lambda cid: fingerprint(("d_world_parity", cid)),
+        )[:12]
+        selected = [(cid, "orca", "H2") for cid in ids]
+    elif args.one_per_os_cell:
         first: dict[tuple[str, str], str] = {}
         for c in cases:
             if c["scenario_card_id"] == "OS":
                 first.setdefault((c["os_pattern"], c["os_room_id"]), c["case_id"])
-        ids = [first[k] for k in sorted(first)]
+        selected = [(first[k], "orca", "H2") for k in sorted(first)]
     else:
-        ids = [c["case_id"] for c in cases if not args.cases or c["case_id"] in args.cases]
+        selected = [(c["case_id"], "orca", "H2") for c in cases if not args.cases or c["case_id"] in args.cases]
+    if not selected:
+        parser.error("no eligible dry-run case selected")
     workers = auto_workers()["workers"] if args.workers == "auto" else int(args.workers)
     journal = args.out.with_suffix(".runs.jsonl")
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    def key(row):
+        return row["case_id"], row.get("backend", "orca"), row.get("reaction_class", "H2")
+
+    platform = {**_platform(), "collection_platform": args.platform}
     done = {}
+    if args.sync_dir is not None:
+        from scripts.dataset.d_env_common import _restore_journal
+
+        _restore_journal(journal, args.sync_dir)
     if journal.exists():
         for line in journal.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
+            if args.stratified and (row.get("catalog_sha256") != catalog["catalog_sha256"]
+                                    or row.get("platform", {}).get("collection_platform") != args.platform):
+                parser.error("dry-run journal belongs to a different catalog or platform")
             if row["status"] == "ok":
-                done[row["case_id"]] = row
-    todo = [i for i in ids if i not in done]
-    print(json.dumps({"runs": len(ids), "resumed": len(ids) - len(todo), "workers": workers}), flush=True)
+                done[key(row)] = row
+    todo = [i for i in selected if i not in done]
+    print(json.dumps({"runs": len(selected), "resumed": len(ids) - len(todo), "workers": workers}), flush=True)
     with journal.open("a", encoding="utf-8") as sink:
         for start in range(0, len(todo), max(1, workers)):
             chunk = todo[start: start + max(1, workers)]
-            for row in map_fresh(_job, [(str(args.catalog.resolve()), i) for i in chunk], workers):
+            for row in map_fresh(_job, [(str(args.catalog.resolve()), *i) for i in chunk], workers):
+                row.update(platform=platform, catalog_sha256=catalog["catalog_sha256"])
                 sink.write(json.dumps(row, sort_keys=True, default=str) + "\n")
                 sink.flush()
                 os.fsync(sink.fileno())
                 if row["status"] == "ok":
-                    done[row["case_id"]] = row
+                    done[key(row)] = row
                 print(json.dumps({k: row.get(k) for k in ("case_id", "status", "end_reason", "mppi_hard",
                                                           "mppi_hard_reason", "complexity_tier", "diagnostics")}), flush=True)
             if args.sync_dir is not None:
                 _copy_atomic(journal, args.sync_dir / journal.name)
-    rows = [done[i] for i in ids if i in done]
+    rows = [done[i] for i in selected if i in done]
     result = {
         "catalog_sha256": catalog["catalog_sha256"],
-        "scope": "one_per_os_cell" if args.one_per_os_cell else "cases",
-        "runtime": {"backend": "orca", "reaction_class": "H2", "variant": "steady", "sensors": "full_p22_vga",
+        "scope": "stratified" if args.stratified else "parity_12" if args.parity_12 else "one_per_os_cell" if args.one_per_os_cell else "cases",
+        "split_config_id": plan_config["config_id"] if plan_config else None,
+        "runtime": {"variant": "steady", "sensors": "full_p22_vga",
                     "seeds": "outcome_labels.natural_seeds(case_id)", "label": "outcome_labels.LABEL_VERSION"},
-        "platform": _platform(),
+        "platform": platform,
         "summary": summarize(rows),
         "rows": rows,
     }
@@ -183,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sync_dir is not None:
         _copy_atomic(args.out, args.sync_dir / args.out.name)
     print(json.dumps(result["summary"], default=str))
-    return 0 if len(rows) == len(ids) else 1
+    return 0 if len(rows) == len(selected) else 1
 
 
 if __name__ == "__main__":

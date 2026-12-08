@@ -69,8 +69,9 @@ def mean_free_width(polygon, path: Sequence[Sequence[float]], step_m: float) -> 
     return float(np.mean(2.0 * sh_distance(polygon.boundary, sh_points(samples))))
 
 
-def case_factors(case: Mapping[str, Any], polygon, env, settings: Mapping[str, Any]) -> dict[str, float]:
-    from .solvability import TRACK_DT_S, case_problem
+def case_factors(case: Mapping[str, Any], polygon, env, settings: Mapping[str, Any], *,
+                 witness_factors: bool = False) -> dict[str, float]:
+    from .solvability import TRACK_DT_S, _rollout, case_problem
 
     rules = settings["d_env"]["complexity"]
     path = case["actor_route_checks"]["robot"]["static_shortest_path_xy_m"]
@@ -81,8 +82,18 @@ def case_factors(case: Mapping[str, Any], polygon, env, settings: Mapping[str, A
         robot = robot_nominal_track(path, float(settings["timeout_reference_speed_mps"]), times)
         if float(np.min(np.hypot(*(robot - body.track).T))) <= float(rules["near_human_radius_m"]) + 1e-9:
             near += 1
+    path_length = float(case["actor_route_checks"]["robot"]["static_shortest_path_m"])
+    if witness_factors:
+        actions = case["solvability"]["nominal"]["witness"]["actions_vx_vy_omega"]
+        witness = LineString([(x, y) for _, x, y in _rollout(problem, actions, 10)])
+        return {
+            "path_length_m": path_length,
+            "humans_near_path": near,
+            "min_clearance_m": 2.0 * witness.distance(polygon.boundary),
+            "tortuosity": path_length / math.dist(problem.start_xy, problem.goal_xy),
+        }
     return {
-        "path_length_m": float(case["actor_route_checks"]["robot"]["static_shortest_path_m"]),
+        "path_length_m": path_length,
         "turns_over_threshold": turns_over(
             path, threshold_deg=float(rules["turn_threshold_deg"]), simplify_m=float(rules["path_simplify_m"])
         ),
@@ -101,24 +112,25 @@ def group(value: float, cuts: Sequence[float]) -> int:
     return 0 if value <= cuts[0] + 1e-12 else 1 if value <= cuts[1] + 1e-12 else 2
 
 
-def assign(cases: list[dict[str, Any]], factors: Mapping[str, Mapping[str, float]], rules: Mapping[str, Any]) -> dict[str, Any]:
+def assign(cases: list[dict[str, Any]], factors: Mapping[str, Mapping[str, float]], rules: Mapping[str, Any], *,
+           direction: Mapping[str, int] = DIRECTION, definitions: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Score and tier every case in place; returns the catalog-level complexity block."""
     frozen = rules.get("thresholds")
     if frozen:
-        cuts = {f: list(frozen["factors"][f]) for f in FACTORS}
+        cuts = {f: list(frozen["factors"][f]) for f in direction}
         tier_cuts = list(frozen["complexity_score"])
         source = "frozen_from_config"
     else:
-        cuts = {f: cut_points([factors[c["case_id"]][f] for c in cases]) for f in FACTORS}
+        cuts = {f: cut_points([factors[c["case_id"]][f] for c in cases]) for f in direction}
         tier_cuts = None
         source = "derived_from_this_catalog_quantiles"
     scores = {}
     for case in cases:
         values = factors[case["case_id"]]
         per = {}
-        for f in FACTORS:
+        for f in direction:
             g = group(values[f], cuts[f])
-            per[f] = g if DIRECTION[f] > 0 else 2 - g
+            per[f] = g if direction[f] > 0 else 2 - g
         scores[case["case_id"]] = per
     totals = {cid: sum(per.values()) for cid, per in scores.items()}
     if tier_cuts is None:
@@ -136,12 +148,14 @@ def assign(cases: list[dict[str, Any]], factors: Mapping[str, Mapping[str, float
     return {
         "version": rules["version"],
         "source": source,
-        "definitions": {k: rules[k] for k in ("near_human_radius_m", "turn_threshold_deg", "path_simplify_m", "width_sample_step_m")},
-        "direction": dict(DIRECTION),
+        "definitions": dict(definitions) if definitions is not None else {
+            k: rules[k] for k in ("near_human_radius_m", "turn_threshold_deg", "path_simplify_m", "width_sample_step_m")
+        },
+        "direction": dict(direction),
         "thresholds": {"factors": cuts, "complexity_score": tier_cuts},
         "rule": "group 0/1/2 = value <= q1 / <= q2 / above (q at 1/3 and 2/3); harder factor values score higher",
         "group_counts": {
-            f: dict(sorted(Counter(scores[c["case_id"]][f] for c in cases).items())) for f in FACTORS
+            f: dict(sorted(Counter(scores[c["case_id"]][f] for c in cases).items())) for f in direction
         },
         "tier_counts": dict(sorted(Counter(c["complexity"]["complexity_tier"] for c in cases).items())),
         "use": "report_and_stratified_evaluation_only: never selects or excludes a case",

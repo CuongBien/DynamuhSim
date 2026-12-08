@@ -204,7 +204,7 @@ def _mg_swap(legacy, selected, candidate, backends, nc, deficits):
     return None
 
 
-def _apply_replay(case, runs, *, replay_sha, policy):
+def _apply_replay(case, runs, *, replay_sha, policy, record_path=RULES):
     from narrow_nav.dataset.cooperation import NONCOOPERATIVE_ENGINE as nc
     from narrow_nav.dataset.qualification_records import (
         GUARD_LIMIT_SUBSTEPS,
@@ -214,7 +214,7 @@ def _apply_replay(case, runs, *, replay_sha, policy):
 
     cid = case["case_id"]
     record = {
-        "path": RULES,
+        "path": record_path,
         "sha256": replay_sha,
         "cases": {
             cid: {"case_fingerprint": replay_case_fingerprint(case), "backends": runs},

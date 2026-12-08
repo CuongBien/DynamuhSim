@@ -1,0 +1,8 @@
+schema_version: 1
+config_id: d18_splits_qa_v4
+extends: d18_splits_qa_v3.yaml
+splits:
+  catalog_release: data/catalogs/p1/v3/catalog.json
+  novelty:
+    resolution_m: 0.1
+    max_preferred_iou: 0.85

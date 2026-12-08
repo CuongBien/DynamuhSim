@@ -403,6 +403,23 @@ class WorldSpec:
         )
         return WorldCollision(floors, walls)
 
+    def _solid_corner_intersection(self, half_width: float, thickness: float) -> WorldCollision:
+        # A single floor and four overlapping corner solids give the cross a simple
+        # boundary when projected back out of MJCF. Adjacent floor and wall box
+        # edges in the historical asset can leave sub-nanometre routing slivers.
+        end = self.corridor_length_m + half_width
+        outside = end + thickness
+        floor = Rectangle(-end, end, -end, end)
+        spans = ((-outside, -half_width), (half_width, outside))
+        corners = tuple(Rectangle(x0, x1, y0, y1) for x0, x1 in spans for y0, y1 in spans)
+        caps = (
+            Rectangle(-outside, -end, -outside, outside),
+            Rectangle(end, outside, -outside, outside),
+            Rectangle(-outside, outside, -outside, -end),
+            Rectangle(-outside, outside, end, outside),
+        )
+        return WorldCollision((floor,), (*corners, *caps))
+
     def collision(self) -> WorldCollision:
         """Extrude the exterior of a counterclockwise floor boundary into solid walls."""
         half_length = positive(self.corridor_length_m, "corridor_length_m") / 2
@@ -411,6 +428,8 @@ class WorldSpec:
         thickness = positive(self.wall_thickness_m, "wall_thickness_m")
         if self.layout == "doorway":
             return self._doorway_collision()
+        if self.layout == "intersection_solid_corners":
+            return self._solid_corner_intersection(half_width, thickness)
         left, right, south, north = -half_length, half_length, -half_width, half_width
         # Keep adjoining floor boxes connected after MJCF center/size roundoff.
         floor_join = north - GEOMETRY_TOLERANCE_M / 2

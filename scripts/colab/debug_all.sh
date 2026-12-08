@@ -4,9 +4,8 @@
 # Steps (each logged, none stops the others): environment and EGL GPU check, ruff, the full
 # pytest suite in parallel shards (by test file, separate temp dirs; pytest-xdist is not a
 # dependency, file shards give the same parallelism), a rerun of the failed tests and
-# pytest_summary.md, catalog compile and
-# parity with the committed release, release preflight + plan p1-v3 dry-run. (The natural-run
-# dry-run of every case is notebook cell 8.) Writes summary.json.
+# pytest_summary.md, catalog preflight and p1-v5 plan dry-run. The stratified
+# natural-run dry-run is in the Colab notebook. Writes summary.json.
 set -uo pipefail
 cd "$REPO"
 res=${1:?results dir}
@@ -33,7 +32,7 @@ step egl_render "$PY" -B scripts/colab/egl_check.py
 step ruff "$PY" -m ruff check .
 
 # Full pytest, sharded by test file (largest suites spread round-robin), $shards in parallel.
-mapfile -t files < <(ls tests/unit/test_*.py tests/dataset/test_*.py tests/simulation/test_*.py tests/integration/test_*.py 2>/dev/null)
+mapfile -t files < <(find tests -name "test_*.py" -type f | sort)
 pids=()
 for ((k = 0; k < shards; k++)); do
   chunk=()
@@ -54,31 +53,19 @@ if [ "${#failed[@]}" -gt 0 ]; then
 fi
 "$PY" -B scripts/colab/pytest_summary.py report "$res" "$res/pytest_summary.md"
 
-release=data/catalogs/p1/v1
-step catalog_compile "$PY" -B - <<PY
+release=data/catalogs/p1/v3/catalog.json
+step catalog_preflight "$PY" -B - <<'PYCODE'
 import json
 from pathlib import Path
-from narrow_nav.dataset.scenarios import compile_catalog
-from narrow_nav.dataset.master_plan import canonical_json
-c = compile_catalog(Path("."), Path("configs/dataset/p1_provisional.yaml"))
-Path("$res/catalog_colab.json").write_text(canonical_json(c))
-out = {"cases": len(c["cases"]), "excluded": len(c.get("excluded_cases", []))}
-rel = Path("$release/catalog.json")
-if rel.exists():
-    r = json.loads(rel.read_text())
-    a = {x["case_id"]: canonical_json(x) for x in c["cases"]}
-    b = {x["case_id"]: canonical_json(x) for x in r["cases"]}
-    out["release_case_ids_equal"] = set(a) == set(b)
-    out["cases_differing_from_release"] = sorted(k for k in a.keys() & b.keys() if a[k] != b[k])
-print(json.dumps(out))
-PY
-if [ -f "$release/catalog.json" ]; then
-  step plan_dry_run "$PY" -B -m scripts.dataset.plan dry-run --catalog "$release/catalog.json" \
-    --split-config configs/dataset/d18_splits_qa_v2.yaml --size 10000
-  cat_for_stall="$release/catalog.json"
-else
-  cat_for_stall="$res/catalog_colab.json"
-fi
+from narrow_nav.dataset.catalog_release import verify_catalog_release
+
+meta = verify_catalog_release(Path("data/catalogs/p1/v3/catalog.json").resolve(), repo=Path.cwd())
+if not meta:
+    raise SystemExit("missing D-WORLD release MANIFEST")
+print(json.dumps(meta, sort_keys=True))
+PYCODE
+step plan_dry_run "$PY" -B -m scripts.dataset.plan dry-run --catalog "$release" \
+  --split-config configs/dataset/d18_splits_qa_v4.yaml --size 24000
 
 "$PY" - "$res" <<'PY'
 import json, re, sys
@@ -96,3 +83,7 @@ summary["pytest_failed"] = failed
 print(json.dumps(summary, indent=1)[:6000])
 PY
 for k in "${!status[@]}"; do echo "$k=${status[$k]}"; done | sort
+
+for result in "${status[@]}"; do
+  [ "$result" -eq 0 ] || exit 1
+done

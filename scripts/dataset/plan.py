@@ -34,7 +34,7 @@ def main(argv=None):
         command.add_argument(
             "--split-config",
             type=Path,
-            help="D18 split/QA config (automatic p1-v4 for catalog p1/v2)",
+            help="D18 split/QA config (auto-detected for p1/v2 and later)",
         )
         if name != "inspect":
             command.add_argument("--size", type=int, required=True)
@@ -78,6 +78,8 @@ def main(argv=None):
             release = verify_catalog_release(args.catalog.resolve(), repo=ROOT)
             catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
             split_config = args.split_config
+            if split_config is None and catalog.get("world_diversity"):
+                split_config = ROOT / "configs/dataset/d18_splits_qa_v4.yaml"
             if split_config is None and catalog.get("layout_diversity"):
                 split_config = ROOT / "configs/dataset/d18_splits_qa_v3.yaml"
             if split_config is None:

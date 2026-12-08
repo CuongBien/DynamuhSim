@@ -92,7 +92,7 @@ def load_split_qa_config(path: Path) -> dict[str, Any]:
         raise ValueError("D18 split/QA config must have schema_version 1")
     base = raw.pop("extends", None)
     if base is not None:
-        if base != "d18_splits_qa_v2.yaml":
+        if base not in ("d18_splits_qa_v2.yaml", "d18_splits_qa_v3.yaml") or base == path.name:
             raise ValueError("unsupported parent split configuration")
         raw = OmegaConf.to_container(OmegaConf.merge(load_split_qa_config(path.with_name(base)), raw))
     return validate_split_config(raw)
@@ -126,6 +126,11 @@ def validate_split_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("cell_weighting must be equal_per_cell or equal_per_card")
     if not isinstance(splits.get("os_pattern_strata", False), bool):
         raise TypeError("os_pattern_strata must be a boolean")
+    if novelty := splits.get("novelty"):
+        if splits.get("case_isolation") != "geometry_sha256":
+            raise ValueError("novelty requires isolated geometry")
+        if novelty["resolution_m"] != 0.1 or not 0 <= novelty["max_preferred_iou"] <= 1:
+            raise ValueError("invalid occupancy novelty configuration")
     return config
 
 
@@ -260,7 +265,7 @@ def interleave(design: PartDesign, available: dict[Stratum, int]) -> list[Stratu
     return out
 
 
-def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends, allowed):
+def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends, allowed, novelty=None):
     """Reserve whole geometries for each evaluation part, with remaining layouts in train."""
     groups = {}
     for case in cases:
@@ -287,9 +292,27 @@ def _assign_layout_parts(cases, *, plan_id, held_card, held_backend, id_backends
         for pairs in remaining.values():
             for pair in pairs:
                 counts[pair] = counts.get(pair, 0) + 1
+        prefer_novel = novelty is not None and part in ("val_id", "test_id")
+        potential_training = {
+            geometry for geometry, pairs in needs_by_part["train"].items()
+            if pairs and assignment.get(geometry, "train") == "train"
+        }
+        novelty_scores = {}
+        if prefer_novel:
+            # Compare to every layout still eligible for training. This upper bound can
+            # only fall as other layouts are reserved for evaluation.
+            for geometry in remaining:
+                score = novelty.max_iou(
+                    geometry, {case["scenario_card_id"] for case in groups[geometry]},
+                    potential_training,
+                )
+                novelty_scores[geometry] = 0.0 if score is None else score
+
         while uncovered:
             geometry = min(remaining, key=lambda g: (
                 -sum(Fraction(1, counts[pair]) for pair in sorted(remaining[g] & uncovered)),
+                novelty_scores.get(g, 0.0) > novelty.threshold if prefer_novel else False,
+                novelty_scores.get(g, 0.0),
                 fingerprint((plan_id, part, g)),
             ))
             uncovered -= remaining.pop(geometry)
@@ -376,12 +399,20 @@ class SplitAllocation:
         self.cards_without_cells = sorted(set(splits.get("expected_id_cards", ())) - set(id_cards))
         self._nc_backend = nc["backend"]
 
+        novelty = None
+        if rules := splits.get("novelty"):
+            from .world_novelty import WorldNovelty
+
+            novelty = WorldNovelty(catalog, cases, rules)
         self.case_parts = (
             _assign_layout_parts(
                 cases, plan_id=plan_id, held_card=held_card, held_backend=held_backend,
                 id_backends=tuple(dict.fromkeys(b for b, _ in id_classes)), allowed=self.allowed,
+                novelty=novelty,
             ) if isolated else {}
         )
+
+        self.novelty = novelty.scores(cases, self.case_parts) if novelty is not None else {}
 
         def case_pool(cell, backend, part):
             return [

@@ -51,6 +51,8 @@ def natural_sim_config(
     from narrow_nav.simulation.configuration import compose_config
 
     from .cooperation import (
+        NONCOOPERATIVE_CLASS,
+        NONCOOPERATIVE_ENGINE,
         build_cooperation_runtime_config,
         load_cooperation_config,
         resolve_cooperation_settings,
@@ -64,15 +66,20 @@ def natural_sim_config(
         float(v["goal_tolerance_m"]) for v in OmegaConf.to_container(p5).values()
         if isinstance(v, dict) and "goal_tolerance_m" in v
     )
-    coop, _ = resolve_cooperation_settings(
-        load_cooperation_config(repo / "configs/dataset/cooperation_v1.yaml"),
-        case,
-        backend_id=backend_id,
-        episode_seed=episode_seed,
-        reaction_classes=reaction_class,
-        variants="steady",
-        human_collider_mode=profile["simulation"]["human_collider_mode"],
-    )
+    nc = backend_id == NONCOOPERATIVE_ENGINE
+    if nc and reaction_class != NONCOOPERATIVE_CLASS:
+        raise ValueError("the scripted noncooperative diagnostic requires class NC")
+    coop = {}
+    if not nc:
+        coop, _ = resolve_cooperation_settings(
+            load_cooperation_config(repo / "configs/dataset/cooperation_v1.yaml"),
+            case,
+            backend_id=backend_id,
+            episode_seed=episode_seed,
+            reaction_classes=reaction_class,
+            variants="steady",
+            human_collider_mode=profile["simulation"]["human_collider_mode"],
+        )
     base = build_cooperation_runtime_config(
         case,
         backend_id=backend_id,
@@ -83,6 +90,8 @@ def natural_sim_config(
         terminate_on_contact=True,
     )
     raw = OmegaConf.to_container(base, resolve=True)
+    if nc:
+        raw["humans"].pop("cooperation")
     sensor_cfg = compose_config(
         repo / "configs",
         overrides=(
