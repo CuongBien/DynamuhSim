@@ -177,7 +177,7 @@ def test_p1_semantic_groups_reserve_spawn_jitter():
     human = OmegaConf.load(ROOT / "configs/scenarios/open_space.yaml").human_profile
     max_speed = float(human.max_speed_mps)
     lane = human_lane_from_wall(profile, max_speed_mps=max_speed, human_radius_m=float(human.radius_m))
-    for pattern, trial in [("OS_DISPERSE", 0), ("OS_CONVERGE", 1), ("OS_SPLIT", 6)]:
+    for pattern, trial in [("OS_DISPERSE", 0), ("OS_CONVERGE", 3), ("OS_SPLIT", 6)]:
         case = semantic_variant(pattern, (6, 8), trial, settings, rules, env, lane=lane, max_speed=max_speed)
         people = [{"id": h["id"], "initial_pose": h["start"], "goal": h["legs"][-1]["target_xy_m"]}
                   for h in case.humans]

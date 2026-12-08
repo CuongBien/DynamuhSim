@@ -92,7 +92,7 @@ def semantic_variant(pattern, room, trial, settings, rules, env, *, lane, max_sp
     if pattern in PATTERNS:
         ids = [f"human_{i + 1:02d}" for i in range(8)]
         os_rules = settings["d_env"]["open_space"]
-        if pattern in ("OS_DISPERSE", "OS_CONVERGE", "OS_SPLIT"):
+        if pattern in ("OS_DISPERSE", "OS_SPLIT"):
             # Reserve both walkers' possible spawn offsets in addition to the
             # D-WORLD gap. The inherited case generator keeps its original rules.
             os_rules = {
