@@ -243,7 +243,7 @@ def _routes(code, interaction, actors, doorway_y=0.0):
     return routes
 
 
-def _surveys(code, routes, walkable, doorway_y=0.0):
+def _surveys(code, routes, walkable, doorway_y=0.0, crossing_x=0.0):
     robot, human = tuple(routes.values())[:2]
     if code == "BC":
         return [
@@ -262,7 +262,7 @@ def _surveys(code, routes, walkable, doorway_y=0.0):
     ]
     if code == "IN":
         spans.append(
-            survey_sections(walkable, "cross_arm", 1, (human[0][1], human[-1][1]), 0.0)
+            survey_sections(walkable, "cross_arm", 1, (human[0][1], human[-1][1]), crossing_x)
         )
     return spans
 
@@ -345,6 +345,7 @@ def _interaction_checks(
     timeout,
     walkable,
     speed_limits,
+    crossing_x=0.0,
 ):
     robot, human = tuple(routes)[:2]
     params = settings["witness_speed_mps"]
@@ -353,7 +354,7 @@ def _interaction_checks(
     speeds[robot] = selected.get("robot", params["default_robot"])
     if interaction == "crossing":
         # Conflict design: both actors aim for the same arrival time at the crossing.
-        speeds[robot] = speeds[human] * abs(routes[robot][0][0] / routes[human][0][1])
+        speeds[robot] = speeds[human] * abs((routes[robot][0][0] - crossing_x) / routes[human][0][1])
     margin = settings["planning_margin_m"]
     if any(
         not 0
@@ -616,7 +617,8 @@ def _compile_case(
     paths, jitter = _scene_checks(
         actors, footprints, spaces, polygon, routes, margin, settings["spawn_jitter_m"]
     )
-    sections = _surveys(code, routes, walkable, doorway_y)
+    crossing_x = layout_variant.parameters.get("intersection_center_x_m", 0.0) if layout_variant else 0.0
+    sections = _surveys(code, routes, walkable, doorway_y, crossing_x)
     opening = min(section["min_width_m"] for section in sections)
     if not isclose(opening, width, abs_tol=TOLERANCE_M, rel_tol=0):
         raise ValueError(f"{code}/{interaction} aperture {opening} != {width}")
@@ -734,6 +736,7 @@ def _compile_case(
         runtime["experiments"]["duration_ns"] / 1e9,
         polygon,
         (base.robots.max_linear_speed_mps, base.scenarios.human_profile.max_speed_mps),
+        crossing_x,
     )
     corridor = {
         "corridor_width_m": width,

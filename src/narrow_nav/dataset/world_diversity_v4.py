@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from math import dist
 
 from .layout_diversity import CorridorVariant
 from .open_space import Candidate, _Draw
-from .world_diversity import CorridorWorld, _actor, _circle, _human
-from .world_semantics import zone_draw
+from .world_diversity import CorridorWorld, _actor, _circle, _human, corridor_world
+from .world_semantics import _tag, zone_draw
 
 FP_WIDTHS = (1.2, 1.5, 1.7, 1.9, 2.1, 2.4)
 FP_SOURCES = (
@@ -168,22 +169,33 @@ class CorridorV4(CorridorVariant):
 
 
 @dataclass(frozen=True)
-class JunctionV4(CorridorWorld):
+class WideCorridorV4(CorridorWorld):
     @property
     def case_id(self):
         return super().case_id.replace("_v3_", "_v4_")
 
+
+@dataclass(frozen=True)
+class JunctionV4(WideCorridorV4):
+    def world_overrides(self):
+        return (*super().world_overrides(),
+                f"+worlds.intersection_center_x_m={self.parameters['intersection_center_x_m']}")
+
     def roster(self, width, lane_from_wall):
         p = self.parameters
         lateral = (width / 2 - lane_from_wall) * 0.65
-        robot = _actor("robot", (-p["robot_approach_m"], p["robot_lateral_m"] * lateral),
-                       (p["robot_exit_m"], p["robot_lateral_m"] * lateral))
-        human = _actor("human_01", (p["human_start_fraction"] * lateral, -p["human_start_m"]),
-                       (p["human_goal_fraction"] * lateral, p["human_goal_m"]))
+        x = p["intersection_center_x_m"]
+        robot = _actor("robot", (x - p["robot_approach_m"], p["robot_lateral_m"] * lateral),
+                       (x + p["robot_exit_m"], p["robot_lateral_m"] * lateral))
+        human = _actor("human_01", (x + p["human_start_fraction"] * lateral, -p["human_start_m"]),
+                       (x + p["human_goal_fraction"] * lateral, p["human_goal_m"]))
         return robot, [human]
 
 
-def corridor_v4(card, width, interaction, trial, settings):
+def corridor_v4(card, width, interaction, trial, settings, rules):
+    if width > 2.1 and card in ("FA", "OT", "MG"):
+        wide = corridor_world(card, width, interaction, 10_000 + trial, settings, rules)
+        return WideCorridorV4(card, width, interaction, trial, wide.parameters)
     draw = _Draw(f"p1/v4|{card}|{width:g}|{interaction}|{trial}")
     speeds = settings["human_preferred_speed_mps"]
     speed = speeds.get(interaction, speeds["default"])
@@ -191,10 +203,12 @@ def corridor_v4(card, width, interaction, trial, settings):
     if card == "IN":
         arm = draw.uniform("length_m", 3.5, 6.0)
         draw.record["minimum_people"] = 1
-        draw.uniform("robot_approach_m", 1.15, min(3.8, arm - 0.35))
-        draw.uniform("robot_exit_m", 1.8, min(4.3, arm - 0.35))
-        draw.uniform("human_start_m", 2.0, arm - 0.5)
-        draw.uniform("human_goal_m", 2.0, arm - 0.5)
+        x = draw.uniform("intersection_center_x_m", -0.9, 0.9)
+        approach = draw.uniform("human_start_m", 2.45, arm - 0.25)
+        speed = draw.record["human_speed_mps"]
+        draw.uniform("robot_approach_m", 1.15, min(0.57 * approach / speed, arm + x - 0.35))
+        draw.uniform("robot_exit_m", 1.65, min(4.3, arm - x - 0.35))
+        draw.uniform("human_goal_m", 2.25, arm - 0.25)
         for key in ("robot_lateral_m", "human_start_fraction", "human_goal_fraction"):
             draw.uniform(key, -1.0, 1.0)
         draw.record["main_route_crossing_fraction"] = (
@@ -244,3 +258,53 @@ def small_circle(trial, settings, env):
     return Candidate(case_id=f"os_circle_6x8_v4_t{trial:03d}", pattern="OS_CIRCLE", room_m=room,
                      trial=trial, pillars_xy_m=[], robot_start=tuple(robot["initial_pose"]),
                      robot_goal=goal, humans=humans, params={"room_id": "6x8", "room_nominal_m": [6, 8], **draw.record})
+
+
+def converge_v4(room, trial, settings, env):
+    draw = _Draw(f"p1/v4|OS_CONVERGE|{room[0]:g}x{room[1]:g}|{trial}")
+    width = room[0] + draw.uniform("width_delta_m", -0.45, 0.45)
+    length = room[1] + draw.uniform("length_delta_m", -0.45, 0.45)
+    hx, hy = length / 2, width / 2
+    start = _sample(draw, "west_entrance", (-hx + 0.62, -0.47 * hy, -hx + 1.15, -0.25 * hy))
+    goal = _sample(draw, "east_entrance", (hx - 1.15, -0.47 * hy, hx - 0.62, -0.25 * hy))
+    x = draw.uniform("group_centre_x_m", -0.32, 0.32)
+    y = draw.uniform("group_centre_y_m", 0.22 * hy, 0.36 * hy)
+    slots = [(x - 1.12, y), (x, y + 0.93), (x + 1.12, y)]
+    sources = [
+        (-hx + 0.70, hy - 1.18, -hx + 1.10, hy - 0.72),
+        (-0.42, hy - 0.98, 0.42, hy - 0.62),
+        (hx - 1.10, hy - 1.18, hx - 0.70, hy - 0.72),
+    ]
+    sinks = [
+        (-hx + 0.70, -hy + 0.72, -hx + 1.10, -hy + 1.18),
+        (1.45, hy - 0.98, 1.95, hy - 0.62),
+        (hx - 1.10, -hy + 0.72, hx - 0.70, -hy + 1.18),
+    ]
+    people, arrivals = [], []
+    for i, (src, dst, meeting) in enumerate(zip(sources, sinks, slots, strict=True)):
+        a, b = _sample(draw, f"waiting_{i}", src), _sample(draw, f"leave_{i}", dst)
+        speed = draw.uniform(f"speed_{i}_mps", 0.82, 1.02)
+        h = _human(i, a, b, speed)
+        h["yaw"] = _actor(h["id"], a, meeting)["initial_pose"][2]
+        h["group_id"] = "group_01"
+        arrivals.append(dist(a, meeting) / speed)
+        h["legs"].insert(0, {"target_xy_m": meeting, "depart_s": 0.0})
+        people.append(h)
+    arrived = max(arrivals)
+    dwell = draw.uniform("dwell_s", 2.0, 3.6)
+    for h, travel in zip(people, arrivals, strict=True):
+        h["legs"][0]["depart_s"] = round(arrived - travel, 6)
+        h["legs"][1]["depart_s"] = round(arrived + dwell, 6)
+    robot = _actor("robot", start, goal)
+    from .world_diversity import check_endpoint_spacing
+
+    roster = [_actor(h["id"], h["start"], h["legs"][-1]["target_xy_m"]) for h in people]
+    check_endpoint_spacing(robot, roster, env.hw_by_human([h["id"] for h in people]),
+                           env.limits.radius_m, settings["spawn_jitter_m"])
+    room_id = f"{room[0]:g}x{room[1]:g}"
+    return _tag(Candidate(
+        case_id=f"os_converge_{room_id}_v4_t{trial:03d}", pattern="OS_CONVERGE",
+        room_m=(width, length), trial=trial, pillars_xy_m=[], robot_start=tuple(robot["initial_pose"]),
+        robot_goal=goal, humans=people,
+        params={"room_id": room_id, "room_nominal_m": list(room), **draw.record},
+    ))

@@ -10,7 +10,6 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
-from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from functools import lru_cache
 from importlib.metadata import version
@@ -69,11 +68,11 @@ def compile_candidate(job):
     )
     from narrow_nav.dataset.world_diversity_v4 import (
         FP_SOURCES,
+        converge_v4,
         corridor_v4,
         floorplan_candidate,
         small_circle,
     )
-    from narrow_nav.dataset.world_semantics import semantic_variant
 
     (card, width, pattern), trial, interaction = job
     _, rules, settings, profile, env, bindings, cards = context()
@@ -89,15 +88,13 @@ def compile_candidate(job):
                 candidate = small_circle(trial, settings, env)
                 family, source, refs = pattern, "crowdnav", rules["worlds"][pattern]["literature_ref"]
             else:
-                candidate = semantic_variant(pattern, ROOMS[width], 9 + trial, settings, rules, env,
-                                             lane=lane, max_speed=speed)
-                candidate = replace(candidate, case_id=candidate.case_id.replace("_v3_", "_v4_"))
+                candidate = converge_v4(ROOMS[width], trial, settings, env)
                 family, source, refs = pattern, "arena_semantic_spawn", (FP_SOURCES[1],)
             case, geometry = _compile_open_space_case(ROOT, settings, env, profile, candidate)
         else:
             item, benchmark = cards[card]
             binding = item.get("subtype_bindings", {}).get(interaction, item["binding"])
-            variant = corridor_v4(card, width, interaction, trial, settings)
+            variant = corridor_v4(card, width, interaction, trial, settings, rules)
             case, geometry = _compile_solvable_case(
                 ROOT, settings, benchmark, binding, bindings[binding], interaction, width, profile, env, variant,
             )
@@ -126,7 +123,8 @@ def fingerprints(base):
     paths = {
         *REPLAY_SOURCES, "src/narrow_nav/dataset/scenarios.py", "scripts/dataset/world2_qualify.py",
         "src/narrow_nav/dataset/world_diversity_v4.py", "src/narrow_nav/dataset/world_semantics.py",
-        "src/narrow_nav/simulation/world_geometry.py", "configs/benchmarks/bindings.yaml",
+        "src/narrow_nav/simulation/world_geometry.py", "src/narrow_nav/simulation/configuration.py",
+        "configs/benchmarks/bindings.yaml",
         "configs/worlds/passing_bay.yaml", "configs/worlds/corridor_l.yaml",
         "configs/worlds/doorway_variant.yaml", "configs/worlds/d_world_intersection.yaml",
         "data/catalogs/p1/v3/catalog.json", "data/catalogs/p1/v3/MANIFEST.json",
