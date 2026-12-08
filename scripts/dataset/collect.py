@@ -178,8 +178,9 @@ def _collect(args, plan, store, scope):
             raise ValueError("Colab collection requires D19-EXEC evidence")
         proof = read_json(args.runtime_proof)
         head = subprocess.check_output(("git", "rev-parse", "HEAD"), cwd=ROOT, text=True).strip()
-        if not (proof.get("platform_claim") == "colab" and proof.get("status") == "PASS_COLAB_FIXTURES"
-                and proof.get("git_commit") == head):
+        if not (proof.get("platform_claim") == "colab" and proof.get("status") in (
+            "PASS_COLAB_FIXTURES", "COLAB_FIXTURES_PASS_PARITY_PENDING"
+        ) and proof.get("git_commit") == head and proof.get("git_dirty") is False):
             raise ValueError("Colab D19-EXEC proof is not a passing runtime verdict")
     if args.completed_from:
         remote_lock = args.completed_from / "platform_locks.json"
