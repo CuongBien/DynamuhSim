@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             if row["status"] == "ok":
                 done[key(row)] = row
     todo = [i for i in selected if i not in done]
-    print(json.dumps({"runs": len(selected), "resumed": len(ids) - len(todo), "workers": workers}), flush=True)
+    print(json.dumps({"runs": len(selected), "resumed": len(selected) - len(todo), "workers": workers}), flush=True)
     with journal.open("a", encoding="utf-8") as sink:
         for start in range(0, len(todo), max(1, workers)):
             chunk = todo[start: start + max(1, workers)]
