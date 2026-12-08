@@ -63,7 +63,6 @@ def _phases(stats: pstats.Stats, episode_s: float) -> dict[str, float]:
 
 
 def profile_trial(pattern: str, room: list[float], trial: int, *, sensors: str) -> dict[str, Any]:
-    from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
     from scripts.dataset.d_env_common import compile_candidate
 
     t0 = time.perf_counter()
@@ -72,6 +71,12 @@ def profile_trial(pattern: str, room: list[float], trial: int, *, sensors: str) 
     except Exception as exc:  # noqa: BLE001 - Rejected, ExcludedCase, ConfigurationError
         return {"trial": [pattern, room, trial], "status": "not_a_candidate", "reason": str(exc)[:200]}
     witness_s = time.perf_counter() - t0
+    return profile_case(case, [pattern, room, trial], sensors=sensors, witness_s=witness_s)
+
+
+def profile_case(case, trial, *, sensors, witness_s=0.0):
+    from narrow_nav.dataset.outcome_labels import run_labelled_natural_episode
+
     profiler = cProfile.Profile()
     t1 = time.perf_counter()
     profiler.enable()
@@ -84,7 +89,7 @@ def profile_trial(pattern: str, room: list[float], trial: int, *, sensors: str) 
     top_cum = sorted(stats.stats.items(), key=lambda kv: -kv[1][3])[:40]  # type: ignore[attr-defined]
     total = witness_s + episode_s
     return {
-        "trial": [pattern, room, trial],
+        "trial": trial,
         "case_id": case["case_id"],
         "status": "ok",
         "sim_duration_s": summary["duration_s"],
@@ -113,15 +118,31 @@ def markdown(rows: list[dict[str, Any]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--trials", nargs="+", default=["OS_CONVERGE|8x10|0", "OS_SPLIT|6x8|1", "OS_PARALLEL|10x12|0"])
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--trials", nargs="+")
+    source.add_argument("--catalog", type=Path, help="profile three hash-selected OS patterns from this release")
     parser.add_argument("--sensors", default="full_p22_vga")
     args = parser.parse_args(argv)
     rows = []
-    for spec in args.trials:
-        pattern, room, trial = spec.split("|")
-        w, length = (float(x) for x in room.split("x"))
-        rows.append(profile_trial(pattern, [w, length], int(trial), sensors=args.sensors))
-        print(json.dumps(rows[-1]), flush=True)
+    if args.catalog:
+        from narrow_nav.evaluation.scenario_cards import fingerprint
+
+        catalog = json.loads(args.catalog.read_text())
+        eligible = [c for c in catalog["cases"] if c["scenario_card_id"] == "OS"
+                    and "orca" not in c.get("backend_exclusions", {})]
+        first = {}
+        for case in sorted(eligible, key=lambda c: fingerprint(("profile_os", c["case_id"]))):
+            first.setdefault(case["os_pattern"], case)
+        for case in list(first.values())[:3]:
+            rows.append(profile_case(case, case["case_id"], sensors=args.sensors))
+            print(json.dumps(rows[-1]), flush=True)
+    else:
+        trials = args.trials or ["OS_CONVERGE|8x10|0", "OS_SPLIT|6x8|1", "OS_PARALLEL|10x12|0"]
+        for spec in trials:
+            pattern, room, trial = spec.split("|")
+            w, length = (float(x) for x in room.split("x"))
+            rows.append(profile_trial(pattern, [w, length], int(trial), sensors=args.sensors))
+            print(json.dumps(rows[-1]), flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({"rows": rows, "markdown": markdown(rows)}, indent=1) + "\n")
     print(markdown(rows))
