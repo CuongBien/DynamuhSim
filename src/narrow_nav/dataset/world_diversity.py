@@ -215,9 +215,9 @@ def _square(draw, count, room, rules, clearance, hw, robot_radius, jitter):
     return start, goal, pairs
 
 
-def open_space_world(pattern, room_m, trial, settings, rules, env):
+def open_space_world(pattern, room_m, trial, settings, rules, env, *, seed_namespace="p1/v3"):
     room_id = f"{room_m[0]:g}x{room_m[1]:g}"
-    draw = _Draw(f"p1/v3|{pattern}|{room_id}|{trial}")
+    draw = _Draw(f"{seed_namespace}|{pattern}|{room_id}|{trial}")
     spec = rules["worlds"][pattern]
     room = (
         room_m[0] + draw.uniform("width_delta_m", 0.0 if pattern == "OS_CIRCLE" and room_m[0] == 8 else -0.5, 0.5),

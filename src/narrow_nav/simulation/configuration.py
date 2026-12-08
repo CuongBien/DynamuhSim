@@ -270,6 +270,10 @@ def _world_spec(
         door_thickness_m=OmegaConf.select(world, "door_thickness_m"),
         door_offset_y_m=float(OmegaConf.select(world, "door_offset_y_m", default=0.0)),
         door_rooms_m=tuple(tuple(room) for room in OmegaConf.select(world, "door_rooms_m", default=())),
+        boxes_xywh_m=tuple(
+            (float(x), float(y), float(w), float(h))
+            for x, y, w, h in (OmegaConf.select(world, "boxes_xywh_m") or ())
+        ),
     )
     if width is None:
         return base, None
@@ -294,8 +298,21 @@ def _world_spec(
 
 
 def _human_props(
-    world: DictConfig, spec: WorldSpec | WorldAsset
+    world: DictConfig, spec: WorldSpec | WorldAsset, collision: WorldCollision
 ) -> tuple[HumanProp, ...]:
+    if "static_human_proxy_yaws_rad" in world:
+        from .world_geometry import Circle
+
+        if not isinstance(spec, WorldSpec) or "human_props" in world:
+            raise ConfigurationError("stationary pillar proxies require a parametric world")
+        yaws = _required_as(world, "static_human_proxy_yaws_rad", ListConfig)
+        pillars = [(i, shape) for i, shape in enumerate(collision.walls) if isinstance(shape, Circle)]
+        if len(yaws) != len(pillars):
+            raise ConfigurationError("each stationary human cylinder requires one yaw")
+        return tuple(
+            HumanProp(f"pillar_{i}", Pose2D(shape.x, shape.y, yaw))
+            for (i, shape), yaw in zip(pillars, yaws, strict=True)
+        )
     if "human_props" not in world:
         return ()
     if not isinstance(spec, WorldAsset):
@@ -377,7 +394,7 @@ def _scene_geometry(config: DictConfig, mjcf_root: Path) -> SceneGeometry:
     )
     ordered_ids(tuple(human.entity_id for human in humans), "scenarios.humans")
     actors = (robot, *humans)
-    props = _human_props(world, spec)
+    props = _human_props(world, spec, collision)
     unique(
         (actor.entity_id for actor in (*actors, *props)),
         "scene actor and human prop IDs",

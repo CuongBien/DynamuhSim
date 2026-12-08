@@ -74,6 +74,9 @@ def _inputs(catalog: dict[str, Any], repo: Path) -> dict[str, Any]:
             ("world_split", world["split_config_path"]),
         ):
             inputs[name] = {"path": path, "sha256": _file_sha(repo / path)}
+        for phase in world.get("phases", []):
+            path = phase["rules_path"]
+            inputs[f"world_{phase['phase']}_rules"] = {"path": path, "sha256": _file_sha(repo / path)}
     return inputs
 
 

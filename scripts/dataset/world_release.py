@@ -19,6 +19,7 @@ from narrow_nav.dataset.human_lanes import (
     validate_catalog_human_lanes,
 )
 from narrow_nav.dataset.qualification_records import GUARD_LIMIT_SUBSTEPS
+from narrow_nav.dataset.world_semantics import historic_semantic_annotations
 from narrow_nav.evaluation.scenario_cards import fingerprint
 from scripts.dataset.world_diversity import ROOT, RULES, SPLIT, _context, _git
 
@@ -36,6 +37,11 @@ def assemble(inputs):
     phases = []
     excluded_pairs = list(base["excluded_pairs"])
     packages = inputs[0]["validation_packages"]
+    phase_names = [item["evidence"]["phase"] for item in inputs]
+    if phase_names not in (["p0"], ["p0", "p1"]):
+        raise ValueError("qualification phases must be supplied in P0, P1 order")
+    if len(inputs) == 2 and inputs[1]["evidence"]["p0_qualification_sha256"] != fingerprint(inputs[0]):
+        raise ValueError("P1 was qualified against a different P0 journal")
     for item in inputs:
         evidence = item["evidence"]
         if item["partial"] or evidence["base_catalog_sha256"] != base["catalog_sha256"]:
@@ -43,7 +49,7 @@ def assemble(inputs):
         if item["validation_packages"] != packages:
             raise ValueError("qualification journals have different package versions")
         sources.update(item["source_sha256"])
-        phases.append(evidence)
+        phases.append({**evidence, "source_sha256": item["source_sha256"]})
         excluded_pairs.extend(evidence["excluded_pairs"])
         geometry.update(item["geometry_by_layout_id"])
         for case in item["cases"]:
@@ -88,6 +94,10 @@ def assemble(inputs):
             "schema_version": 1, "rules_path": RULES, "split_config_path": SPLIT,
             "base_catalog": rules["base_catalog"], "base_catalog_sha256": base["catalog_sha256"],
             "geometry_count": len(geometry_hashes), "phases": phases,
+            "os_semantics_by_case_id": {
+                case["case_id"]: historic_semantic_annotations(case)
+                for case in cases if case["scenario_card_id"] == "OS"
+            },
         },
     }
     out.pop("catalog_sha256")
@@ -107,6 +117,8 @@ def main(argv=None):
     if args.release_dir and _git("status", "--porcelain"):
         parser.error("commit the generator and tests before releasing from a clean tree")
     inputs = [json.loads(path.read_text()) for path in args.qualified]
+    if args.release_dir and [item["evidence"]["phase"] for item in inputs] != ["p0", "p1"]:
+        parser.error("release requires both completed phases")
     catalog = assemble(inputs)
     if args.preview:
         from scripts.dataset.layout_diversity import _atomic_write

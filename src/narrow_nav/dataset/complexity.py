@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 from shapely import distance as sh_distance
 from shapely import points as sh_points
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 FACTORS = ("path_length_m", "turns_over_threshold", "humans_near_path", "mean_free_width_m")
 # +1: larger is harder; -1: smaller is harder.
@@ -86,6 +86,12 @@ def case_factors(case: Mapping[str, Any], polygon, env, settings: Mapping[str, A
     if witness_factors:
         actions = case["solvability"]["nominal"]["witness"]["actions_vx_vy_omega"]
         witness = LineString([(x, y) for _, x, y in _rollout(problem, actions, 10)])
+        if props := case.get("static_human_proxies"):
+            reference = LineString(path)
+            near += sum(
+                reference.distance(Point(p["pose_world_m_rad"][:2])) <= rules["near_human_radius_m"]
+                for p in props
+            )
         return {
             "path_length_m": path_length,
             "humans_near_path": near,

@@ -117,6 +117,56 @@ def test_d_world_intersection_compiles_without_routing_slivers(width):
     assert len(polygon.exterior.coords) == 13
     assert polygon.minimum_clearance == pytest.approx(row["case"]["width_actual_m"])
 
+
+@pytest.mark.parametrize("pattern, trial", [("OS_STATIC", 1), ("OS_CLUTTER", 3)])
+def test_p1_region_authored_obstacles_in_native_geometry(pattern, trial):
+    pytest.importorskip("mujoco")
+    from omegaconf import OmegaConf
+    from shapely.geometry import box
+
+    from narrow_nav.dataset.human_articulation_profile import apply_profile
+    from narrow_nav.dataset.human_lanes import free_space_polygon
+    from narrow_nav.simulation.world_builder import build_world
+    from scripts.dataset.world_diversity import _candidate
+
+    job = (("OS", 8.0, pattern), trial, "", (8.0, 10.0), "p1")
+    row = _candidate(job)
+    assert "case" in row, row
+    assert canonical_json(row) == canonical_json(_candidate(job))
+    case = row["case"]
+    width = case["p1_static_clearance"]
+    assert width["min_witness_width_m"] >= width["required_width_m"] - 1e-9
+    tags = case["os_parameters"]["semantic_regions_by_actor"]
+    assert all(zones for locations in tags.values() for zones in locations)
+    polygon = free_space_polygon(row["geometry"]["free_space_polygon_world_m"])
+    if pattern == "OS_STATIC":
+        proxies = case["static_human_proxies"]
+        assert 1 <= len(proxies) <= 4
+        assert len(polygon.interiors) == len(proxies)
+        assert all(p["radius_m"] == 0.25 and p["clip"] == "idle" for p in proxies)
+        assert 1 <= case["people_count"] <= 3
+        runtime = apply_profile(case["base_runtime_config"], _context()[4])
+        scene = build_world(OmegaConf.create(runtime))
+        assert {p.actor_id for p in scene.skin_actors if p.fixed} == {p["entity_id"] for p in proxies}
+    else:
+        assert case["people_count"] == 0
+        boxes = case["corridor_geometry"]["boxes_xywh_m"]
+        assert 3 <= len(boxes) <= 12
+        assert all(0.4 <= w <= 0.8 and 0.4 <= h <= 0.8 for _, _, w, h in boxes)
+        assert len(polygon.interiors) == len(boxes)
+        assert 0.05 <= case["os_parameters"]["obstacle_area_fraction"] <= 0.25
+        radius = width["required_width_m"] / 2
+        buffered = [
+            box(x - w / 2, y - h / 2, x + w / 2, y + h / 2).buffer(radius)
+            for x, y, w, h in boxes
+        ]
+        assert all(
+            not a.intersects(b)
+            for i, a in enumerate(buffered)
+            for b in buffered[i + 1:]
+        )
+
+
 def test_occupied_iou_counts_same_world_grid():
     def geometry(exterior):
         return {"free_space_polygon_world_m": {"exterior": exterior}}
@@ -207,6 +257,12 @@ def test_v3_inherits_cases_and_qualifies_every_addition(catalog):
     assert set(catalog["complexity"]["thresholds"]["factors"]) == {
         "path_length_m", "humans_near_path", "min_clearance_m", "tortuosity",
     }
+    if any(p["phase"] == "p1" for p in phases):
+        semantic = catalog["world_diversity"]["os_semantics_by_case_id"]
+        assert semantic.keys() == {cid for cid, c in by_id.items() if c["scenario_card_id"] == "OS"}
+        p1_ids = next(p["witness_replays"] for p in phases if p["phase"] == "p1")
+        assert {by_id[cid]["os_pattern"] for cid in p1_ids} >= {"OS_STATIC", "OS_CLUTTER"}
+        assert all(semantic[cid]["authored_from_regions"] for cid in p1_ids)
 
 
 def test_v5_quota_split_nesting_and_dryrun(plan):

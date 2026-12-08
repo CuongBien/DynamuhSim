@@ -75,6 +75,9 @@ class Candidate:
     robot_goal: tuple[float, float]
     humans: list[dict[str, Any]] = field(default_factory=list)
     params: dict[str, Any] = field(default_factory=dict)
+    pillar_radius_m: float | None = None
+    boxes_xywh_m: tuple[tuple[float, float, float, float], ...] = ()
+    static_human_proxy_yaws_rad: tuple[float, ...] = ()
 
 
 def _unit(a, b):
@@ -95,6 +98,7 @@ def generate(
     margin_m: float,
     max_human_speed_mps: float,
     spawn_jitter_m: float = 0.0,
+    seed_namespace: str | None = None,
 ) -> Candidate:
     """One OS candidate; raises ``Rejected`` when a hard rule fails."""
     if pattern not in PATTERNS:
@@ -103,7 +107,8 @@ def generate(
     room_id = f"{width:g}x{length:g}"
     diversity = rules.get("layout_diversity")
     key = f"{pattern}|{room_id}|{trial}"
-    draw = _Draw(f"p1/v2|{key}" if diversity else key)
+    namespace = seed_namespace or ("p1/v2" if diversity else None)
+    draw = _Draw(f"{namespace}|{key}" if namespace else key)
     if diversity:
         width += draw.uniform("room_width_delta_m", -diversity["room_jitter_m"], diversity["room_jitter_m"])
         length += draw.uniform("room_length_delta_m", -diversity["room_jitter_m"], diversity["room_jitter_m"])

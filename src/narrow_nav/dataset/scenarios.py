@@ -822,7 +822,10 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
     width, length = candidate.room_m
     width_nominal = candidate.params.get("room_nominal_m", candidate.room_m)[0]
     humans = candidate.humans
-    mean_speed = sum(h["speed_mps"] for h in humans) / len(humans)
+    mean_speed = (
+        sum(h["speed_mps"] for h in humans) / len(humans)
+        if humans else settings["human_preferred_speed_mps"]["default"]
+    )
     robot = {
         "id": "robot",
         "initial_pose": list(candidate.robot_start),
@@ -832,6 +835,15 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         {"id": h["id"], "initial_pose": [*h["start"], h["yaw"]], "goal": list(h["legs"][-1]["target_xy_m"])}
         for h in humans
     ]
+    static_overrides = []
+    if candidate.pillar_radius_m is not None:
+        static_overrides.append(f"worlds.pillar_radius_m={candidate.pillar_radius_m}")
+    if candidate.boxes_xywh_m:
+        static_overrides.append(f"+worlds.boxes_xywh_m={json.dumps(candidate.boxes_xywh_m)}")
+    if candidate.static_human_proxy_yaws_rad:
+        static_overrides.append(
+            f"+worlds.static_human_proxy_yaws_rad={json.dumps(candidate.static_human_proxy_yaws_rad)}"
+        )
     base = compose_config(
         repo / "configs",
         overrides=(
@@ -839,6 +851,7 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
             f"worlds.length_m={length}",
             f"worlds.width_m={width}",
             f"worlds.pillars_xy_m={json.dumps([list(p) for p in candidate.pillars_xy_m])}",
+            *static_overrides,
             "scenarios=open_space",
             f"humans={settings['backends'][0]}",
             "robots=mecanum_robot",
@@ -1012,8 +1025,23 @@ def _compile_open_space_case(repo, settings, env, lane_profile, candidate):
         [*case_human_endpoints(case), *waypoints],
         lane_rule["required_min_wall_distance_m"],
         label=case["case_id"],
-    )
+    ) if humans else None
     case["human_lane_rule"] = lane_rule
+    if candidate.boxes_xywh_m:
+        case["corridor_geometry"]["boxes_xywh_m"] = [list(b) for b in candidate.boxes_xywh_m]
+    if candidate.pillar_radius_m is not None:
+        case["corridor_geometry"]["pillar_diameter_m"] = 2 * candidate.pillar_radius_m
+    if world.scene.human_props:
+        case["static_human_proxy"] = True
+        case["static_human_proxies"] = [
+            {
+                "entity_id": prop.entity_id,
+                "pose_world_m_rad": [prop.pose.x, prop.pose.y, prop.pose.yaw],
+                "radius_m": candidate.pillar_radius_m,
+                "clip": "idle",
+            }
+            for prop in world.scene.human_props
+        ]
     nominal = _solve(case, polygon, env, "nominal")
     if nominal["status"] != "WITNESS":
         raise ExcludedCase(

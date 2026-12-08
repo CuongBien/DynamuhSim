@@ -126,20 +126,25 @@ def _add_environment(
     else:
         for index, floor in enumerate(scene.collision.floors):
             _add_box(worldbody, f"floor_{index}", "floor", floor, -0.1, 0)
+        proxy_ids = {prop.entity_id for prop in scene.human_props}
         for index, wall in enumerate(scene.collision.walls):
             if isinstance(wall, Circle):
                 # D-ENV E4 pillar: a static obstacle (SC), named so the GT classifies it.
+                name = f"pillar_{index}"
+                height = 1.7 if name in proxy_ids else spec.wall_height_m
                 ET.SubElement(
                     worldbody,
                     "geom",
-                    name=f"pillar_{index}",
+                    name=name,
                     attrib={"class": "wall"},
                     type="cylinder",
-                    pos=_numbers(wall.x, wall.y, spec.wall_height_m / 2),
-                    size=_numbers(wall.radius_m, spec.wall_height_m / 2),
+                    pos=_numbers(wall.x, wall.y, height / 2),
+                    size=_numbers(wall.radius_m, height / 2),
                 )
                 continue
-            _add_box(worldbody, f"wall_{index}", "wall", wall, 0, spec.wall_height_m)
+            kind = "obstacle" if index >= len(scene.collision.walls) - len(spec.boxes_xywh_m) else "wall"
+            height = max(wall.x_max - wall.x_min, wall.y_max - wall.y_min) if kind == "obstacle" else spec.wall_height_m
+            _add_box(worldbody, f"{kind}_{index}", "wall", wall, 0, height)
         if spec.layout in ("blind_corner", "passing_bay"):
             _add_box(
                 worldbody,

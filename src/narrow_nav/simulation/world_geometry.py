@@ -370,6 +370,7 @@ class WorldSpec:
     door_thickness_m: float | None = None
     door_offset_y_m: float = 0.0
     door_rooms_m: tuple[tuple[float, float], ...] = ()
+    boxes_xywh_m: tuple[tuple[float, float, float, float], ...] = ()
 
     def _doorway_collision(self) -> WorldCollision:
         if len(self.door_rooms_m) != 2 or any(len(room) != 2 for room in self.door_rooms_m):
@@ -426,6 +427,8 @@ class WorldSpec:
         half_width = positive(self.corridor_width_m, "corridor_width_m") / 2
         positive(self.wall_height_m, "wall_height_m")
         thickness = positive(self.wall_thickness_m, "wall_thickness_m")
+        if self.boxes_xywh_m and self.layout != "corridor":
+            raise ConfigurationError("interior boxes require a rectangular room")
         if self.layout == "doorway":
             return self._doorway_collision()
         if self.layout == "intersection_solid_corners":
@@ -552,7 +555,16 @@ class WorldSpec:
                     and south + pillar.radius_m < pillar.y < north - pillar.radius_m
                 ):
                     raise ConfigurationError("pillar must lie inside the floor")
-        return WorldCollision(floors, (*_wall_boxes(boundary, thickness), *pillars))
+        boxes = tuple(
+            Rectangle(x - w / 2, x + w / 2, y - h / 2, y + h / 2)
+            for x, y, w, h in self.boxes_xywh_m
+        )
+        if any(
+            not (left < b.x_min < b.x_max < right and south < b.y_min < b.y_max < north)
+            for b in boxes
+        ):
+            raise ConfigurationError("interior boxes must lie inside the floor")
+        return WorldCollision(floors, (*_wall_boxes(boundary, thickness), *pillars, *boxes))
 
 
 def _convex(previous: XY, corner: XY, following: XY) -> bool:
