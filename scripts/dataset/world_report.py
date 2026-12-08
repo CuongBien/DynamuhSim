@@ -44,7 +44,7 @@ def index(plan, key):
     return catalog_counts, split_counts, reuses, nc, totals
 
 
-def _transition(before, after, title, columns, key):
+def _transition(before, after, title, columns, key, expected=()):
     yield "## " + title
     yield ""
     totals_a, splits_a, *_ = index(before, key)
@@ -54,7 +54,7 @@ def _transition(before, after, title, columns, key):
         return f"{len(a)} → {len(b)}"
 
     rows = []
-    for cell in sorted(totals_a.keys() | totals_b.keys()):
+    for cell in sorted(totals_a.keys() | totals_b.keys() | set(expected)):
         parts = cell if isinstance(cell, tuple) else (cell,)
         rows.append([
             *parts, arrow(totals_a[cell], totals_b[cell]),
@@ -70,13 +70,21 @@ def render(before, after):
     yield ""
     yield from _transition(before, after, "Theo họ world", ("Họ",), _family)
     yield from _transition(before, after, "Theo card", ("Card",), lambda c: c["scenario_card_id"])
-    yield from _transition(before, after, "Theo ô danh định", ("Card", "m", "Mẫu OS"), cell_key)
+    phases = after.catalog["world_diversity"]["phases"]
+    declared_cells = [
+        tuple(row["cell"])
+        for phase in (before.catalog["layout_diversity"], *phases)
+        for row in phase["cells"]
+    ]
+    yield from _transition(
+        before, after, "Theo ô danh định", ("Card", "m", "Mẫu OS"), cell_key, expected=declared_cells,
+    )
 
     yield "## Thiếu hụt và lý do loại"
     yield ""
     reasons, pairs = Counter(), Counter()
     rows = []
-    for phase in after.catalog["world_diversity"]["phases"]:
+    for phase in phases:
         by_cell = defaultdict(Counter)
         for row in phase["rejected_trials"]:
             by_cell[tuple(row["cell"])][row["reason"]] += 1
@@ -111,6 +119,17 @@ def render(before, after):
         ((card, split, reuse(before_uses[card, split]), reuse(after_uses[card, split]),
           rate(nc_a[card, split], total_a[card, split]), rate(nc_b[card, split], total_b[card, split]))
          for card, split in sorted(total_a.keys() | total_b.keys())),
+    )
+    yield from _table(
+        ("Card", "NC v2 mọi split", "NC v3 mọi split"),
+        (
+            (
+                card,
+                rate(sum(nc_a[card, p] for p in PARTS), sum(total_a[card, p] for p in PARTS)),
+                rate(sum(nc_b[card, p] for p in PARTS), sum(total_b[card, p] for p in PARTS)),
+            )
+            for card in sorted({c for c, _ in total_a.keys() | total_b.keys()})
+        ),
     )
     for label, counts in (("v2", before_uses), ("v3", after_uses)):
         total = sum((counter for (card, split), counter in counts.items() if split == "train"), Counter())
