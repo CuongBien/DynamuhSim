@@ -20,7 +20,11 @@ from narrow_nav.dataset.collection_runtime import check_collection_runtime
 from narrow_nav.dataset.layout_diversity import ND_COUNTEREXAMPLE
 from narrow_nav.dataset.master_plan import StratifiedMasterPlan
 from narrow_nav.dataset.scenarios import prepare_episode
-from narrow_nav.dataset.splits import check_split_isolation, nested_train_subsets, select_release
+from narrow_nav.dataset.splits import (
+    check_split_isolation,
+    nested_train_subsets,
+    select_release,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASES = ROOT / "data/catalogs/p1"
@@ -47,7 +51,10 @@ def catalog():
 
 @pytest.fixture(scope="module")
 def plan(catalog):
-    return StratifiedMasterPlan(catalog, catalog["dataset_v1_release"]["split_config"])
+    plan = StratifiedMasterPlan(catalog, catalog["dataset_v1_release"]["split_config"])
+    # As in the plan CLI preflight: the header records the release path and file digest.
+    plan.catalog_release = verify_catalog_release(RELEASES / "v5/catalog.json", repo=ROOT)
+    return plan
 
 
 @pytest.fixture(scope="module")

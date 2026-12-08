@@ -151,9 +151,16 @@ def check_collection_runtime(record: dict[str, Any], pin: dict[str, Any]) -> Non
     if cooperative != (block is not None):
         problems.append("cooperation block")
     elif block is not None:
-        classes = {a["reaction_class_gt"] for a in block["actors"].values()}
-        variants = {a["behavior_profile"].rsplit(":", 1)[-1] for a in block["actors"].values()}
-        if classes != {record["cooperation_profile_candidate"]} or variants != {pin["cooperation"]["variant"]}:
+        # The block covers exactly the moving humans of the runtime; a scene without moving
+        # humans (OS_CLUTTER may have 0 crossing walkers) carries an empty block.
+        roster = {h["id"] for h in runtime["scenarios"]["humans"]}
+        actors = block["actors"]
+        classes = {a["reaction_class_gt"] for a in actors.values()}
+        variants = {a["behavior_profile"].rsplit(":", 1)[-1] for a in actors.values()}
+        if set(actors) != roster:
+            problems.append("cooperation roster")
+        elif actors and (classes != {record["cooperation_profile_candidate"]}
+                         or variants != {pin["cooperation"]["variant"]}):
             problems.append("cooperation class or variant")
     if fingerprint(runtime) != record["config_sha256"]:
         problems.append("config_sha256")

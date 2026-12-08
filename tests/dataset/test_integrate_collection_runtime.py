@@ -198,3 +198,17 @@ def appearance_seed_for(case):
     from narrow_nav.dataset.collection_plan import appearance_seed
 
     return appearance_seed(fingerprint((case["case_id"], "appearance_test")))
+
+
+def test_collector_check_accepts_scenes_without_moving_humans(catalog):
+    # OS_CLUTTER may place 0 crossing walkers: the cooperation block is empty, not mislabelled.
+    case = next(c for c in catalog["cases"] if c["people_count"] == 0 and "orca" not in c.get("backend_exclusions", {}))
+    pin = collection_runtime_pin(catalog)
+    record = _record(catalog, case, "orca", "H2")
+    assert record["resolved_runtime_config"]["humans"]["cooperation"]["actors"] == {}
+    check_collection_runtime(record, pin)
+    record["resolved_runtime_config"]["humans"]["cooperation"]["actors"]["ghost"] = {
+        "reaction_class_gt": "H2", "behavior_profile": "cooperation_v1:H2:steady"}
+    record["config_sha256"] = fingerprint(record["resolved_runtime_config"])
+    with pytest.raises(ValueError, match="cooperation roster"):
+        check_collection_runtime(record, pin)
