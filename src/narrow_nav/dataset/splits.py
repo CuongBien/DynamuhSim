@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import reduce
 from math import ceil, gcd
@@ -218,6 +218,9 @@ class PartDesign:
     # Per class, its own visiting order when it differs from ``cells`` (D-ENV E2.5: the NC
     # class only visits cells holding a case that admits scripted_noncoop); None = ``cells``.
     class_cells: tuple[tuple[tuple[str, float, str], ...] | None, ...] | None = None
+
+    # p1-v6 locks the finite slot order after the card quotas and geometry transfers.
+    release_order: tuple[Stratum, ...] | None = None
 
     def cells_for(self, index: int) -> tuple[tuple[str, float, str], ...]:
         own = None if self.class_cells is None else self.class_cells[index]
@@ -638,6 +641,10 @@ class SplitAllocation:
                         case_id=case_id,
                     )
                 )
+            if world2:
+                self.designs[part] = replace(
+                    design, release_order=tuple(f.stratum for f in families if not f.is_reserve),
+                )
             self.by_part[part] = families
             self.families.extend(families)
         self.eval_iou_by_geometry = {}
@@ -691,9 +698,9 @@ def select_release(
 ) -> list[PlannedFamily]:
     """First ``quota`` QA-kept families of a part, in the design's interleaved order.
 
-    An excluded (infrastructure-rejected) family is skipped and the next family of the same
-    stratum takes its slot, so the stratum proportions survive rejections while reserves last.
-    Raises when a stratum runs out before the quota is met.
+    p1-v6 uses the finite, locked order after quota transfers. Earlier plans use the
+    design's unconstrained sequence. An infrastructure rejection takes the next kept
+    family from the same stratum, with an error if that stratum is out of reserves.
     """
     kept: dict[Stratum, list[PlannedFamily]] = {}
     for family in sorted(families, key=lambda f: (f.stratum, f.stratum_rank)):
@@ -701,7 +708,9 @@ def select_release(
             kept.setdefault(family.stratum, []).append(family)
     cursor: dict[Stratum, int] = {}
     out: list[PlannedFamily] = []
-    picks = design.sequence()
+    if design.release_order is not None and quota > len(design.release_order):
+        raise ValueError(f"release quota {quota} exceeds {len(design.release_order)} planned slots")
+    picks = design.sequence() if design.release_order is None else iter(design.release_order)
     while len(out) < quota:
         s = next(picks)
         bucket = kept.get(s, [])

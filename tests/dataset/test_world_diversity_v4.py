@@ -19,6 +19,7 @@ from narrow_nav.dataset.splits import (
     _capped_training,
     check_split_isolation,
     nested_train_subsets,
+    select_release,
 )
 from narrow_nav.dataset.world_diversity_v4 import FP_SOURCES, FP_WIDTHS
 from narrow_nav.dataset.world_novelty import WorldNovelty
@@ -197,6 +198,10 @@ def test_v6_plan_training_caps_split_isolation_and_eval_iou(catalog, plan):
     nested = nested_train_subsets(alloc, set())
     assert nested[2_000] == nested[5_000][:2_000] == nested[10_000][:2_000]
     assert nested[5_000] == nested[10_000][:5_000]
+    assert nested[10_000] == [f for f in alloc.by_part["train"] if not f.is_reserve]
+    for part, families in alloc.by_part.items():
+        expected = [f for f in families if not f.is_reserve]
+        assert select_release(families, alloc.designs[part], len(expected), set()) == expected
 
 
 def test_five_complexity_factors_and_frozen_thresholds(catalog):
