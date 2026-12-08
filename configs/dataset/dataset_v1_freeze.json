@@ -1,0 +1,144 @@
+{
+  "catalog": {
+    "base_catalog": "data/catalogs/p1/v4/catalog.json",
+    "base_catalog_sha256": "729b83528d2842d7cb474fb6d24e9acb706e94f7636dde43c5fea06d262979b0",
+    "cases": 1841,
+    "catalog_sha256": "034de0d6926694a6b110b76923c0a0c5ac375715b455fc5b898f4fc15eb36f48",
+    "excluded_cases": [],
+    "file_sha256": "9375f1d3ce223906d5841a69b84958e7f9d09aa1ce53d21e870981f4edba204a",
+    "manifest_path": "data/catalogs/p1/v5/MANIFEST.json",
+    "manifest_sha256": "beb2e6bbd8ceffe3e7dbcffe0e8769920657f01783142aaed91ecca0117b5a58",
+    "path": "data/catalogs/p1/v5/catalog.json",
+    "replacement_case_ids": []
+  },
+  "collider_profile": {
+    "clip_sha256": {
+      "casual_female": {
+        "idle": "145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e",
+        "run": "f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a",
+        "walk": "9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948"
+      },
+      "casual_male": {
+        "idle": "5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798",
+        "run": "e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9",
+        "walk": "a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105"
+      }
+    },
+    "cooperation": {
+      "config_sha256": "487cc89acabb1f9832ddb64383a47f22e7c17964517228f954789a4f23eca878",
+      "path": "configs/dataset/cooperation_v1.yaml",
+      "profile_id": "cooperation_v1",
+      "variant": "steady"
+    },
+    "file_sha256": "b12a3b17b6839d492054f16577f57f6136afd453d109127e9563ce0ef5c7ed2d",
+    "human_asset_sources_sha256": {
+      "assets/humans/casual_female/character.npz": "10eca8deae057066c99f554cc65a598289f6d59e0364dc5301a302289f6d0e91",
+      "assets/humans/casual_female/clips/idle": "145498c47398b86d280ccffef28b76a7dd58685f6dad2ff19064c511cca4d17e",
+      "assets/humans/casual_female/clips/run": "f9e6f9904b186e2b81a6079e5e8a60a62a57817b3c7e8a3e1c6206134712652a",
+      "assets/humans/casual_female/clips/walk": "9467fadbec42db3ed8aefb0d69297372b1f013ebd4732b2353892ff50801d948",
+      "assets/humans/casual_female/manifest.json": "81042165e888a95bd0d85ed3bc59e9d9c8d2069947663d58f1c4a2cb10d6f785",
+      "assets/humans/casual_male/character.npz": "9916b80d6617c7d2a9dc08dc395239ea0d02743b887e52dd2993310863c28a7c",
+      "assets/humans/casual_male/clips/idle": "5f5e6fd267e9ab9e08e3fb6130ffde4310f8203592603016cf6b6b7f2b6e7798",
+      "assets/humans/casual_male/clips/run": "e434ea3eddb2643c3d80884646102b87562a6e18f7f919643a8b033975ffefe9",
+      "assets/humans/casual_male/clips/walk": "a021149782fef9decf87ccd3b0a4a19f2bfb357b39870981a9207f429d1b2105",
+      "assets/humans/casual_male/manifest.json": "5a6301f5358fa46a0f5de522d6eb5b7129d3fa16081cc71d63dd20bd30b76e47"
+    },
+    "human_body_twist_mode": "none",
+    "human_collider_mode": "articulated",
+    "human_visuals": "quaternius",
+    "path": "configs/dataset/d13_articulated_v4.yaml",
+    "profile_id": "d13_articulated",
+    "profile_sha256": "dda8b5eb7999ee9fa1f536d6b1e0899f0b880f8a91149b17c20b389bbb7875d6",
+    "profile_version": 4,
+    "release_excluded_variants": {
+      "step_slide_rotate": "requires_sidestep_clip_v1_1"
+    }
+  },
+  "d13b": {
+    "capability_matrix": "32/48",
+    "decided": "2026-12-08",
+    "excluded_variant": {
+      "step_slide_rotate": "requires_sidestep_clip_v1_1"
+    },
+    "reason": "humans/assets/source/ual/ holds no UAL package on 2026-12-08; the D13-B acceptance gates (foot-skate p95 <= 0.15 m/s, overhang <= 0.08 m, N01b XPASS) cannot be measured, so release v1 keeps the D13-A scope.",
+    "status": "FINAL_DEFERRED_TO_V1_1"
+  },
+  "dataset": "narrow_nav dataset v1",
+  "decision": "INTEGRATE, researcher instruction 2026-12-08",
+  "frozen_on": "2026-12-09",
+  "gates": {
+    "native_reset_cases": {
+      "cases": 1841,
+      "failed_cases": [],
+      "gate": "native_reset_v1/cases",
+      "records_sha256": "a396577c96334733d31aff7f23fa3271e89e9599f7fc3aa9183b4d5ccb17aa05",
+      "resets": 17024,
+      "sources_key": "47b1581a953e9432485a04c651cfda35435fb1d7d5f04adeeda6b05afbf8eee9"
+    },
+    "native_reset_families": {
+      "colliders": [
+        "articulated"
+      ],
+      "failed_families": [],
+      "families": 12000,
+      "gate": "native_reset_v1/families",
+      "records_sha256": "ed00eab9dc3508e26fbb4f28ce8bfba52488430556fc788b3d3eecd91428f0ee",
+      "sources_key": "47b1581a953e9432485a04c651cfda35435fb1d7d5f04adeeda6b05afbf8eee9"
+    }
+  },
+  "plan": {
+    "families": 12000,
+    "generator_version": "p1-v7",
+    "local_snapshot": "runs/integrate/release/plan_p1_v7.jsonl",
+    "nc_fraction": 0.19125,
+    "plan_id": "ddad8312ac0f6f2972133694a6327d03538e4bece27821caa2d5a255aef77441",
+    "rebuild": "python -m scripts.dataset.plan build --catalog data/catalogs/p1/v5/catalog.json --size 24000 --output <path>",
+    "record_count": 24000,
+    "snapshot_sha256": "074033e90b6b2104dfd6bee7658d9a3c73119f9ad606740310a47f22f4fdb8b6",
+    "split_config_sha256": "4507a47e713deb4083adbcb2a3884087940627a05fa136eb445d3600b0f0b2a8",
+    "split_parts": {
+      "test_id": {
+        "families_including_reserve": 500,
+        "quota": 500,
+        "reserve_families": 0,
+        "strata": 620
+      },
+      "test_ood_backend": {
+        "families_including_reserve": 500,
+        "quota": 500,
+        "reserve_families": 0,
+        "strata": 186
+      },
+      "test_ood_scenario_card": {
+        "families_including_reserve": 500,
+        "quota": 500,
+        "reserve_families": 0,
+        "strata": 60
+      },
+      "train": {
+        "families_including_reserve": 10000,
+        "quota": 10000,
+        "reserve_families": 0,
+        "strata": 620
+      },
+      "val_id": {
+        "families_including_reserve": 500,
+        "quota": 500,
+        "reserve_families": 0,
+        "strata": 620
+      }
+    },
+    "train_nested_sizes": [
+      2000,
+      5000,
+      10000
+    ]
+  },
+  "release_code": {
+    "commit": "32a1d6371489140a942501753795ecb95545541b",
+    "dirty": false,
+    "note": "commit that assembled catalog p1/v5 (MANIFEST.git)"
+  },
+  "rule": "Catalog, plan and release code stay unchanged across the 2k -> 5k -> 10k milestones; a change needs a new catalog/plan version and a new freeze record.",
+  "schema_version": 1
+}

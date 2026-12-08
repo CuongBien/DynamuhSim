@@ -160,3 +160,24 @@ def test_release_blockers_require_native_reset_evidence(catalog):
     broken = deepcopy(catalog)
     broken["dataset_v1_release"]["native_reset"]["record_sha256_by_case"].pop(catalog["cases"][0]["case_id"])
     assert any("native reset evidence" in b for b in release_blockers(broken))
+
+
+def test_freeze_record_matches_catalog_profile_and_plan(catalog, plan):
+    freeze = json.loads((ROOT / "configs/dataset/dataset_v1_freeze.json").read_bytes())
+    for key in ("file_sha256", "manifest_sha256"):
+        path = freeze["catalog"]["path" if key == "file_sha256" else "manifest_path"]
+        assert sha256((ROOT / path).read_bytes()).hexdigest() == freeze["catalog"][key]
+    assert freeze["catalog"]["catalog_sha256"] == catalog["catalog_sha256"]
+    assert freeze["plan"]["plan_id"] == plan.plan_id and freeze["plan"]["generator_version"] == "p1-v7"
+    assert freeze["plan"]["record_count"] == plan.total_records == 24_000
+    profile = freeze["collider_profile"]
+    assert sha256((ROOT / profile["path"]).read_bytes()).hexdigest() == profile["file_sha256"]
+    pin = catalog["dataset_v1_release"]["collection_runtime"]
+    assert profile["profile_sha256"] == pin["human_articulation_profile"]["profile_sha256"]
+    assert profile["clip_sha256"] == pin["human_articulation_profile"]["clip_sha256"]
+    assert profile["human_collider_mode"] == "articulated"
+    assert freeze["d13b"] == catalog["dataset_v1_release"]["d13b"]
+    gates = freeze["gates"]
+    assert gates["native_reset_cases"]["failed_cases"] == [] and gates["native_reset_families"]["failed_families"] == []
+    assert gates["native_reset_families"]["families"] == 12_000
+    assert gates["native_reset_cases"]["sources_key"] == catalog["dataset_v1_release"]["native_reset"]["sources_key"]

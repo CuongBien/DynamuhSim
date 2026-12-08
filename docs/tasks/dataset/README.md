@@ -54,8 +54,8 @@ Từ repository root, dùng `python -m scripts.dataset.plan` với `qualify`, `d
 Mọi lệnh chạy từ repository root. Dùng một catalog và snapshot đã ghim. Sau khi đặt `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MUJOCO_GL=egl` và bỏ DISPLAY/WAYLAND_DISPLAY, thử dry-run trước. Các range bên dưới dùng thứ tự **family đánh số từ 1** trong plan. Mỗi family tạo một episode tự nhiên và liên kết các nhánh của nó. Trong lần thử 09.11, `--phase pilot` chỉ chọn hồ sơ trace full.
 
 ```bash
-catalog=data/catalogs/p1/v3/catalog.json
-plan=/đường/dẫn/plan_p1_v5.jsonl
+catalog=data/catalogs/p1/v5/catalog.json   # dataset v1 (đóng băng)
+plan=runs/integrate/release/plan_p1_v7.jsonl   # sha256 theo configs/dataset/dataset_v1_freeze.json
 local_store=runs/task_pipe/local_smoke
 persistent=runs/task_pipe/persistent
 args=(--catalog "$catalog" --plan "$plan")
@@ -82,6 +82,17 @@ python -m scripts.dataset.windows sample "${args[@]}" --store "$persistent" --in
 | 09.11B | PASS Local. [Resume và merge](../../reports/dataset/TASK_09_11B_REPORT.md) |
 | 09.11C | READY_WITH_LIMITATIONS. Cổng D19-EXEC chờ bằng chứng Colab. [Nghiệm thu Colab](../../reports/dataset/TASK_09_11C_REPORT.md) |
 | 09.12 | PASS Local. [Index và cửa sổ](../../reports/dataset/TASK_09_12_REPORT.md) |
+
+## Trạng thái INTEGRATE (2026-12-08)
+
+| Hạng mục | Trạng thái |
+| --- | --- |
+| Merge PIPE + D-WORLD-2 vào `mujoco` | PASS. Không xung đột. |
+| Collider production | PASS. Plan `p1-v7`: 24.000/24.000 bản ghi `articulated`, 0 `fixed_cylinder`. |
+| D13-B | Quyết định cuối 32/48, vì không có UAL. [D13-B](../../reports/dataset/D13B_REPORT.md) |
+| Reset native | PASS. 1.841/1.841 case (17.024 lần reset), 12.000/12.000 family, 0 case loại. |
+| Dataset v1 | Đóng băng: catalog `p1/v5` + plan `p1-v7`. [Bản ghi đóng băng](../../../configs/dataset/dataset_v1_freeze.json) |
+| Smoke 8 card + bundle | Xem [báo cáo INTEGRATE](../../reports/dataset/INTEGRATE_REPORT.md). Dừng trước 09.13. |
 
 Nghiệm thu TASK PIPE đạt **273 kiểm thử riêng biệt, 0 lỗi, 0 skip**. Bộ dataset và các ca native liên quan đạt 240 test, bộ trace và D11 đạt 31, lượt kiểm lại mã cập nhật đạt 8. JUnit tại `runs/task_pipe/`. Ruff sạch toàn repository.
 

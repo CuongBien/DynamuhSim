@@ -199,6 +199,18 @@ Plan p1-v5 tiếp tục schema record 2 và giữ đơn vị phân tầng Card �
 
 Với OS, `world_diversity.os_semantics_by_case_id` ghi các vùng dưới dạng `[xmin, ymin, xmax, ymax]` tính bằng mét trong frame `world` và danh sách vùng chứa điểm đầu, waypoint và đích theo thứ tự. `authored_from_regions` nhận diện case mới được lấy mẫu theo vùng. `static_human_proxy` và `static_human_proxies` mô tả proxy tĩnh hiển thị ở clip idle. Tọa độ và bán kính proxy thuộc hình học tĩnh. `people_count` đếm người di động thuộc roster backend.
 
+### Catalog P1 v5 và plan p1-v7 (dataset v1)
+
+Catalog `p1/v5` giữ nguyên mọi payload case của `p1/v4` và thêm khối `dataset_v1_release` schema 1. Khối này gồm:
+
+- `excluded_cases`: case trượt cổng reset native, kèm lý do, lỗi, 0 family và case thay thế cùng ô;
+- `collection_runtime`: hồ sơ D13, collider, SHA clip, digest tài sản Quaternius, cấu hình và biến thể cooperation;
+- `native_reset`: bằng chứng `native_reset_v1` của mọi case;
+- chính sách split `p1-v7` và kết quả phân bổ (`eval_iou_by_geometry`, chuyển quota, mức tái dùng);
+- `d13b`: quyết định D13-B.
+
+Plan `p1-v7` giữ schema record 2. `resolved_runtime_config` của mỗi bản ghi là runtime collector thực thi: `simulation.human_collider_mode = articulated`, `human_visuals = quaternius`, `human_body_twist_mode = none`, dấu `simulation.human_articulation_profile` (id, version, SHA-256, biên tường theo mét), `humans.wall_margin_m` (m) và, với backend hợp tác, `humans.cooperation` của lớp H1–H3 với biến thể `steady`. Bản ghi `scripted_noncoop` (NC) không có khối cooperation. Bản ghi có `collection_runtime_version`, header có `collection_runtime` và `excluded_cases`. `prepare_episode` nhận digest `assets/humans/*` chỉ khi chúng trùng bản ghim của catalog. [Bản ghi đóng băng](../../configs/dataset/dataset_v1_freeze.json) · [Sổ quyết định 3f](../research/RESEARCHER_DECISION_REGISTER.md#3f-integrate--đóng-băng-dataset-v1--2026-12-08)
+
 ## Archive thu TASK 09.11
 
 Writer ghi một archive natural cho mỗi `branch_family_id`. `collection_archive_version = 1` mô tả wrapper quanh `narrow_nav_rgbd_npz_v2`. Manifest ghim catalog và plan, cấu hình đã resolve, fingerprint cấu hình P1, backend, nền tảng `local`/ `colab`, fingerprint runtime và `appearance_seed` từ 8 byte đầu SHA-256 của family theo big-endian. Seed ngoại hình chỉ áp cho thuộc tính RGB của MuJoCo. Timestamp native đều tính bằng ns.
