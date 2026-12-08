@@ -21,6 +21,7 @@ from narrow_nav.dataset.splits import (
     nested_train_subsets,
 )
 from narrow_nav.dataset.world_diversity_v4 import FP_SOURCES, FP_WIDTHS
+from narrow_nav.dataset.world_novelty import WorldNovelty
 from narrow_nav.evaluation.scenario_cards import fingerprint
 from scripts.dataset.world2_qualify import context
 from scripts.dataset.world2_release import DIRECTION, v4_factors
@@ -173,10 +174,17 @@ def test_v6_plan_training_caps_split_isolation_and_eval_iou(catalog, plan):
         assert max(counts.values()) - min(counts.values()) <= 1, part
     world = catalog["world_diversity_v2"]
     assert set(world["eval_iou_by_geometry"]) == eval_ids
-    for row in world["eval_iou_by_geometry"].values():
+    index = WorldNovelty(catalog, list(plan.cases_by_id.values()), {"resolution_m": 0.1, "max_preferred_iou": 0.85})
+    audited = set()
+    for geometry, row in world["eval_iou_by_geometry"].items():
         assert "iou_max_train" in row
         for card, value in row["by_card"].items():
             assert (value is None and card == "IN") or (value is not None and 0 <= value <= 1)
+            key = row["part"], card
+            if key not in audited:
+                truth = max((index.iou(geometry, g) for g in train[card]), default=None)
+                assert value == truth
+                audited.add(key)
     if world["fp"]["included"]:
         assert len(train["FP"]) >= 96
         for part in ("train", "val_id", "test_id", "test_ood_backend"):
