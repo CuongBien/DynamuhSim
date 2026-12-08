@@ -72,11 +72,12 @@ def _elbow(draw, width, lane):
     h = width / 2
     safe = h - lane - 0.025
     entrance = (-west - h + 0.5, -0.18, -west - h + 1.15, 0.18)
-    exit_zone = (-0.20, north + h - 1.05, 0.20, north + h - 0.55)
+    exit_zone = (0.14, north + h - 1.05, 0.25, north + h - 0.55)
     start = _sample(draw, "robot_entrance", entrance)
     goal = _sample(draw, "robot_exit", exit_zone)
-    a = (-safe, 0.37 * north, -safe * 0.55, 0.50 * north)
-    b = (safe * 0.55, 0.38 * north, safe, 0.51 * north)
+    crossing = goal[1] - draw.uniform("crossing_before_goal_m", 0.85, 1.10)
+    a = (-safe, crossing - 0.13, -safe * 0.80, crossing + 0.13)
+    b = (safe * 0.80, crossing - 0.13, safe, crossing + 0.13)
     if draw.u("crossing_direction") < 0.5:
         a, b = b, a
     pairs = [(_sample(draw, "waiting", a), _sample(draw, "crossing_exit", b))]
@@ -125,6 +126,8 @@ def _door(draw, lane):
 def floorplan_candidate(width, trial, settings, env, lane):
     draw = _Draw(f"p1/v4|FP|{width:g}|{trial}")
     recipes = ("tee_room", "tee_room", "elbow", "door_room") if width == 1.2 else ("tee_room", "tee_room", "elbow")
+    if trial >= 1000:
+        recipes = (*recipes, "elbow", "elbow")
     recipe = draw.choice("recipe", recipes)
     if recipe == "tee_room":
         result = _tee(draw, width, lane, env)
