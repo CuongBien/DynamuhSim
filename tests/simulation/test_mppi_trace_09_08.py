@@ -1284,10 +1284,12 @@ def test_t08_native_closed_loop_trace_and_deterministic_replay(tmp_path: Path) -
             reader_a.tensors[key], reader_b.tensors[key], equal_nan=True
         ), f"non-deterministic tensor {key!r}"
 
-    # Exact equality of every causal plan field (excluding wall-clock planning_time_ms).
+    # Exact equality of every causal plan field (excluding the wall-clock planning_time_ms and
+    # its D20 record_only deadline flag, which flips with host load and never reaches the command).
+    telemetry = ("planning_time_ms", "planning_deadline_exceeded")
     for pa, pb in zip(reader_a.plans, reader_b.plans, strict=True):
-        pa_clean = {k: v for k, v in pa.items() if k != "planning_time_ms"}
-        pb_clean = {k: v for k, v in pb.items() if k != "planning_time_ms"}
+        pa_clean = {k: v for k, v in pa.items() if k not in telemetry}
+        pb_clean = {k: v for k, v in pb.items() if k not in telemetry}
         assert pa_clean == pb_clean
 
     # Exact equality of every post-execution command join record.
