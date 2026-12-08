@@ -19,10 +19,11 @@ class WindowIndex:
         self.path = path
         self.store = store
         self.spec = spec
+        self.spec_sha256 = spec.digest
 
     def _metadata(self):
         stable_scope = {key: self.store.plan.scope[key] for key in ("plan_id", "catalog_sha256")}
-        return json.dumps({"schema_version": 1, "scope": stable_scope, "window_spec": asdict(self.spec), "window_spec_sha256": self.spec.digest},
+        return json.dumps({"schema_version": 1, "scope": stable_scope, "window_spec": asdict(self.spec), "window_spec_sha256": self.spec_sha256},
                           sort_keys=True)
 
     def _rows(self, family, descriptor):
@@ -32,7 +33,7 @@ class WindowIndex:
         common = {
             "schema_version": 1, "family_id": family.family_id, "family_index": family.index,
             "split": family.split, "content_sha256": descriptor["content_sha256"],
-            "attempt_id": descriptor["attempt_id"], "window_spec_sha256": self.spec.digest,
+            "attempt_id": descriptor["attempt_id"], "window_spec_sha256": self.spec_sha256,
             **{key: meta.get(key) for key in (
                 "case_id", "scenario_card_id", "width_nominal_m", "backend", "cooperation_class",
                 "complexity_tier", "geometry_sha256", "iou_max_train", "appearance_seed",
@@ -75,7 +76,7 @@ class WindowIndex:
                     raise ValueError("source shard is corrupt")
                 for row in self._rows(family, verified):
                     window_id = fingerprint((family.family_id, revision, row["anchor_ns"], row["branch_file"],
-                                             row["branch_ordinal"], self.spec.digest))
+                                             row["branch_ordinal"], self.spec_sha256))
                     row["window_id"] = window_id
                     db.execute("INSERT INTO windows VALUES (?, ?, ?, ?, ?)", (
                         window_id, row["split"], family.index, row["anchor_ns"], json.dumps(row, sort_keys=True),
@@ -132,7 +133,7 @@ class WindowIndex:
         rows = list(self.rows(train_size=train_size))
         revision = {
             "schema_version": 1, "scope": self.store.plan.scope,
-            "window_spec": asdict(self.spec), "window_spec_sha256": self.spec.digest, "train_size": train_size,
+            "window_spec": asdict(self.spec), "window_spec_sha256": self.spec_sha256, "train_size": train_size,
             "windows_by_split": dict(Counter(row["split"] for row in rows)),
             "members": [{k: row[k] for k in ("window_id", "split", "family_id", "content_sha256")} for row in rows],
         }
