@@ -178,6 +178,15 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
 - **OS P1.** OS_STATIC dùng `1–4` proxy trụ `r = 0,25 m` ở vùng chờ, clip idle và `1–3` người đi cắt. OS_CLUTTER dùng `3–12` hộp `0,4–0,8 m`, mật độ `5–25%`, `0–3` người đi cắt và thông thủy witness ít nhất `d_robot + 2m`. Điểm đặt lấy mẫu theo vùng lối vào, chờ và cắt. [CrowdNav](https://arxiv.org/abs/1809.08835), [BARN](https://arxiv.org/abs/2008.13315), [Arena 4.0](https://arxiv.org/abs/2409.12471)
 - Tách hình học theo SHA-256 và ưu tiên eval ID có max IoU ô chiếm chỗ `≤ 0,85` so với train cùng card, lưới `0,10 m`. Tag báo cáo dùng chiều dài, số người gần, clearance nhỏ nhất dọc witness và tortuosity với ngưỡng tam phân vị ghim trong MANIFEST. [BARN](https://arxiv.org/abs/2008.13315)
 
+### 3e. D-WORLD-2 · Phạm vi dataset v1 · 2026-12-08
+
+- **FP được đưa vào dataset v1.** Cổng native đạt 141/271 ứng viên và phân 123 hình học vào train. FP nhận một phần bảy quota theo quy tắc làm tròn, xuất hiện trong train, val ID, test ID và trục backend SFM của test OOD. Nguồn họ FP được gắn theo case. Các nguồn của IN, OS và hành lang mở rộng nằm trong trường `literature_ref` của catalog. [HuNavSim](https://arxiv.org/abs/2305.01303) · [Arena 4.0](https://arxiv.org/abs/2409.12471) · [ProcTHOR](https://arxiv.org/abs/2206.06994) · [HSSD](https://arxiv.org/abs/2306.11290)
+- **Khóa trần train.** Tối đa 40 family và trung bình mỗi card không quá 12 family trên một fingerprint hình học. Chuyển 45 family BC từ 1,20 sang 1,50 m và 116 family MG từ 2,10 sang 2,40 m, giữ backend và lớp H/NC. Giữ 0 family cho đối chứng ND. FA và BC 0,90 m có 0 case có lời giải dưới cổng E1–E2. [Bảng quota và giới hạn đo được](../reports/dataset/D_WORLD2_REPORT.md)
+- **Loại Approaching và Accompanying khỏi dataset v1.** Có 0 cấu hình của hai hành vi này trong plan. Đích người phụ thuộc robot sẽ đổi ý nghĩa can thiệp và nhãn H1–H3.
+- **Loại bottleneck xếp hàng khỏi dataset v1.** Có 0 case xếp hàng riêng. Tình huống đi theo và qua khe được phủ bằng 9 case OT ở 0,90 m và các ô ND. Ca đối chứng ND vẫn chỉ để kiểm định.
+- **Loại nhiễu tham số hành vi kiểu HuNavSim 2.0 khỏi dataset v1.** Có 0 profile nhiễu thêm. Giữ hiệu chuẩn backend và phân tầng H1–H3/NC. Đa dạng hành vi dùng năm backend, với SFM ở trục backend OOD. [D18-SPLIT và D18-QA](#3-d12b-mix-d13-prod-d11-storage--d18--pilot--production--đợt-23-task-0912--0914)
+- **Loại OS_MIRROR và lật ảnh train khỏi dataset v1.** Có 0 case OS_MIRROR và 0 phép lật ảnh trong thiết kế này. OS_MIRROR cần backend riêng. Lật ảnh phá quy ước làn D13-A.
+
 ### D19 — Local–Colab Runtime Compatibility
 
 **D19-PARITY · Chốt 2026-12-08.** Mỗi split được thu từ đúng một nền tảng đã khóa trước lần thu đầu tiên. Bản ghi episode và manifest phải có dấu nền tảng. Kết quả parity 12 trial Local–Colab dùng để chẩn đoán, kể cả khi hai nền tảng có khác biệt. Với cổng tương thích runtime, xem D19-EXEC.
