@@ -44,6 +44,7 @@ from ..proprioception_config import (
 from ..robot_controller import DriveProfile
 from ..world_builder import BuiltWorld
 from ..world_geometry import GEOMETRY_TOLERANCE_M, WorldCollision, is_yield_bay_cap
+from .appearance import apply_appearance
 from .depth_camera import D435iCapture
 from .geometry import collision_geometry
 from .human_visuals import HumanVisuals
@@ -68,9 +69,11 @@ class MuJoCoAdapter:
     not_observable_solver = ("human_wall", "human_human")
 
     def __init__(
-        self, *, human_motion_enabled: bool = False, capture_truth: bool = False
+        self, *, human_motion_enabled: bool = False, capture_truth: bool = False,
+        appearance_seed: int | None = None
     ) -> None:
         self._capture_truth = capture_truth
+        self._appearance_seed = appearance_seed
         self._human_motion_enabled = human_motion_enabled
         self._model: mujoco.MjModel | None = None
         self._data: mujoco.MjData | None = None
@@ -161,6 +164,8 @@ class MuJoCoAdapter:
         model = mujoco.MjSpec.from_string(
             world.mjcf, assets=dict(world.visual_assets)
         ).compile()
+        if self._appearance_seed is not None:
+            apply_appearance(model, self._appearance_seed)
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         visuals = HumanVisuals(
