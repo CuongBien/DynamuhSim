@@ -158,6 +158,13 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
   - Cài đặt và số đo: [D_ENV_REPORT](../reports/dataset/D_ENV_REPORT.md#bản-chốt-2026-12-07-chiều-không-chọn-mẫu-theo-mppi).
   - **Trạng thái `2026-12-07`:** catalog `data/catalogs/p1/v1` đã qualify (`87` case, `catalog_sha256 192bb9eb…`, commit `ef3b3076`, MANIFEST sạch, ngưỡng độ phức tạp chốt trong MANIFEST); dry-run 1 episode mỗi ô OS xong (`mppi_hard` 7/12, số đo). Quyết định tạm mới cần researcher xem: NC trượt replay → loại cặp (case, NC) thay vì cả case (9 case OS); B4 loại 28 cặp CONVERGE; 1 case OS bị loại vì mất mọi backend. Chờ Colab (parity 12 trial, dry-run toàn catalog, pytest toàn bộ) trước 09.11.
 
+### 3c. D-LAYOUT · Catalog `p1/v2` và plan `p1-v4` · 2026-12-07
+
+- Catalog `p1/v2` có 554 case và 539 fingerprint hình học. Payload của 87 case `p1/v1` giữ nguyên. Catalog thêm 24 case mỗi ô OS và 8 mỗi bề rộng ND. Hai case ND hai người qua E1 ở bề rộng 2,10 m. Ca đối chứng ND centerline nằm ngoài plan. [MANIFEST](../../data/catalogs/p1/v2/MANIFEST.json) · [Báo cáo](../reports/dataset/D_LAYOUT_REPORT.md)
+- Plan `p1-v4` khóa cùng split cho các case chung fingerprint hình học. Các ô giữ width hoặc room danh định, mẫu OS, backend và H/NC. IN nằm trong OOD card. SFM nằm trong OOD backend. Có 12.000 family, trong đó 2.300 NC (19,17%). Mọi case có episode của plan xuất hiện trong một split duy nhất. [Cấu hình D18](../../configs/dataset/d18_splits_qa_v3.yaml)
+- **Quyết định tạm.** Thẻ độ phức tạp tính lại trên toàn bộ catalog và lưu ở `complexity_by_case_id` để giữ nguyên case gốc. Các cặp mới vượt guard 250 substep, lỗi mô phỏng replay hoặc trượt gate NC/B4 bị loại theo bằng chứng. MG dành đủ ba bố cục hợp lệ theo backend ID trong ngân sách 24 lượt của ô 2,10 m. ND thay đổi giờ đến bằng vị trí spawn và lịch chờ hợp tác hiện có. Chọn case theo hash và cổng vật lý.
+- Qualify local đã hoàn tất trong giới hạn ba giờ. Các ô BC 0,9/1,2 m, FA 0,9 m và OT 0,9 m hết budget trước khi đạt 8 case mới. Năm ô MG còn lại bị loại theo E1. D19 tiếp tục dùng quy trình parity đã ghi ở mục tương ứng.
+
 ### 4. `D01` & `P4.11 / P4.12` — Xác nhận phạm vi công bố khoa học · Đợt 3 (`TASK 09.13`)
 
 - **`D01` (`P1.05e`, `P1.07a`, `P1.08b CONFLICT`):** Collider thực tế đã kiểm chứng trong MuJoCo là robot `0,24164 × 0,22700 m` và người trụ `r = 0,25 m` (đường kính `0,50 m`, hoặc `articulated` 13 bộ phận), khác số danh định trong DOCX (`b_r = 0,35 m`, `b_h = 0,60 m / r_h = 0,30 m`), kèm `planning_margin_m = 0,05 m` tạm thời. Cần xác nhận chính thức sử dụng kích thước vật lý thực làm chuẩn khi viết báo cáo/bài báo.

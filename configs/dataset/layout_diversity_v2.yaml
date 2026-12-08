@@ -1,0 +1,11 @@
+schema_version: 1
+base_catalog: data/catalogs/p1/v1
+os_candidates_per_cell: 24
+corridor_candidates_per_cell: 8
+trial_multiplier: 3
+room_jitter_m: 0.5
+robot_lateral_jitter_m: 1.0
+pillar_count: [0, 3]
+duplicate_grid_m: 0.1
+duplicate_iou: 0.95
+duplicate_endpoint_distance_m: 0.3

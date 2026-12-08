@@ -1,0 +1,588 @@
+{
+  "cases": 554,
+  "catalog_file": "catalog.json",
+  "catalog_file_sha256": "1b4348d62f4a0e5e2b5ca58e2eef0fd8bb75d8414337343f2454edc0664803c0",
+  "catalog_sha256": "f30ad2d217a91b8014c1058874029f50d1e6db254f4f8aa22f65de8c49933371",
+  "command": "python -m scripts.dataset.layout_diversity --work-dir runs/d_layout --workers 12 --release-dir data/catalogs/p1/v2",
+  "complexity_thresholds": {
+    "definitions": {
+      "near_human_radius_m": 3.0,
+      "path_simplify_m": 0.05,
+      "turn_threshold_deg": 40.0,
+      "width_sample_step_m": 0.05
+    },
+    "rule": "group 0/1/2 = value <= q1 / <= q2 / above (q at 1/3 and 2/3); harder factor values score higher",
+    "source": "derived_from_this_catalog_quantiles",
+    "thresholds": {
+      "complexity_score": [
+        2.0,
+        3.0
+      ],
+      "factors": {
+        "humans_near_path": [
+          1.0,
+          4.0
+        ],
+        "mean_free_width_m": [
+          2.167255788601577,
+          4.150256462456057
+        ],
+        "path_length_m": [
+          5.577221800972606,
+          7.466319849681917
+        ],
+        "turns_over_threshold": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "version": "complexity_v1"
+  },
+  "complexity_tier_counts": {
+    "easy": 202,
+    "hard": 122,
+    "medium": 230
+  },
+  "git": {
+    "commit": "28036b4dc4d4fd941cc19d41c3456fe04ca47a54",
+    "dirty": false
+  },
+  "inputs": {
+    "base_catalog": {
+      "path": "data/catalogs/p1/v1/catalog.json",
+      "sha256": "92d024292aa80db530ca76510a7b69aa43e616df867187b525164e11102c05fc"
+    },
+    "base_catalog_manifest": {
+      "path": "data/catalogs/p1/v1/MANIFEST.json",
+      "sha256": "b05d7b2c0ffd75c037748f0183bdd1ee2b938a9023b8ec90655214f6685793ca"
+    },
+    "d13_profile": {
+      "path": "configs/dataset/d13_articulated_v4.yaml",
+      "profile_id": "d13_articulated",
+      "profile_sha256": "dda8b5eb7999ee9fa1f536d6b1e0899f0b880f8a91149b17c20b389bbb7875d6",
+      "profile_version": 4,
+      "sha256": "b12a3b17b6839d492054f16577f57f6136afd453d109127e9563ce0ef5c7ed2d"
+    },
+    "human_backend_configs": {
+      "avm_jupedsim": {
+        "path": "configs/humans/avm_jupedsim.yaml",
+        "sha256": "73bb341ac0376904e5015e65e4bbee6c110d9281fda6f359aa21ed99b096d330"
+      },
+      "csm_jupedsim": {
+        "path": "configs/humans/csm_jupedsim.yaml",
+        "sha256": "251cfef5ccc5d3e43b0af5a32fee68b8f9ad27e7e4136def1b7f12661d644ec3"
+      },
+      "orca": {
+        "path": "configs/humans/orca.yaml",
+        "sha256": "edb2233b3da273b2cbdb5f35fdab15bd54b819d2316b9df8923e5d94ece4d297"
+      },
+      "scripted_noncoop": {
+        "path": "configs/humans/scripted_noncoop.yaml",
+        "sha256": "dd2c269df4a798b074eedaea6a57bdcfec9b0adda1cf9e8d468e2996df2fe265"
+      },
+      "sfm_jupedsim": {
+        "path": "configs/humans/sfm_jupedsim.yaml",
+        "sha256": "68edb8e7c7bf55521b828b71fc72061020793537f7bf32966dea1581ca009a0c"
+      }
+    },
+    "layout_diversity": {
+      "path": "configs/dataset/layout_diversity_v2.yaml",
+      "sha256": "529cfb760e14d7d52f6d53523093dd29326c2c86e56728049891ec0f97a02aab"
+    },
+    "p1_profile": {
+      "path": "configs/dataset/p1_provisional.yaml",
+      "sha256": "73647156dd4abb4445848f4edcb667f7d5c3bdbca8e73b0387d6f0402ba758c3"
+    },
+    "robot_mjcf": {
+      "path": "sim/mujoco/models/robots/mecanum_robot/robot.xml",
+      "sha256": "d8dc550acc9d275d251e6100d90729550763ab45514b22291e7dc322940fc6e6"
+    }
+  },
+  "layout_diversity": {
+    "base_catalog_sha256": "192bb9eb8840923808e537b6edf96f826bf0bc9720bc146c4f420b5acc8521aa",
+    "cells": [
+      {
+        "accepted": 0,
+        "attempted": 24,
+        "cell": [
+          "BC",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 5,
+        "attempted": 24,
+        "cell": [
+          "BC",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 16,
+        "cell": [
+          "BC",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 11,
+        "cell": [
+          "BC",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 10,
+        "cell": [
+          "BC",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "BC",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 0,
+        "attempted": 24,
+        "cell": [
+          "FA",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "FA",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "FA",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "FA",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 0,
+        "attempted": 0,
+        "cell": [
+          "MG",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": "corridor_below_multi_min"
+      },
+      {
+        "accepted": 8,
+        "attempted": 17,
+        "cell": [
+          "MG",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "ND",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 39,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 31,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 38,
+        "cell": [
+          "OS",
+          6.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 41,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 26,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 30,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 31,
+        "cell": [
+          "OS",
+          8.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_CONVERGE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 27,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_DISPERSE"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 30,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_PARALLEL"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 24,
+        "attempted": 34,
+        "cell": [
+          "OS",
+          10.0,
+          "OS_SPLIT"
+        ],
+        "target_new": 24,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 6,
+        "attempted": 24,
+        "cell": [
+          "OT",
+          0.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.2,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 10,
+        "cell": [
+          "OT",
+          1.5,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.7,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 8,
+        "cell": [
+          "OT",
+          1.9,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      },
+      {
+        "accepted": 8,
+        "attempted": 9,
+        "cell": [
+          "OT",
+          2.1,
+          ""
+        ],
+        "target_new": 8,
+        "unavailable_reason": null
+      }
+    ],
+    "rules": {
+      "base_catalog": "data/catalogs/p1/v1",
+      "corridor_candidates_per_cell": 8,
+      "duplicate_endpoint_distance_m": 0.3,
+      "duplicate_grid_m": 0.1,
+      "duplicate_iou": 0.95,
+      "os_candidates_per_cell": 24,
+      "pillar_count": [
+        0,
+        3
+      ],
+      "robot_lateral_jitter_m": 1.0,
+      "room_jitter_m": 0.5,
+      "schema_version": 1,
+      "trial_multiplier": 3
+    }
+  },
+  "qualification": "PROVISIONAL_LOCAL",
+  "release": "data/catalogs/p1/v2",
+  "schema_version": 1
+}
