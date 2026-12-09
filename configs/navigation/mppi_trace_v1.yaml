@@ -68,8 +68,8 @@ profiles:
     candidate_retention_mode: top_k_by_cost_plus_random
     # Set once by scripts/diagnostics/d11_topk_weight_mass.py --freeze-k after the pilot, then
     # frozen for the whole production (the script refuses to overwrite it).
-    candidate_retention_k: null
-    candidate_retention_k_evidence: null
+    candidate_retention_k: 48
+    candidate_retention_k_evidence: docs/reports/dataset/evidence/d11_freeze_k_task_09_13.json
     candidate_retention_k_rule:
       measured_on: pilot_full_p23 traces of the pilot episodes in split train (TASK 09.13)
       top_k_weight_mass_min: 0.99
@@ -78,7 +78,7 @@ profiles:
       round_up_to_multiple_of: 8
       batch_size_source: configs/navigation/mppi_baseline_v1.yaml num_samples
     candidate_retention_random_m: 16
-    sampling_policy_version: top_k_lowest_cost_plus_uniform_random_v1
+    sampling_policy_version: top_k_lowest_cost_plus_uniform_random_v2
 
 horizon_contract:
   horizon_steps: 30

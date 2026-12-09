@@ -1,0 +1,49 @@
+{
+ "batch_size_B": 128,
+ "diagnostic": "d11_freeze_k",
+ "excluded_non_train_traces": 277,
+ "formula": "K = min(ceil_to_multiple_of_8(K_rule), B - M)",
+ "k_by_group_report_only": {
+  "backend": {
+   "avm_jupedsim": 43,
+   "csm_jupedsim": 43,
+   "orca": 43,
+   "scripted_noncoop": 38
+  },
+  "scenario_card_id": {
+   "BC": 43,
+   "FA": 44,
+   "FP": 31,
+   "MG": 44,
+   "ND": 43,
+   "OS": 44,
+   "OT": 42
+  }
+ },
+ "k_frozen": 48,
+ "random_M": 16,
+ "rule": {
+  "batch_size": 128,
+  "fraction_of_ticks_meeting_mass_at_k": 0.9589991589571069,
+  "k": 43,
+  "k_per_tick_max": 57,
+  "k_per_tick_quantiles": {
+   "p50": 21,
+   "p90": 40,
+   "p95": 43,
+   "p99": 47
+  },
+  "mass_min": 0.99,
+  "rule": "smallest K with top-K weight mass >= mass_min on >= tick_fraction_min of ticks",
+  "tick_fraction_min": 0.95,
+  "ticks": 28536
+ },
+ "sampling_policy_version": {
+  "from": "top_k_lowest_cost_plus_uniform_random_v1",
+  "to": "top_k_lowest_cost_plus_uniform_random_v2"
+ },
+ "source": "PILOT_TRAIN_TRACES",
+ "trace_index": "runs/task_09_13/qa/trace_index.jsonl",
+ "train_traces": 473,
+ "verify_warnings": []
+}

@@ -40,6 +40,24 @@ ROOT = Path(__file__).resolve().parents[2]
 TRACE_CFG = ROOT / "configs/navigation/mppi_trace_v1.yaml"
 POLICY_CFG = ROOT / "configs/dataset/d11_trace_storage_v1.yaml"
 MPPI_CFG = ROOT / "configs/navigation/mppi_baseline_v1.yaml"
+# TASK 09.13 froze K once from the pilot train traces (D11-STORAGE addendum 2026-12-06).
+FROZEN_K = 48
+FROZEN_K_EVIDENCE = "docs/reports/dataset/evidence/d11_freeze_k_task_09_13.json"
+
+
+def _pre_freeze_trace_config(tmp_path: Path) -> Path:
+    """The trace config as it stood before the pilot froze K (K and evidence null, policy v1)."""
+    text = TRACE_CFG.read_text()
+    for frozen, pending in (
+        (f"    candidate_retention_k: {FROZEN_K}\n", "    candidate_retention_k: null\n"),
+        (f"    candidate_retention_k_evidence: {FROZEN_K_EVIDENCE}\n", "    candidate_retention_k_evidence: null\n"),
+        ("top_k_lowest_cost_plus_uniform_random_v2", "top_k_lowest_cost_plus_uniform_random_v1"),
+    ):
+        assert text.count(frozen) == 1
+        text = text.replace(frozen, pending)
+    path = tmp_path / "mppi_trace_v1_pre_freeze.yaml"
+    path.write_text(text)
+    return path
 K, M = 8, 6
 
 
@@ -149,9 +167,11 @@ def test_d04_writer_guard_and_policy_validation(policy, tmp_path):
         load_trace_storage_policy(path)
 
 
-def test_d05_compact_profile_refuses_to_load_until_k_and_m_are_set():
+def test_d05_compact_profile_refuses_to_load_until_k_and_m_are_set(tmp_path):
     with pytest.raises(ConfigurationError, match="measured on the pilot"):
-        load_mppi_trace_profile(TRACE_CFG, "compact_train_topk_random")
+        load_mppi_trace_profile(_pre_freeze_trace_config(tmp_path), "compact_train_topk_random")
+    frozen, _ = load_mppi_trace_profile(TRACE_CFG, "compact_train_topk_random")
+    assert (frozen.candidate_retention_k, frozen.candidate_retention_random_m) == (FROZEN_K, 16)
     with pytest.raises(ConfigurationError, match="candidate_retention_random_m is required"):
         replace(_compact(), candidate_retention_random_m=None)
     with pytest.raises(ConfigurationError, match="only applies"):
@@ -366,7 +386,11 @@ def test_d14_m_is_16_and_k_formula():
     profiles = OmegaConf.to_container(OmegaConf.load(TRACE_CFG), resolve=True)["profiles"]
     compact = profiles["compact_train_topk_random"]
     assert compact["candidate_retention_random_m"] == 16
-    assert compact["candidate_retention_k"] is None and compact["candidate_retention_k_evidence"] is None
+    assert compact["candidate_retention_k"] == FROZEN_K
+    assert compact["candidate_retention_k_evidence"] == FROZEN_K_EVIDENCE
+    assert (ROOT / FROZEN_K_EVIDENCE).is_file()
+    assert json.loads((ROOT / FROZEN_K_EVIDENCE).read_text())["k_frozen"] == FROZEN_K
+    assert compact["sampling_policy_version"] == "top_k_lowest_cost_plus_uniform_random_v2"
     assert compact["researcher_approved_for_production"] is True
     assert profiles["pilot_full_p23"]["researcher_approved_for_production"] is True
     provisional = profiles["compact_training_candidate_provisional"]
@@ -499,7 +523,7 @@ def test_d18_freeze_k_writes_once(mppi_cfg, base_plan, tmp_path, monkeypatch):
         + "\n"
     )
     config = tmp_path / "mppi_trace_v1.yaml"
-    config.write_text(TRACE_CFG.read_text())
+    config.write_text(_pre_freeze_trace_config(tmp_path).read_text())
     out = tmp_path / "freeze.json"
     assert module.main(["--freeze-k", "--trace-index", str(index), "--trace-config", str(config), "--out", str(out)]) == 0
     evidence = json.loads(out.read_text())

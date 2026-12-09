@@ -191,6 +191,35 @@ Mẫu điền quyết định vào cột cuối: `<giá trị / phương án ch�
 - **D13-B · quyết định cuối.** Không có gói UAL ở `humans/assets/source/ual/`, nên giữ **32/48** và loại `step_slide_rotate` (`requires_sidestep_clip_v1_1`) cho toàn bộ dataset v1. [D13-B](../reports/dataset/D13B_REPORT.md)
 - **Dataset v1 FINAL.** Catalog `p1/v5` (`catalog.json` sha256 `9375f1d3ce223906d5841a69b84958e7f9d09aa1ce53d21e870981f4edba204a`, `catalog_sha256` `034de0d6926694a6b110b76923c0a0c5ac375715b455fc5b898f4fc15eb36f48`) chứa nguyên 1.841 case của `p1/v4`. Plan `p1-v7` (`plan_id` `ddad8312ac0f6f2972133694a6327d03538e4bece27821caa2d5a255aef77441`, snapshot sha256 `074033e90b6b2104dfd6bee7658d9a3c73119f9ad606740310a47f22f4fdb8b6`) có 24.000 bản ghi. NC 2.295/12.000 (19,125%), `2k ⊂ 5k ⊂ 10k`, trần 40 / TB ≤ 12 ở mọi card train, IN chỉ ở `test_ood`. Hồ sơ collider là `d13_articulated` v4 (`profile_sha256` `dda8b5eb7999ee9fa1f536d6b1e0899f0b880f8a91149b17c20b389bbb7875d6`) với 6 SHA clip ghim. Bản ghi đóng băng: [dataset_v1_freeze.json](../../configs/dataset/dataset_v1_freeze.json). **Từ đây không đổi catalog, plan hoặc code release giữa các mốc 2k → 5k → 10k.**
 
+### 3g. Pilot 09.13 · 2026-12-09
+
+Pilot Local 100 family của `p1-v7`, trace `pilot_full_p23`, store riêng. Exit Local `READY_WITH_LIMITATIONS`, Colab `BLOCKED` (D19-EXEC chưa chạy). [Báo cáo](../reports/dataset/TASK_09_13_REPORT.md)
+
+- **Đã chốt theo addendum D11 (tự chốt, không cần duyệt lại):** `K = min(ceil8(43), 128 − 16) = 48`, đo trên 28.536 tick train của 60 family. Bootstrap 200/200 cho 48. `sampling_policy_version` lên `…_v2`. [Evidence](../reports/dataset/evidence/d11_freeze_k_task_09_13.json)
+- **D18 mở (c), đã đo:** r = 4% (4/100, đều do guard ≥ 250, tất định), lỗi hạ tầng ngẫu nhiên 0%. Áp `pool = ⌈quota/(1 − r)⌉` hay không là quyết định của researcher.
+- **Còn mở, cần researcher quyết định** (chi tiết, số đo và phương án ở mục 8–9 của báo cáo):
+  - `Q1` **Ngưỡng đích engine.**
+    - Đặc tả: D03 ε_g = 0,33154018 m.
+    - Runtime thu: plan ghim `experiments.goal_tolerance_m = 0,1 m` cho 24.000/24.000 bản ghi; MPPI đặt đích 0,06 m.
+    - Pilot: 14/100 episode vào d ≤ ε_g ở giây 12–17 nhưng kết thúc `time_budget` (TIMEOUT), chiếm 16,6% thời gian mô phỏng tự nhiên.
+    - Phương án: (a) giữ nguyên; (b) đặt bằng ε_g, cần plan `p1-v8` và bản đóng băng mới trước production; (c) gán lại nhãn P5 offline.
+    - Chặn: production 09.14.
+  - `Q2` **Lưu trữ Local.**
+    - Ước lượng (K = 48): 2k + eval 505 GiB, 5k 869 GiB, 10k 1.477 GiB; ổ còn ~106–136 GB.
+    - Checkpoint verify toàn store có chi phí O(N²).
+    - Phương án: ổ ngoài, đẩy cuốn chiếu ra store từ xa, thu theo mốc, đổi định dạng (cần bản đóng băng mới), verify theo lô.
+    - Chặn: production Local.
+  - `Q3` **Guard.**
+    - CSM gây 3/4 ca loại và 12/17 cờ minor.
+    - BC 2/10 (= 20%, không vượt ngưỡng).
+    - Các tầng mịn vượt 20% chỉ có n = 1–4.
+    - Không nâng ngưỡng.
+  - `Q4` **Card FP 0/13 success.** Robot còn di chuyển lúc hết ngân sách 2 × sfp / 0,35 m/s. Đây là thất bại hợp lệ và được giữ.
+  - `Q5` **Nhãn `feasibility_class: UNKNOWN` cũ.** 36 case (399 family) mang nhãn này dù `solvability = WITNESS`, và nhãn đi vào `scene_feasibility_status` của P5.
+  - `Q6` **Pin `shapely` của preflight D19.** Preflight ghim 2.1.2, repo ghim 2.2.0, nên runtime-proof Local bị `BLOCKED`.
+  - `Q7` **Ba test D11.** Đã được cập nhật theo trạng thái sau khi chốt K.
+- **D01** vẫn chờ văn bản của researcher. Không tự viết.
+
 ### D19 — Local–Colab Runtime Compatibility
 
 **D19-PARITY · Chốt 2026-12-08.** Mỗi split được thu từ đúng một nền tảng đã khóa trước lần thu đầu tiên. Bản ghi episode và manifest phải có dấu nền tảng. Kết quả parity 12 trial Local–Colab dùng để chẩn đoán, kể cả khi hai nền tảng có khác biệt. Với cổng tương thích runtime, xem D19-EXEC.
