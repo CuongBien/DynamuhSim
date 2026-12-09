@@ -12,7 +12,23 @@ Thu dataset hành vi nghiên cứu sau khi kiểm định profile cảm biến v
 
 ## Cài đặt và kiểm tra
 
-Chạy từ thư mục gốc của repository với Python 3.11 trở lên. Extra `sim` cài MuJoCo 4.0 trở lên. Extra `navigation` cài Shapely 2.2.0 để dựng đường tham chiếu hình học cho MPPI.
+> **Thành viên thu dữ liệu: bắt đầu tại [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb).** Notebook đi từng bước: lấy mã nguồn, cài môi trường, kiểm tra, dry-run, thu theo lô 400 family, upload tar và `confirm-uploaded`, xử lý sự cố. Thành viên dùng Colab có thêm phần riêng.
+
+Cài mọi môi trường của repository bằng một lệnh trên Ubuntu 24.04 x86_64. Phiên bản được ghim theo `uv.lock`, gồm CPython 3.12.3, MuJoCo 4.0.0, numpy 2.5.4, shapely 2.2.0, JuPedSim `1.4.2+task04u` và RVO2 đã khóa SHA-256, nên không phải tự xử lý xung đột thư viện. Hai tệp native lấy từ `MyDrive/DynamuhSim/native-inputs/`. [Script cài đặt](scripts/setup/install_environments.sh)
+
+```bash
+bash scripts/setup/install_environments.sh --native-inputs <thư mục native-inputs> \
+     --dataset-inputs --jupyter --preflight
+```
+
+Script dựng `.venv` (pytest, ruff, công cụ) và `runs/native_runtime/venv` (thu dataset, pytest native, preflight), kiểm hash và phiên bản, thử render EGL. `--dataset-inputs` dựng plan `p1-v8` đã đóng băng; `--jupyter` tạo kernel cho notebook hướng dẫn; `--preflight` lưu bằng chứng `PASS_LOCAL`. Chạy pytest đầy đủ bằng interpreter native:
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl runs/native_runtime/venv/bin/python -B -m pytest -q
+.venv/bin/ruff check .
+```
+
+Cài thủ công cho phát triển core (không gồm backend JuPedSim 04U native) chạy từ thư mục gốc của repository với Python 3.11 trở lên. Extra `sim` cài MuJoCo 4.0 trở lên. Extra `navigation` cài Shapely 2.2.0 để dựng đường tham chiếu hình học cho MPPI.
 
 ```bash
 python3 -m venv .venv
@@ -132,3 +148,4 @@ env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl python -m narrow_nav.simulation.
 | Thiết kế thí nghiệm và điều kiện nghiệm thu | [Hành vi người](docs/protocols/HUMAN_BEHAVIOR_PROTOCOL.md), [Kiểm định mô phỏng](docs/protocols/SIMULATION_VALIDATION_PROTOCOL.md) |
 | Quyết định và thứ tự triển khai | [ADR MuJoCo](docs/decisions/ADR-0001-mujoco-only.md), [Lộ trình](docs/ROADMAP.md) |
 | Làm việc trong repository | [Quy tắc cho Codex](AGENTS.md), [Hướng dẫn đóng góp](CONTRIBUTING.md) |
+| Thu dữ liệu nhóm và cài môi trường | [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb), [Script cài đặt](scripts/setup/install_environments.sh), [Báo cáo đóng băng p1-v8](docs/reports/dataset/FREEZE_P1V8_REPORT.md) |
