@@ -20,7 +20,12 @@ from .human_lanes import validate_catalog_human_lanes
 GENERATOR_VERSION = "p1-v1"
 # INTEGRATE (2026-12-08): catalog block of the dataset v1 release and its plan generator.
 DATASET_V1_RELEASE = "dataset_v1_release"
-COLLECTION_GENERATOR_VERSION = "p1-v7"
+COLLECTION_GENERATOR_VERSION = "p1-v8"
+# Researcher Q1 (2026-12-09): p1-v8 keeps the p1-v7 allocation (families, splits, seeds) and
+# adds the P5 goal termination to every record runtime. p1-v7 stays buildable for audit.
+COLLECTION_ALLOCATION_VERSION = "p1-v7"
+COLLECTION_GENERATORS = ("p1-v7", "p1-v8")
+REPO_ROOT = Path(__file__).resolve().parents[3]
 STREAMS = ("spawn", "sensor", "robot_policy", "human_backend", "engine")
 
 
@@ -404,7 +409,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
     members of a family stay contiguous, as in ``p1-v1``. The plan is finite.
     """
 
-    def __init__(self, catalog, split_config):
+    def __init__(self, catalog, split_config, collection_generator=COLLECTION_GENERATOR_VERSION):
         from narrow_nav.dataset.splits import SplitAllocation, validate_split_config
 
         super().__init__(catalog)
@@ -424,7 +429,9 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         # INTEGRATE (2026-12-08): catalog p1/v5 and plan p1-v7 (dataset v1 final).
         self.release_v1 = catalog.get(DATASET_V1_RELEASE)
         if self.release_v1:
-            self.generator_version = COLLECTION_GENERATOR_VERSION
+            if collection_generator not in COLLECTION_GENERATORS:
+                raise ValueError(f"dataset v1 plans are {COLLECTION_GENERATORS}, not {collection_generator!r}")
+            self.generator_version = collection_generator
             if self.split_config != self.release_v1["split_config"]:
                 raise ValueError("p1-v7 split policy differs from the catalog pin")
         elif world2_catalog:
@@ -437,14 +444,24 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             self.generator_version = "p1-v4"
         elif self.split_config["splits"].get("cell_weighting") == "equal_per_card":
             self.generator_version = "p1-v3"
-        self.plan_id = fingerprint(
+        # Families, splits and seeds follow the allocation identity; p1-v8 reuses p1-v7's.
+        self.allocation_version = COLLECTION_ALLOCATION_VERSION if self.release_v1 else self.generator_version
+        self.allocation_id = fingerprint(
             (
-                self.generator_version,
+                self.allocation_version,
                 self.catalog_sha256,
                 self.master_seed,
                 self.split_config_sha256,
             )
         )
+        self.goal_termination_pin = None
+        if self.release_v1 and self.generator_version == "p1-v8":
+            from .goal_termination import goal_termination_pin
+
+            self.goal_termination_pin = goal_termination_pin(REPO_ROOT)
+            self.plan_id = fingerprint((self.generator_version, self.allocation_id, self.goal_termination_pin))
+        else:
+            self.plan_id = self.allocation_id
         self.collection_runtime_pin = None
         if self.release_v1:
             from .collection_runtime import collection_runtime_pin
@@ -458,11 +475,11 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             allocation_catalog = {
                 **self.catalog, "cases": [c for c in self.catalog["cases"] if c["case_id"] not in excluded],
             }
-            self.allocation = SplitAllocation(allocation_catalog, self.split_config, self.plan_id)
+            self.allocation = SplitAllocation(allocation_catalog, self.split_config, self.allocation_id)
             if self.allocation.eval_iou_by_geometry != self.release_v1["eval_iou_by_geometry"]:
                 raise ValueError("p1-v7 allocation differs from the catalog eval geometry map")
         else:
-            self.allocation = SplitAllocation(self.catalog, self.split_config, self.plan_id)
+            self.allocation = SplitAllocation(self.catalog, self.split_config, self.allocation_id)
         if (world2_catalog and not self.release_v1
                 and self.allocation.eval_iou_by_geometry != world2_catalog["eval_iou_by_geometry"]):
             raise ValueError("p1-v6 allocation differs from the catalog eval geometry map")
@@ -483,7 +500,7 @@ class StratifiedMasterPlan(MasterEpisodePlan):
         family = self.allocation.families[family_index]
         seed = int.from_bytes(
             sha256(
-                f"narrow_nav/{self.generator_version}/{self.master_seed}/{family.family_id}".encode()
+                f"narrow_nav/{self.allocation_version}/{self.master_seed}/{family.family_id}".encode()
             ).digest()[:8],
             "big",
         )
@@ -533,6 +550,12 @@ class StratifiedMasterPlan(MasterEpisodePlan):
                 if self.collection_runtime_pin is not None
                 else {}
             ),
+            **(
+                {"allocation": {"generator_version": self.allocation_version, "allocation_id": self.allocation_id},
+                 "goal_termination": self.goal_termination_pin}
+                if self.goal_termination_pin is not None
+                else {}
+            ),
         }
 
     def _collection_runtime(self, runtime, case, *, backend, profile, seed):
@@ -540,10 +563,15 @@ class StratifiedMasterPlan(MasterEpisodePlan):
             return runtime
         from .collection_runtime import resolve_collection_runtime
 
-        return resolve_collection_runtime(
+        out = resolve_collection_runtime(
             runtime, case, backend=backend, cooperation_class=profile, episode_seed=seed,
             catalog=self.catalog,
         )
+        if self.goal_termination_pin is not None:
+            from .goal_termination import apply_goal_termination
+
+            out = apply_goal_termination(out, self.goal_termination_pin)
+        return out
 
     def new_coverage(self, size):
         return SplitCoverage(self, size)

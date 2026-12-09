@@ -42,6 +42,10 @@ def main(argv=None):
             command.add_argument("--output", type=Path, required=True)
         if name in ("extend", "inspect"):
             command.add_argument("--snapshot", type=Path, required=True)
+        command.add_argument(
+            "--generator", choices=("p1-v7", "p1-v8"), default="p1-v8",
+            help="dataset v1 plan generator (p1-v7 only to audit the superseded plan)",
+        )
         if name == "inspect":
             command.add_argument("--prefix", type=int)
             command.add_argument("--index", type=int)
@@ -96,7 +100,8 @@ def main(argv=None):
                 pinned_path = config["splits"].get("catalog_release")
                 if pinned_path is not None and (release is None or release["path"] != pinned_path):
                     raise ValueError(f"the split configuration requires release {pinned_path}")
-                plan = StratifiedMasterPlan(catalog, config)
+                plan = (StratifiedMasterPlan(catalog, config, collection_generator=args.generator) if release_v1
+                        else StratifiedMasterPlan(catalog, config))
             plan.catalog_release = release
             if args.command == "dry-run":
                 header = plan.header(args.size)

@@ -4,7 +4,10 @@ import argparse
 import json
 import multiprocessing
 import os
+import shutil
 import subprocess
+import sys
+import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
@@ -12,6 +15,16 @@ from pathlib import Path
 from tempfile import mkdtemp
 from uuid import uuid4
 
+from narrow_nav.dataset.collection_assignment import (
+    Assignment,
+    build_assignment,
+    load_assignment_config,
+)
+from narrow_nav.dataset.collection_batches import (
+    confirm_uploaded,
+    import_batch,
+    pack_batch,
+)
 from narrow_nav.dataset.collection_plan import CollectionPlan, read_catalog
 from narrow_nav.dataset.collection_runner import (
     ROOT,
@@ -24,6 +37,8 @@ from narrow_nav.dataset.episode_archive import read_json
 from narrow_nav.evaluation.scenario_cards import fingerprint
 
 _WORKER = None
+# Researcher 2026-12-09: up to 12 worker processes on a laptop, 11 on Colab.
+MAX_WORKERS = {"local": 12, "colab": 11}
 
 
 @lru_cache(maxsize=1)
@@ -31,18 +46,38 @@ def _catalog(path):
     return read_catalog(path, repo=ROOT)
 
 
-def _worker_setup(catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries):
+def _worker_setup(catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries,
+                  machine_id=None, min_free_gb=0.0):
     global _WORKER
-    _WORKER = (catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries)
+    _WORKER = (catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries,
+               machine_id, min_free_gb)
+
+
+def _wait_for_disk(path, min_free_gb):
+    """Pause (researcher 2026-12-09) while the disk holding ``path`` has < ``min_free_gb``."""
+    told = None
+    while min_free_gb and shutil.disk_usage(path).free < min_free_gb * 1024**3:
+        if told is None or time.monotonic() - told > 300:
+            free = shutil.disk_usage(path).free / 1024**3
+            print(json.dumps({"state": "PAUSED_DISK", "free_gb": round(free, 1), "min_free_gb": min_free_gb,
+                              "message": f"Ổ chỉ còn {free:.1f} GB trống (< {min_free_gb} GB): tạm dừng thu. "
+                                         "Upload các tệp tar trong outbox rồi chạy confirm-uploaded <lô>."},
+                             ensure_ascii=False), file=sys.stderr, flush=True)
+            told = time.monotonic()
+        time.sleep(30)
 
 
 def _one_family(family):
-    catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries = _WORKER
+    (catalog_path, plan, output, scratch, platform_id, phase, natural_only, retries,
+     machine_id, min_free_gb) = _WORKER
     store = CollectionStore(output, plan)
     family_id = family.family_id
     with store.attempt_lock(family_id):
         if complete := store.completed(family_id, verify=True):
             return {"family_id": family_id, "state": "COMPLETED", "attempt_id": complete["attempt_id"], "reused": True}
+        if store.offloaded(family_id) is not None:
+            return {"family_id": family_id, "state": "OFFLOADED", "reused": True}
+        _wait_for_disk(output, min_free_gb)
         last = store.status(family_id)
         if last["state"] in ("RUNNING", "VALIDATING", "RECORDED"):
             store.state(family_id, "INTERRUPTED", previous=last, reason="attempt lock released without a marker")
@@ -54,7 +89,8 @@ def _one_family(family):
             try:
                 catalog, _ = _catalog(catalog_path)
                 collect_family(record, catalog, stage / "archive", scope=plan.scope,
-                               platform_id=platform_id, phase=phase, natural_only=natural_only)
+                               platform_id=platform_id, phase=phase, natural_only=natural_only,
+                               machine_id=machine_id)
                 store.state(family_id, "RECORDED", attempt_id=attempt, scratch=str(stage))
                 store.state(family_id, "VALIDATING", attempt_id=attempt, scratch=str(stage))
                 store.publish(stage / "archive", attempt)
@@ -105,13 +141,14 @@ def _select(args, scope, store):
         first, last = args.range
         if last > len(store.plan.families):
             raise ValueError("range exceeds plan size")
-        candidates = [family for family in scope if first <= family.index <= last]
+        candidates = [family for family in scope if first <= family.index <= last
+                      and store.offloaded(family.family_id) is None]
         if remote is not None:
             candidates = [family for family in candidates if remote.completed(family.family_id, verify=True) is None]
     elif args.count is not None or args.target_total is not None:
         candidates, done = [], 0
         for family in scope:
-            if store.completed(family.family_id, verify=True) is not None or (
+            if store.completed(family.family_id, verify=True) is not None or store.offloaded(family.family_id) or (
                 remote and remote.completed(family.family_id, verify=True) is not None
             ):
                 done += 1
@@ -161,8 +198,18 @@ def _reserve(args, plan, store, scope):
 
 
 def _collect(args, plan, store, scope):
+    if not 1 <= args.workers <= MAX_WORKERS[args.platform]:
+        raise ValueError(f"{args.platform} collection uses 1-{MAX_WORKERS[args.platform]} workers")
+    if args.phase == "production" and not (args.machine and args.assignment):
+        raise ValueError("production collection needs --machine and --assignment (D19, 2026-12-09)")
+    if bool(args.machine) != bool(args.assignment) or (args.assignment and args.reservation):
+        raise ValueError("use --machine with --assignment, or a legacy --reservation")
     selected = _select(args, scope, store)
-    if args.reservation:
+    assignment = None
+    if args.assignment:
+        assignment = Assignment.read(args.assignment, plan)
+        assignment.check(args.machine, args.platform, selected)
+    elif args.reservation:
         _reservation(args.reservation, plan, args.platform, selected)
     elif args.platform == "colab" and not args.single_writer:
         raise ValueError("Colab needs a reservation or an explicitly single-writer run")
@@ -182,7 +229,7 @@ def _collect(args, plan, store, scope):
             "PASS_COLAB_FIXTURES", "COLAB_FIXTURES_PASS_PARITY_PENDING"
         ) and proof.get("git_commit") == head and proof.get("git_dirty") is False):
             raise ValueError("Colab D19-EXEC proof is not a passing runtime verdict")
-    if args.completed_from:
+    if args.completed_from and assignment is None:
         remote_lock = args.completed_from / "platform_locks.json"
         if remote_lock.is_file():
             remote_platforms = read_json(remote_lock)
@@ -190,10 +237,14 @@ def _collect(args, plan, store, scope):
                 raise ValueError("the durable destination has a split locked to another platform")
     profile = collection_profile(args.phase, natural_only=args.natural_only)
     store.init(profile)
-    store.lock_splits({family.split for family in selected}, args.platform)
+    if assignment is not None:
+        store.pin_assignment(assignment)
+    else:
+        store.lock_splits({family.split for family in selected}, args.platform)
     scratch = args.scratch or args.output / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
-    init = (args.catalog, plan, args.output, scratch, args.platform, args.phase, args.natural_only, args.retries)
+    init = (args.catalog, plan, args.output, scratch, args.platform, args.phase, args.natural_only, args.retries,
+            args.machine, args.min_free_gb)
     jobs = []
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn"),
                              initializer=_worker_setup, initargs=init) as pool:
@@ -204,6 +255,9 @@ def _collect(args, plan, store, scope):
 
 
 def _status(args, store, scope, *, verify):
+    if getattr(args, "range", None):
+        first, last = args.range
+        scope = [family for family in scope if first <= family.index <= last]
     rows = {family.index: store.status(family.family_id, verify=verify) for family in scope}
     if verify and args.deep:
         for family in scope:
@@ -212,7 +266,9 @@ def _status(args, store, scope, *, verify):
                 verify_family(store.archive(descriptor))
     return {"plan": store.plan.scope, "states": dict(Counter(row["state"] for row in rows.values())),
             "completed": [index for index, row in rows.items() if row["state"] == "COMPLETED"],
-            "issues": {index: row for index, row in rows.items() if row["state"] not in ("COMPLETED", "PENDING")}}
+            "offloaded": [index for index, row in rows.items() if row["state"] == "OFFLOADED"],
+            "issues": {index: row for index, row in rows.items()
+                       if row["state"] not in ("COMPLETED", "OFFLOADED", "PENDING")}}
 
 
 def _trace_index(destination, store, scope):
@@ -237,7 +293,8 @@ def _trace_index(destination, store, scope):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
-    for command in ("collect", "status", "verify", "merge", "reserve", "snapshot", "trace-index"):
+    for command in ("collect", "status", "verify", "merge", "reserve", "snapshot", "trace-index",
+                    "assign", "pack", "confirm-uploaded", "import-batch"):
         sub = actions.add_parser(command)
         sub.add_argument("--catalog", type=Path, required=True)
         sub.add_argument("--plan", type=Path, required=True)
@@ -256,14 +313,35 @@ def main(argv=None):
             sub.add_argument("--reservation", type=Path)
             sub.add_argument("--single-writer", action="store_true")
             sub.add_argument("--runtime-proof", type=Path)
-            sub.add_argument("--workers", type=int, default=1, choices=range(1, 5))
+            sub.add_argument("--workers", type=int, default=1, choices=range(1, max(MAX_WORKERS.values()) + 1))
+            sub.add_argument("--machine", help="machine ID of assigned.json (D19, 2026-12-09)")
+            sub.add_argument("--assignment", type=Path, help="sealed assigned.json")
+            sub.add_argument("--min-free-gb", type=float, default=0.0,
+                             help="pause new families while the output disk has less free space")
             sub.add_argument("--retries", type=int, default=0)
             sub.add_argument("--natural-only", action="store_true")
             sub.add_argument("--dry-run", action="store_true")
-        elif command == "verify":
-            sub.add_argument("--deep", action="store_true")
+        elif command in ("verify", "status"):
+            sub.add_argument("--range", type=_inclusive_range, help="only this batch of plan indices")
+            if command == "verify":
+                sub.add_argument("--deep", action="store_true")
         elif command == "merge":
             sub.add_argument("--source", type=Path, required=True)
+            sub.add_argument("--range", type=_inclusive_range, help="only families of these plan indices")
+        elif command == "assign":
+            sub.add_argument("--config", type=Path, required=True)
+            sub.add_argument("--assignment", type=Path, required=True, help="assigned.json to write")
+        elif command in ("pack", "confirm-uploaded"):
+            sub.add_argument("batch")
+            sub.add_argument("--assignment", type=Path, required=True)
+            sub.add_argument("--outbox", type=Path, required=True)
+            if command == "confirm-uploaded":
+                sub.add_argument("--sha256", required=True,
+                                 help="SHA-256 of the uploaded tar (from its .sha256 file)")
+                sub.add_argument("--drive-copy", type=Path, help="optional local path of the uploaded copy")
+        elif command == "import-batch":
+            sub.add_argument("--tar", type=Path, required=True)
+            sub.add_argument("--assignment", type=Path)
         elif command == "reserve":
             sub.add_argument("--range", type=_inclusive_range, required=True)
             sub.add_argument("--platform", choices=("local", "colab"), required=True)
@@ -291,7 +369,26 @@ def main(argv=None):
         elif args.command == "merge":
             if args.source.resolve() == args.output.resolve():
                 raise ValueError("source and destination stores must differ")
-            result = {"merged": store.merge(CollectionStore(args.source, plan))}
+            result = {"merged": store.merge(CollectionStore(args.source, plan), index_range=args.range)}
+        elif args.command == "assign":
+            sealed = build_assignment(plan, load_assignment_config(args.config))
+            args.assignment.parent.mkdir(parents=True, exist_ok=True)
+            with args.assignment.open("x", encoding="utf-8") as stream:
+                json.dump(sealed, stream, sort_keys=True, indent=1)
+                stream.write("\n")
+            result = {"assignment": str(args.assignment), "assignment_sha256": sealed["assignment_sha256"],
+                      "machines": {name: {k: m[k] for k in ("platform", "families", "split_counts", "ranges")}
+                                   | {"batches": len(m["batches"])} for name, m in sealed["machines"].items()}}
+        elif args.command == "pack":
+            record = pack_batch(store, Assignment.read(args.assignment, plan), args.batch, args.outbox)
+            result = {k: record[k] for k in ("batch", "state", "families", "tar", "tar_sha256", "tar_bytes")}
+        elif args.command == "confirm-uploaded":
+            Assignment.read(args.assignment, plan).batch(args.batch)
+            record = confirm_uploaded(store, args.batch, args.outbox, sha256=args.sha256, drive_copy=args.drive_copy)
+            result = {k: record.get(k) for k in ("batch", "state", "families", "tar_sha256", "confirmed_at")}
+        elif args.command == "import-batch":
+            assignment = Assignment.read(args.assignment, plan) if args.assignment else None
+            result = import_batch(store, args.tar, assignment=assignment)
         elif args.command == "reserve":
             result = _reserve(args, plan, store, scope)
         elif args.command == "trace-index":

@@ -110,6 +110,27 @@ class CollectionStore:
                 raise ValueError(f"runtime fingerprint drift for split {split}")
             _durable_json(position, {**current, split: runtime_sha256})
 
+    def pin_assignment(self, assignment) -> None:
+        """D19 (2026-12-09): a store accepts episodes of one sealed machine assignment."""
+        with lock(self.path / "locks/coordinator.lock"):
+            position = self.path / "assignment.json"
+            if position.is_file():
+                if read_json(position)["assignment_sha256"] != assignment.sha256:
+                    raise ValueError("the store is pinned to another assignment")
+            else:
+                self.path.mkdir(parents=True, exist_ok=True)
+                _durable_json(position, assignment.data, exclusive=True)
+
+    def _assigned_machine(self, family_id):
+        position = self.path / "assignment.json"
+        if not position.is_file():
+            return None
+        index = self.plan.by_family[family_id].index
+        for name, machine in read_json(position)["machines"].items():
+            if any(first <= index <= last for first, last in machine["ranges"]):
+                return name
+        raise ValueError(f"plan index {index} is outside the pinned assignment")
+
     def attempt_lock(self, family_id):
         return lock(self.path / "locks" / f"{family_id}.lock")
 
@@ -144,8 +165,18 @@ class CollectionStore:
         family_id = metadata["branch_family_id"]
         self._validate_metadata(metadata, family_id)
         self.init(metadata["collection_profile_sha256"])
-        self.lock_splits([metadata["split"]], metadata["platform"])
-        self.lock_runtime(metadata["split"], metadata["runtime_sha256"])
+        machine = metadata.get("machine_id")
+        if machine is None:
+            # Episodes without a machine (pilot and earlier): one platform per split.
+            self.lock_splits([metadata["split"]], metadata["platform"])
+            self.lock_runtime(metadata["split"], metadata["runtime_sha256"])
+        else:
+            # D19 revised (2026-12-09): a split may come from several machines; each machine
+            # keeps one runtime, and an assigned family comes only from its machine.
+            assigned = self._assigned_machine(family_id)
+            if assigned is not None and assigned != machine:
+                raise ValueError(f"family {family_id} is assigned to {assigned}, not {machine}")
+            self.lock_runtime(f"machine:{machine}", metadata["runtime_sha256"])
         checksums = _checksums(archive)
         content = fingerprint(checksums)
         if expected_content is not None and expected_content != content:
@@ -218,7 +249,25 @@ class CollectionStore:
             result = candidate
         return result
 
+    def offloaded(self, family_id):
+        """Marker of a family whose shard left this store after a confirmed upload."""
+        path = self.path / "offloaded" / f"{family_id}.json"
+        return read_json(path) if path.is_file() else None
+
+    def offload(self, family_id, record):
+        """Remove a completed shard once its upload is confirmed; keep a durable marker."""
+        descriptor = self.completed(family_id, verify=True)
+        if descriptor is None or descriptor["content_sha256"] != record["content_sha256"]:
+            raise ValueError(f"family {family_id} has no completed shard matching the packed batch")
+        directory = self.path / "offloaded"
+        directory.mkdir(exist_ok=True)
+        _durable_json(directory / f"{family_id}.json", record)
+        shutil.rmtree(self.path / "shards" / family_id)
+        self.state(family_id, "OFFLOADED", **{k: record[k] for k in ("batch", "content_sha256", "attempt_id")})
+
     def status(self, family_id, *, verify=False):
+        if marker := self.offloaded(family_id):
+            return {"state": "OFFLOADED", "batch": marker["batch"], "content_sha256": marker["content_sha256"]}
         if complete := self.completed(family_id, verify=verify):
             return {"state": "COMPLETED", "attempt_id": complete["attempt_id"],
                     "content_sha256": complete["content_sha256"]}
@@ -227,7 +276,7 @@ class CollectionStore:
         state = self.path / "state" / f"{family_id}.json"
         if state.is_file():
             result = read_json(state)
-            if result["state"] == "COMPLETED":
+            if result["state"] in ("COMPLETED", "OFFLOADED"):
                 return {**result, "state": "CORRUPTED"}
             return result
         return {"state": "PENDING"}
@@ -235,12 +284,16 @@ class CollectionStore:
     def archive(self, descriptor):
         return self._shard(descriptor["family_id"], descriptor["attempt_id"]) / "archive"
 
-    def merge(self, source):
+    def merge(self, source, *, index_range=None):
         merged = []
         for path in sorted((source.path / "shards").glob("*")):
             family_id = path.name
             if not is_sha256(family_id):
                 raise ValueError("invalid source family path")
+            if index_range is not None:
+                family = self.plan.by_family.get(family_id)
+                if family is None or not index_range[0] <= family.index <= index_range[1]:
+                    continue
             if not list(path.glob("*/complete.json")):
                 continue
             descriptor = source.completed(family_id, verify=True)

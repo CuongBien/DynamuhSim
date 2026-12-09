@@ -23,7 +23,8 @@ cd "$repo"
 git fetch -q "$bundles/DynamuhSim_${short}.bundle" "+refs/heads/*:refs/remotes/bundle/*" || true
 git checkout -q --detach "$commit"
 test "$(git rev-parse HEAD)" = "$commit"
-# Dataset v1 inputs (INTEGRATE): plan p1-v7 snapshot and the freeze record, checked against git.
+# Dataset v1 inputs: plan p1-v8 snapshot, the machine assignment and the freeze record, checked
+# against git (refrozen 2026-12-09).
 mkdir -p "$repo/runs/dataset_v1"
 tar -xzf "$bundles/dataset_v1_inputs_${short}.tar.gz" -C "$repo/runs/dataset_v1"
 cmp "$repo/runs/dataset_v1/inputs/dataset_v1_freeze.json" "$repo/configs/dataset/dataset_v1_freeze.json"
@@ -40,7 +41,8 @@ def sha(path):
     return h.hexdigest()
 assert sha(repo / freeze["catalog"]["path"]) == freeze["catalog"]["file_sha256"], "catalog"
 assert sha(repo / freeze["catalog"]["manifest_path"]) == freeze["catalog"]["manifest_sha256"], "MANIFEST"
-assert sha(repo / "runs/dataset_v1/inputs/plan_p1_v7.jsonl") == freeze["plan"]["snapshot_sha256"], "plan"
+assert sha(repo / "runs/dataset_v1/inputs/plan_p1_v8.jsonl") == freeze["plan"]["snapshot_sha256"], "plan"
+assert sha(repo / "runs/dataset_v1/inputs/assigned.json") == freeze["assignment"]["file_sha256"], "assignment"
 print("dataset v1 inputs match the freeze record")
 PY
 

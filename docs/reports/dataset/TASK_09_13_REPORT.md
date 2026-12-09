@@ -1,6 +1,6 @@
 # TASK 09.13 · Pilot tương tác, QA và nghiệm thu Local
 
-**Exit status: `READY_WITH_LIMITATIONS` (Local) · Colab `BLOCKED`.** Đây là pilot Local, không phải `READY_FOR_PRODUCTION`. Các cổng bắt buộc chạy được trên Local đều đạt. Bốn quyết định researcher còn chặn việc thu production trên máy này (mục 9). Lý do Colab `BLOCKED`: D19-EXEC chưa chạy, theo quyết định researcher; đây không phải lỗi. Phần parity Local–Colab được bỏ.
+**Exit status: `READY_WITH_LIMITATIONS` (Local) · Colab `BLOCKED`.** Các quyết định ở mục 9 đã được researcher chốt ngày 2026-12-09; dataset v1 được đóng băng lại với plan `p1-v8` ([báo cáo](FREEZE_P1V8_REPORT.md), [sổ quyết định 3h](../../research/RESEARCHER_DECISION_REGISTER.md#3h-đóng-băng-lại-dataset-v1-plan-p1-v8--2026-12-09)). Đây là pilot Local, không phải `READY_FOR_PRODUCTION`. Các cổng bắt buộc chạy được trên Local đều đạt. Bốn quyết định researcher còn chặn việc thu production trên máy này (mục 9). Lý do Colab `BLOCKED`: D19-EXEC chưa chạy, theo quyết định researcher; đây không phải lỗi. Phần parity Local–Colab được bỏ.
 
 [Yêu cầu 09.13](../../tasks/dataset/TASK_09_13.md) · [Hợp đồng chung](../../tasks/dataset/COMMON_CONTRACT.md) · [INTEGRATE](INTEGRATE_REPORT.md) · [Bản đóng băng v1](../../../configs/dataset/dataset_v1_freeze.json) · [Sổ quyết định, mục 3g](../../research/RESEARCHER_DECISION_REGISTER.md#3g-pilot-0913--2026-12-09)
 
@@ -305,4 +305,8 @@ Toàn bộ nằm dưới `runs/task_09_13/` (gitignore), trừ evidence K.
 - Số guard theo người lấy từ replay ngoài collector, vì collector không lưu số này. Replay được kiểm bằng đối chiếu bit quỹ đạo 100/100.
 - Ước lượng production dùng trung bình theo card trên 10–17 family mỗi card. Dung lượng compact là ước lượng theo thành phần, đã kiểm chéo với D11.
 - Các tầng mịn (card × bề rộng × lớp) có n = 1–4, chưa đủ để kết luận tỷ lệ loại theo tầng.
-- Dữ liệu pilot (~31 GiB trong `runs/task_09_13/`) chưa bị xóa. Việc dọn dẹp do người dùng quyết định.
+- **36 case `feasibility_class: UNKNOWN` (Q5, researcher 2026-12-09: giới hạn của v1, không đổi catalog).**
+  - 36 case của catalog `p1/v5` (399 family của plan, 3,3%, ở mọi split) mang nhãn `feasibility.classification = UNKNOWN` từ bước P1, trước khi E2 sửa spawn.
+  - `solvability.status` của chúng là `WITNESS`, tức đã có witness E2.
+  - `scene_feasibility_status` của P5 chép nhãn `UNKNOWN` này. Nhãn đó không nói lên việc thiếu lời giải.
+- Sau khi researcher quyết định ngày 2026-12-09, dữ liệu pilot (store, store local, trace, index) đã được xóa. Giữ lại báo cáo này, evidence K (`docs/reports/dataset/evidence/`), hình visual replay (`runs/task_09_13/visual/`) và các tệp tóm tắt QA nhỏ.

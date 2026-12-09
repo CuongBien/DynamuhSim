@@ -4,7 +4,7 @@
 # Steps (each logged, none stops the others): environment and EGL GPU check, ruff, the full
 # pytest suite in parallel shards (by test file, separate temp dirs; pytest-xdist is not a
 # dependency, file shards give the same parallelism), a rerun of the failed tests and
-# pytest_summary.md, catalog p1/v5 preflight and p1-v7 plan dry-run. The stratified
+# pytest_summary.md, catalog p1/v5 preflight and p1-v8 plan dry-run. The stratified
 # natural-run dry-run is in the Colab notebook. Writes summary.json.
 set -uo pipefail
 cd "$REPO"

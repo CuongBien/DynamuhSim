@@ -188,6 +188,7 @@ def test_select_ranges_and_recover_gap_in_large_plan():
     store = SimpleNamespace(
         plan=SimpleNamespace(families=families),
         completed=lambda fid, *, verify: {"family_id": fid} if fid in completed else None,
+        offloaded=lambda fid: None,  # no batch of this fixture was uploaded (2026-12-09)
     )
 
     def select(selection=None, *, count=None, total=None):

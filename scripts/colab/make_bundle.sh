@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Local side: package the frozen dataset v1 for Colab without pushing (INTEGRATE, 2026-12-08).
 #   scripts/colab/make_bundle.sh [COMMIT] [OUT_DIR]
-# Reads configs/dataset/dataset_v1_freeze.json (catalog p1/v5, plan p1-v7, collider profile) and
-# refuses any catalog or plan whose SHA-256 differs from the freeze record. Writes:
+# Reads configs/dataset/dataset_v1_freeze.json (catalog p1/v5, plan p1-v8, machine assignment) and
+# refuses any catalog, plan or assignment whose SHA-256 differs from the freeze record. Writes:
 #   DynamuhSim_<sha>.bundle                 git bundle of the branch holding COMMIT (catalog p1/v5 inside)
-#   dataset_v1_inputs_<sha>.tar.gz          plan snapshot p1-v7 (not in git) + its freeze record
+#   dataset_v1_inputs_<sha>.tar.gz          plan snapshot p1-v8 (not in git), assigned.json + the freeze record
 #   SHA256SUMS_<sha>                        checksums of the two files above
 #   native-inputs/                          pinned JuPedSim 04U wheel and RVO2 tarball (D19), once
 # Upload the first three to MyDrive/DynamuhSim/bundles/ and native-inputs/* to
@@ -25,11 +25,11 @@ git merge-base --is-ancestor "$commit" "refs/heads/$branch" || { echo "$commit i
 
 # The freeze record and the catalog must be the committed ones.
 git show "$commit:$freeze" > "$out/.freeze.json"
-read -r catalog catalog_sha manifest manifest_sha plan plan_sha plan_id < <(python3 - "$out/.freeze.json" <<'PY'
+read -r catalog catalog_sha manifest manifest_sha plan plan_sha plan_id assigned assigned_sha < <(python3 - "$out/.freeze.json" <<'PY'
 import json, sys
 f = json.load(open(sys.argv[1]))
-c, p = f["catalog"], f["plan"]
-print(c["path"], c["file_sha256"], c["manifest_path"], c["manifest_sha256"], p["local_snapshot"], p["snapshot_sha256"], p["plan_id"])
+c, p, a = f["catalog"], f["plan"], f["assignment"]
+print(c["path"], c["file_sha256"], c["manifest_path"], c["manifest_sha256"], p["local_snapshot"], p["snapshot_sha256"], p["plan_id"], a["path"], a["file_sha256"])
 PY
 )
 [ "$(git show "$commit:$catalog" | sha256sum | cut -d' ' -f1)" = "$catalog_sha" ] || { echo "catalog differs from the freeze" >&2; exit 1; }
@@ -37,14 +37,16 @@ PY
 plan_path=${PLAN:-$plan}
 [ -f "$plan_path" ] || { echo "missing plan snapshot $plan_path (rebuild: python -m scripts.dataset.plan build --catalog $catalog --size 24000 --output $plan_path)" >&2; exit 1; }
 [ "$(sha256sum "$plan_path" | cut -d' ' -f1)" = "$plan_sha" ] || { echo "plan snapshot differs from the freeze" >&2; exit 1; }
-head -n 1 "$plan_path" | python3 -c "import json,sys; h=json.loads(sys.stdin.readline()); assert h['plan_id']=='$plan_id' and h['generator_version']=='p1-v7', h['plan_id']"
+head -n 1 "$plan_path" | python3 -c "import json,sys; h=json.loads(sys.stdin.readline()); assert h['plan_id']=='$plan_id' and h['generator_version']=='p1-v8', h['plan_id']"
+[ "$(git show "$commit:$assigned" | sha256sum | cut -d' ' -f1)" = "$assigned_sha" ] || { echo "assigned.json differs from the freeze" >&2; exit 1; }
 
 short=${commit:0:12}
 git bundle create "$out/DynamuhSim_${short}.bundle" "refs/heads/$branch"
 git bundle verify "$out/DynamuhSim_${short}.bundle" > /dev/null
 stage=$(mktemp -d)
 mkdir -p "$stage/inputs"
-cp "$plan_path" "$stage/inputs/plan_p1_v7.jsonl"
+cp "$plan_path" "$stage/inputs/plan_p1_v8.jsonl"
+git show "$commit:$assigned" > "$stage/inputs/assigned.json"
 cp "$out/.freeze.json" "$stage/inputs/dataset_v1_freeze.json"
 tar -czf "$out/dataset_v1_inputs_${short}.tar.gz" -C "$stage" inputs
 rm -rf "$stage" "$out/.freeze.json"

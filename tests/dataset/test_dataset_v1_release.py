@@ -1,8 +1,11 @@
-"""Acceptance gates of the frozen dataset v1: catalog p1/v5 and plan p1-v7 (INTEGRATE).
+"""Acceptance gates of the frozen dataset v1: catalog p1/v5 and plan p1-v8 (refrozen 2026-12-09).
 
 * p1/v1-v4 stay byte-identical; p1/v5 holds every p1/v4 case payload unchanged.
-* Every p1-v7 record runs the approved articulated D13 profile (0 fixed_cylinder rows) with
+* Every p1-v8 record runs the approved articulated D13 profile (0 fixed_cylinder rows) with
   its H1-H3 cooperation block; the collector check accepts each one.
+* Every p1-v8 record ends an episode with the P5 goal test (epsilon_g, d <= epsilon_g), from one
+  source; p1-v8 keeps the p1-v7 families, splits and seeds.
+* The machine assignment of the 5k + 2,000 milestone matches the researcher decision.
 * Excluded cases (native reset failures) receive 0 families and have a replacement.
 * Splits, caps, NC share, nested training prefixes and the IN/SFM held-out axes hold.
 """
@@ -16,7 +19,15 @@ from pathlib import Path
 import pytest
 
 from narrow_nav.dataset.catalog_release import release_blockers, verify_catalog_release
+from narrow_nav.dataset.collection_assignment import (
+    build_assignment,
+    load_assignment_config,
+)
 from narrow_nav.dataset.collection_runtime import check_collection_runtime
+from narrow_nav.dataset.goal_termination import (
+    check_goal_termination,
+    goal_termination_pin,
+)
 from narrow_nav.dataset.layout_diversity import ND_COUNTEREXAMPLE
 from narrow_nav.dataset.master_plan import StratifiedMasterPlan
 from narrow_nav.dataset.scenarios import prepare_episode
@@ -25,6 +36,7 @@ from narrow_nav.dataset.splits import (
     nested_train_subsets,
     select_release,
 )
+from narrow_nav.evaluation.p5_protocol import load_p5_protocol_config
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASES = ROOT / "data/catalogs/p1"
@@ -101,9 +113,9 @@ def test_excluded_cases_have_reasons_zero_families_and_replacements(catalog, pla
     assert set(release["native_reset"]["record_sha256_by_case"]) == set(by_id)
 
 
-def test_every_p1_v7_record_runs_the_articulated_profile(catalog, plan, records):
+def test_every_p1_v8_record_runs_the_articulated_profile(catalog, plan, records):
     pin = catalog["dataset_v1_release"]["collection_runtime"]
-    assert plan.generator_version == "p1-v7" and len(records) == 24_000
+    assert plan.generator_version == "p1-v8" and len(records) == 24_000
     header = plan.header(24_000)
     assert header["collection_runtime"] == pin and header["catalog_release"]["path"] == "data/catalogs/p1/v5/catalog.json"
     modes, visuals = Counter(), Counter()
@@ -111,11 +123,71 @@ def test_every_p1_v7_record_runs_the_articulated_profile(catalog, plan, records)
         sim = record["resolved_runtime_config"]["simulation"]
         modes[sim.get("human_collider_mode", "fixed_cylinder")] += 1
         visuals[sim.get("human_visuals")] += 1
-        assert record["generator_version"] == "p1-v7"
+        assert record["generator_version"] == "p1-v8"
         assert sim["human_body_twist_mode"] == "none"
         check_collection_runtime(record, pin)
     assert modes == {"articulated": 24_000} and modes["fixed_cylinder"] == 0
     assert visuals == {"quaternius": 24_000}
+
+
+def test_every_p1_v8_record_ends_episodes_with_the_p5_goal_test(plan, records):
+    """Q1 (2026-12-09): runtime and P5 use one goal threshold, read from the P5 protocol."""
+    p5 = load_p5_protocol_config(ROOT / "configs/evaluation/p5_protocol_v1.yaml")
+    pin = goal_termination_pin(ROOT)
+    assert plan.header(24_000)["goal_termination"] == pin
+    assert pin["goal_tolerance_m"] == p5.goal_tolerance_m == 0.33154018 and pin["goal_comparison"] == "le"
+    for record in records:
+        experiments = record["resolved_runtime_config"]["experiments"]
+        assert experiments["goal_tolerance_m"] == p5.goal_tolerance_m
+        assert experiments["goal_strict_inequality"] is False
+        check_goal_termination(record["resolved_runtime_config"], p5)
+    stale = deepcopy(records[0]["resolved_runtime_config"])
+    stale["experiments"]["goal_tolerance_m"] = 0.1
+    with pytest.raises(ValueError, match="P5 protocol"):
+        check_goal_termination(stale, p5)
+
+
+def test_p1_v8_keeps_the_p1_v7_families_splits_and_seeds(catalog, plan, records):
+    legacy = StratifiedMasterPlan(catalog, catalog["dataset_v1_release"]["split_config"], collection_generator="p1-v7")
+    freeze = json.loads((ROOT / "configs/dataset/dataset_v1_freeze.json").read_bytes())
+    assert legacy.plan_id == plan.allocation_id == freeze["plan"]["allocation_id"]
+    assert plan.plan_id != legacy.plan_id and plan.header(24_000)["allocation"]["generator_version"] == "p1-v7"
+    changed = Counter()
+    for index in range(1, 24_001, 97):
+        old, new = legacy.record(index), records[index - 1]
+        assert old["resolved_runtime_config"]["experiments"]["goal_tolerance_m"] == 0.1
+        for key in sorted(set(old) | set(new)):
+            if old.get(key) != new.get(key):
+                changed[key] += 1
+        old_runtime, new_runtime = deepcopy(old["resolved_runtime_config"]), deepcopy(new["resolved_runtime_config"])
+        for runtime in (old_runtime, new_runtime):
+            runtime["experiments"].pop("goal_tolerance_m")
+            runtime["experiments"].pop("goal_strict_inequality", None)
+        assert old_runtime == new_runtime
+    assert set(changed) == {"generator_version", "config_sha256", "execution_key", "resolved_runtime_config"}
+
+
+def test_machine_assignment_matches_the_researcher_decision(catalog, plan):
+    """D19 revised (2026-12-09): disjoint ranges per machine, eval only on laptop_tv1."""
+    from types import SimpleNamespace
+
+    freeze = json.loads((ROOT / "configs/dataset/dataset_v1_freeze.json").read_bytes())
+    path = ROOT / freeze["assignment"]["path"]
+    assert sha256(path.read_bytes()).hexdigest() == freeze["assignment"]["file_sha256"]
+    sealed = json.loads(path.read_bytes())
+    families = [SimpleNamespace(index=i + 1, split=f.split, family_id=f.family_id)
+                for i, f in enumerate(plan.allocation.families)]
+    fake = SimpleNamespace(families=families, header=plan.header(24_000), scope={
+        "plan_id": plan.plan_id, "plan_sha256": freeze["plan"]["snapshot_sha256"], "catalog_sha256": plan.catalog_sha256})
+    config = load_assignment_config(ROOT / freeze["assignment"]["config"])
+    assert build_assignment(fake, config) == sealed
+    ranges = {name: machine["ranges"] for name, machine in sealed["machines"].items()}
+    assert ranges == {"laptop_tv1": [[1, 2000]], "colab_tv1": [[2001, 2600], [4001, 4900]],
+                      "colab_tv2": [[2601, 3200], [4901, 5800]], "laptop_tv2": [[3201, 4000], [5801, 7000]]}
+    assert sealed["machines"]["laptop_tv1"]["split_counts"] == {"train": 0, "val_id": 500, "test_id": 500, "test_ood": 1000}
+    assert sum(m["split_counts"]["train"] for m in sealed["machines"].values()) == 5_000
+    assert all(b["families"] <= 400 for m in sealed["machines"].values() for b in m["batches"])
+    assert [f.split for f in families[2000:7000]] == ["train"] * 5000
 
 
 def test_p1_v7_splits_caps_and_nested_prefixes(catalog, plan, records):
@@ -168,7 +240,8 @@ def test_freeze_record_matches_catalog_profile_and_plan(catalog, plan):
         path = freeze["catalog"]["path" if key == "file_sha256" else "manifest_path"]
         assert sha256((ROOT / path).read_bytes()).hexdigest() == freeze["catalog"][key]
     assert freeze["catalog"]["catalog_sha256"] == catalog["catalog_sha256"]
-    assert freeze["plan"]["plan_id"] == plan.plan_id and freeze["plan"]["generator_version"] == "p1-v7"
+    assert freeze["plan"]["plan_id"] == plan.plan_id and freeze["plan"]["generator_version"] == "p1-v8"
+    assert freeze["plan"]["goal_termination"] == goal_termination_pin(ROOT)
     assert freeze["plan"]["record_count"] == plan.total_records == 24_000
     profile = freeze["collider_profile"]
     assert sha256((ROOT / profile["path"]).read_bytes()).hexdigest() == profile["file_sha256"]
@@ -180,4 +253,5 @@ def test_freeze_record_matches_catalog_profile_and_plan(catalog, plan):
     gates = freeze["gates"]
     assert gates["native_reset_cases"]["failed_cases"] == [] and gates["native_reset_families"]["failed_families"] == []
     assert gates["native_reset_families"]["families"] == 12_000
-    assert gates["native_reset_cases"]["sources_key"] == catalog["dataset_v1_release"]["native_reset"]["sources_key"]
+    assert gates["native_reset_families"]["plan_id"] == plan.plan_id
+    assert gates["native_reset_cases"]["sources_key"] == gates["native_reset_families"]["sources_key"]

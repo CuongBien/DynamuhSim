@@ -220,6 +220,43 @@ Pilot Local 100 family của `p1-v7`, trace `pilot_full_p23`, store riêng. Exit
   - `Q7` **Ba test D11.** Đã được cập nhật theo trạng thái sau khi chốt K.
 - **D01** vẫn chờ văn bản của researcher. Không tự viết.
 
+### 3h. Đóng băng lại dataset v1 (plan `p1-v8`) · 2026-12-09
+
+Quyết định researcher sau pilot 09.13 ([báo cáo pilot](../reports/dataset/TASK_09_13_REPORT.md), [báo cáo đóng băng lại](../reports/dataset/FREEZE_P1V8_REPORT.md)). Catalog `p1/v5` giữ nguyên.
+
+- **Q1 = (b) · ngưỡng kết thúc episode = ε_g D03 = 0,33154018 m.**
+  - Runtime thu đọc `goal_tolerance_m` và `goal_comparison` từ một nguồn duy nhất là [p5_protocol_v1.yaml](../../configs/evaluation/p5_protocol_v1.yaml), qua [goal_termination.py](../../src/narrow_nav/dataset/goal_termination.py).
+  - Bỏ giá trị 0,1 m ghim trong plan.
+  - Plan `p1-v8` giữ nguyên family, split và seed của `p1-v7`. Collector từ chối bản ghi có ngưỡng khác P5.
+- **K = 48 giữ nguyên.**
+  - Kiểm offline trên trace pilot sau khi bỏ các tick từ lần đầu d ≤ ε_g: K_rule = 37, tức K = 40, với bootstrap 200/200.
+  - Researcher chọn giữ 48. Ở K = 48, 99,8% tick vẫn giữ ≥ 99% trọng số.
+- **Q3:** không mở task CSM (loại 4% < ngưỡng 20%); theo dõi tỷ lệ guard theo backend trong production.
+- **Q4:** giữ FP là thất bại hợp lệ, không đổi ngân sách thời gian.
+- **Q5:** không đổi catalog trong v1; 36 case mang nhãn `feasibility_class: UNKNOWN` cũ được ghi vào phần giới hạn.
+- **Q6:** pin shapely của preflight D19, notebook và bootstrap Colab đồng bộ về 2.2.0 theo `pyproject.toml`/`uv.lock`.
+- **Q7:** chấp nhận ba test D11 đã sửa theo K đã chốt.
+- **D19-PARITY sửa** (thay bản chốt 2026-12-08):
+  - Train được thu trên nhiều máy: laptop TV1, laptop TV2, Colab TV1, Colab TV2.
+  - Ràng buộc duy nhất là mỗi máy một đoạn chỉ số rời nhau, ghi trong [assigned.json](../../configs/dataset/collection_assignment_v1.json) (cấu hình: [collection_assignment_v1.yaml](../../configs/dataset/collection_assignment_v1.yaml)).
+  - Mỗi episode ghi `machine_id`. Store từ chối family trùng hoặc family của máy khác.
+  - Eval (`val_id`, `test_id`, `test_ood`) chỉ thu trên laptop TV1.
+  - Mốc 5k train + 2.000 eval:
+
+    | Máy | Phần thu | Chỉ số plan |
+    | --- | --- | --- |
+    | Laptop TV1 | Eval | 1–2000 |
+    | Colab TV1 | Train 1–600, 2001–2900 | 2001–2600, 4001–4900 |
+    | Colab TV2 | Train 601–1200, 2901–3800 | 2601–3200, 4901–5800 |
+    | Laptop TV2 | Train 1201–2000, 3801–5000 | 3201–4000, 5801–7000 |
+- **Lưu trữ (không dùng rclone):**
+  - Laptop thu theo lô 400 family. Mỗi lô xong được đóng gói thành `runs/collection/outbox/<lô>.tar` kèm `.sha256`, rồi thu tiếp lô sau.
+  - Researcher tự upload tệp tar lên Drive.
+  - `collect confirm-uploaded <lô> --sha256 <sha>` kiểm SHA của tệp đã upload rồi mới xóa bản local.
+  - Ổ còn dưới 20 GB trống thì tạm dừng thu.
+  - Colab ghép tar bằng `collect import-batch` vào `MyDrive/DynamuhSim/collection/`.
+- **Worker:** `collect --workers` tối đa 12 (Local) / 11 (Colab). Mỗi checkpoint chỉ verify đoạn chỉ số vừa thu (`verify --range`, `merge --range`).
+
 ### D19 — Local–Colab Runtime Compatibility
 
 **D19-PARITY · Chốt 2026-12-08.** Mỗi split được thu từ đúng một nền tảng đã khóa trước lần thu đầu tiên. Bản ghi episode và manifest phải có dấu nền tảng. Kết quả parity 12 trial Local–Colab dùng để chẩn đoán, kể cả khi hai nền tảng có khác biệt. Với cổng tương thích runtime, xem D19-EXEC.

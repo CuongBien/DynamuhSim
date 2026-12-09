@@ -253,7 +253,7 @@ def probe(args, preflight, manifest):
             "jupedsim": "1.4.2+task04u",
             "pyrvo2": "0.0.0",
             "numpy": "2.5.4",
-            "shapely": "2.1.2",
+            "shapely": "2.2.0",  # pyproject.toml / uv.lock pin (researcher Q6, 2026-12-09)
             "deprecated": "1.2.18",
             "wrapt": "1.17.3",
         }.items()

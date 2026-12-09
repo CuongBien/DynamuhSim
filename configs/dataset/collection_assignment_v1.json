@@ -1,0 +1,330 @@
+{
+ "assignment_id": "dataset_v1_p1v8_train5k_eval2k_v1",
+ "assignment_sha256": "e492005d95589025db385263098d9368a004eb1a95a3971bed1df9562e784fc8",
+ "batch_size": 400,
+ "eval_machine": "laptop_tv1",
+ "machines": {
+  "colab_tv1": {
+   "batches": [
+    {
+     "batch": "colab_tv1_b001",
+     "families": 400,
+     "ranges": [
+      [
+       2001,
+       2400
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv1_b002",
+     "families": 400,
+     "ranges": [
+      [
+       2401,
+       2600
+      ],
+      [
+       4001,
+       4200
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv1_b003",
+     "families": 400,
+     "ranges": [
+      [
+       4201,
+       4600
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv1_b004",
+     "families": 300,
+     "ranges": [
+      [
+       4601,
+       4900
+      ]
+     ]
+    }
+   ],
+   "evaluation": false,
+   "families": 1500,
+   "family_ids_sha256": "c431404f313317eb3c1bb4f0b6dda19e7e2e7e6f60049093f344d0f306fcf430",
+   "platform": "colab",
+   "ranges": [
+    [
+     2001,
+     2600
+    ],
+    [
+     4001,
+     4900
+    ]
+   ],
+   "split_counts": {
+    "test_id": 0,
+    "test_ood": 0,
+    "train": 1500,
+    "val_id": 0
+   },
+   "train_positions": [
+    [
+     1,
+     600
+    ],
+    [
+     2001,
+     2900
+    ]
+   ]
+  },
+  "colab_tv2": {
+   "batches": [
+    {
+     "batch": "colab_tv2_b001",
+     "families": 400,
+     "ranges": [
+      [
+       2601,
+       3000
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv2_b002",
+     "families": 400,
+     "ranges": [
+      [
+       3001,
+       3200
+      ],
+      [
+       4901,
+       5100
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv2_b003",
+     "families": 400,
+     "ranges": [
+      [
+       5101,
+       5500
+      ]
+     ]
+    },
+    {
+     "batch": "colab_tv2_b004",
+     "families": 300,
+     "ranges": [
+      [
+       5501,
+       5800
+      ]
+     ]
+    }
+   ],
+   "evaluation": false,
+   "families": 1500,
+   "family_ids_sha256": "6457a4c2885fd50d7c452c3bdb7eca8b010c73ae4ba03535640371bc1177d502",
+   "platform": "colab",
+   "ranges": [
+    [
+     2601,
+     3200
+    ],
+    [
+     4901,
+     5800
+    ]
+   ],
+   "split_counts": {
+    "test_id": 0,
+    "test_ood": 0,
+    "train": 1500,
+    "val_id": 0
+   },
+   "train_positions": [
+    [
+     601,
+     1200
+    ],
+    [
+     2901,
+     3800
+    ]
+   ]
+  },
+  "laptop_tv1": {
+   "batches": [
+    {
+     "batch": "laptop_tv1_b001",
+     "families": 400,
+     "ranges": [
+      [
+       1,
+       400
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv1_b002",
+     "families": 400,
+     "ranges": [
+      [
+       401,
+       800
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv1_b003",
+     "families": 400,
+     "ranges": [
+      [
+       801,
+       1200
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv1_b004",
+     "families": 400,
+     "ranges": [
+      [
+       1201,
+       1600
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv1_b005",
+     "families": 400,
+     "ranges": [
+      [
+       1601,
+       2000
+      ]
+     ]
+    }
+   ],
+   "evaluation": true,
+   "families": 2000,
+   "family_ids_sha256": "bd25f3c5fa9af7f495074c74b6d89d60f3cb30696066bedb07e84b45e97465f4",
+   "platform": "local",
+   "ranges": [
+    [
+     1,
+     2000
+    ]
+   ],
+   "split_counts": {
+    "test_id": 500,
+    "test_ood": 1000,
+    "train": 0,
+    "val_id": 500
+   },
+   "train_positions": []
+  },
+  "laptop_tv2": {
+   "batches": [
+    {
+     "batch": "laptop_tv2_b001",
+     "families": 400,
+     "ranges": [
+      [
+       3201,
+       3600
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv2_b002",
+     "families": 400,
+     "ranges": [
+      [
+       3601,
+       4000
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv2_b003",
+     "families": 400,
+     "ranges": [
+      [
+       5801,
+       6200
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv2_b004",
+     "families": 400,
+     "ranges": [
+      [
+       6201,
+       6600
+      ]
+     ]
+    },
+    {
+     "batch": "laptop_tv2_b005",
+     "families": 400,
+     "ranges": [
+      [
+       6601,
+       7000
+      ]
+     ]
+    }
+   ],
+   "evaluation": false,
+   "families": 2000,
+   "family_ids_sha256": "5a528c2731d03a486de09f3dff9d06cc8980d97905f56894d7fcb9743d7ef7d2",
+   "platform": "local",
+   "ranges": [
+    [
+     3201,
+     4000
+    ],
+    [
+     5801,
+     7000
+    ]
+   ],
+   "split_counts": {
+    "test_id": 0,
+    "test_ood": 0,
+    "train": 2000,
+    "val_id": 0
+   },
+   "train_positions": [
+    [
+     1201,
+     2000
+    ],
+    [
+     3801,
+     5000
+    ]
+   ]
+  }
+ },
+ "milestone": {
+  "evaluation_families": 2000,
+  "families": 7000,
+  "train_size": 5000
+ },
+ "schema_version": 2,
+ "scope": {
+  "catalog_sha256": "034de0d6926694a6b110b76923c0a0c5ac375715b455fc5b898f4fc15eb36f48",
+  "plan_id": "7b2350e62454ac86c0ca784130225dab61872aaa64ebad7b9d914012731dbad1",
+  "plan_sha256": "a6b0855bfef680829b1c50dbdd129b307e980ce881d9016ff1f23c6efb986203"
+ }
+}
