@@ -32,7 +32,7 @@
 - `--workers` tối đa 12 (Local) / 11 (Colab).
 - Production bắt buộc có `--machine` và `--assignment`.
 - `verify`, `status` và `merge` nhận `--range`, nên mỗi checkpoint chỉ đọc lô vừa thu.
-- Lệnh mới: `assign`, `pack`, `confirm-uploaded`, `import-batch`, cùng tùy chọn `--min-free-gb`.
+- Lệnh mới: `assign`, `pack`, `confirm-uploaded`, `import-batch`, `drop-merged`, cùng tùy chọn `--min-free-gb`. `drop-merged` (bổ sung 2026-12-10) chỉ xóa bản local của family đã COMPLETED trên store Drive với cùng nội dung, sau khi băm lại bản trên Drive.
 
 **Lưu trữ laptop** ([collection_batches.py](../../../src/narrow_nav/dataset/collection_batches.py), [run_machine.py](../../../scripts/dataset/run_machine.py)):
 - Thu từng lô 400 family. Mỗi lô xong được verify đúng các chỉ số của lô, đóng gói thành `runs/collection/outbox/<lô>.tar` kèm `.tar.sha256`, đọc lại để kiểm, rồi thu tiếp lô sau ngay.
@@ -43,10 +43,12 @@
 
 **Q6, shapely.** Pin 2.2.0 thống nhất ở preflight D19, notebook và bootstrap Colab, theo `pyproject.toml`/`uv.lock`.
 
-**Colab.** [production_collection.ipynb](../../../scripts/colab/production_collection.ipynb):
-- Biến `machine` (`colab_tv1`/`colab_tv2`); thu đúng các lô của máy trong `assigned.json`.
-- `merge`/`verify --range` theo từng đoạn 10 family.
-- Ô mới `import-batch` cho tar của laptop.
+**Colab.** [production_collection.ipynb](../../../scripts/colab/production_collection.ipynb), sửa lại 2026-12-10 để thu bằng nhiều tài khoản:
+- Biến `machine` (`colab_tv1`/`colab_tv2`) và `batches` (mỗi tài khoản một danh sách lô riêng của máy).
+- Ô phần cứng in vCPU, RAM, GPU và số worker gợi ý (tối đa 11).
+- Mỗi lô do một tiến trình nền thu bằng đủ worker. Cứ 5 phút, notebook merge các family đã xong lên Drive, chạy `drop-merged` để dọn đĩa local, và in tốc độ (family/giờ) cùng thời gian còn lại của lô. Hết lô thì verify toàn lô một lần.
+- Ô `import-batch` cho tar của laptop.
+- Đã diễn tập trên Local bằng chính mã ô thu với family #1550: thu, merge, dọn local (`OFFLOADED`), verify đạt; chạy lại thì báo "đã xong trên Drive".
 
 Bundle ([make_bundle.sh](../../../scripts/colab/make_bundle.sh), [setup_runtime.sh](../../../scripts/colab/setup_runtime.sh)) đóng `plan_p1_v8.jsonl` và `assigned.json`, kiểm cả hai theo bản ghi đóng băng.
 
@@ -99,6 +101,12 @@ Các ca từng TIMEOUT sát đích giờ kết thúc `goal_reached` đúng tại
   - Lúc đóng gói, store và tar cùng tồn tại, nên cần ~2 lần dung lượng lô. Với ~134 GB trống, sau lô đầu ổ còn khoảng 15–25 GB và việc thu sẽ chờ upload.
   - Kích thước lô nằm trong `assigned.json` đã đóng băng; đổi kích thước cần bản phân công mới.
 - **Lỗi tất định.** Lô có family lỗi tất định (P5 quarantine) sẽ không được đóng gói; `run_machine` dừng để xử lý theo D18. Pilot có 0 lỗi kiểu này.
+- **Loại render ảnh hưởng tới episode (đo 2026-12-10).** Thu family #1550 bằng EGL (GPU Intel) và bằng OSMesa (llvmpipe trên CPU):
+  - OSMesa chậm hơn 4–10%.
+  - Depth lệch tối đa 1 mm do làm tròn.
+  - Sai lệch đó đổi quyết định MPPI từ tick 55. Episode vẫn đến đích ở cùng tick 172, vị trí cuối lệch ~2 mm.
+  - Vì vậy một episode chỉ tái lập được từng bit trên cùng loại render. `runtime_sha256` ghi loại render, và store khóa runtime theo máy, nên mọi tài khoản của một máy phải dùng cùng loại render.
+  - Dữ liệu train sẽ gồm episode render bằng Intel Iris (laptop), NVIDIA EGL (L4/T4) và llvmpipe (TPU/CPU).
 - **Phần chưa kiểm được trên máy này.** `import-batch` trên Drive mount và `confirm-uploaded --drive-copy` mới được test trên đĩa local, chưa chạy với Google Drive thật.
 
 ## 5 · Tệp và lệnh

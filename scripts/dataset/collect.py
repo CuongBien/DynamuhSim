@@ -22,6 +22,7 @@ from narrow_nav.dataset.collection_assignment import (
 )
 from narrow_nav.dataset.collection_batches import (
     confirm_uploaded,
+    drop_merged,
     import_batch,
     pack_batch,
 )
@@ -294,7 +295,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
     for command in ("collect", "status", "verify", "merge", "reserve", "snapshot", "trace-index",
-                    "assign", "pack", "confirm-uploaded", "import-batch"):
+                    "assign", "pack", "confirm-uploaded", "import-batch", "drop-merged"):
         sub = actions.add_parser(command)
         sub.add_argument("--catalog", type=Path, required=True)
         sub.add_argument("--plan", type=Path, required=True)
@@ -339,6 +340,9 @@ def main(argv=None):
                 sub.add_argument("--sha256", required=True,
                                  help="SHA-256 of the uploaded tar (from its .sha256 file)")
                 sub.add_argument("--drive-copy", type=Path, help="optional local path of the uploaded copy")
+        elif command == "drop-merged":
+            sub.add_argument("--source", type=Path, required=True, help="local store whose merged shards are removed")
+            sub.add_argument("--range", type=_inclusive_range, required=True)
         elif command == "import-batch":
             sub.add_argument("--tar", type=Path, required=True)
             sub.add_argument("--assignment", type=Path)
@@ -386,6 +390,10 @@ def main(argv=None):
             Assignment.read(args.assignment, plan).batch(args.batch)
             record = confirm_uploaded(store, args.batch, args.outbox, sha256=args.sha256, drive_copy=args.drive_copy)
             result = {k: record.get(k) for k in ("batch", "state", "families", "tar_sha256", "confirmed_at")}
+        elif args.command == "drop-merged":
+            if args.source.resolve() == args.output.resolve():
+                raise ValueError("source and destination stores must differ")
+            result = drop_merged(store, CollectionStore(args.source, plan), args.range)
         elif args.command == "import-batch":
             assignment = Assignment.read(args.assignment, plan) if args.assignment else None
             result = import_batch(store, args.tar, assignment=assignment)

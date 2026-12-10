@@ -153,3 +153,29 @@ def import_batch(store: CollectionStore, tar_path: Path, *, assignment=None) -> 
         return {"batch": manifest["batch"], "machine_id": manifest["machine_id"], "merged": len(merged)}
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def drop_merged(durable: CollectionStore, local: CollectionStore, index_range: tuple[int, int]) -> dict[str, Any]:
+    """Free a session's local disk (Colab): remove a local shard only once ``durable`` (the Drive
+    store) holds the same family COMPLETED with the same content, re-hashed from its own copy.
+    Each removed family keeps an OFFLOADED marker in the local store, so it is not collected
+    again in this session; families not yet on ``durable`` are kept."""
+    first, last = index_range
+    dropped, kept = [], []
+    for path in sorted((local.path / "shards").glob("*")):
+        family = durable.plan.by_family.get(path.name)
+        if family is None or not first <= family.index <= last:
+            continue
+        mine = local.completed(family.family_id)
+        if mine is None:
+            continue
+        remote = durable.completed(family.family_id, verify=True)
+        if remote is None or remote["content_sha256"] != mine["content_sha256"]:
+            kept.append(family.index)
+            continue
+        local.offload(family.family_id, {
+            "index": family.index, "family_id": family.family_id, "attempt_id": mine["attempt_id"],
+            "content_sha256": mine["content_sha256"], "batch": f"merged_to:{durable.path}",
+        })
+        dropped.append(family.index)
+    return {"dropped": dropped, "kept_not_on_durable": kept}

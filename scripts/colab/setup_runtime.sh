@@ -6,6 +6,8 @@ unset PYTHONPATH DISPLAY WAYLAND_DISPLAY
 commit=$1
 # GNU time measures the peak RSS of every debug step.
 [ -x /usr/bin/time ] || { apt-get -qq update && apt-get -qq install -y time > /dev/null; }
+# Runtimes without an NVIDIA GPU (TPU, CPU) render with OSMesa (llvmpipe).
+dpkg -s libosmesa6 > /dev/null 2>&1 || { apt-get -qq update && apt-get -qq install -y libosmesa6 > /dev/null; }
 storage=${STORAGE:-/content/drive/MyDrive/DynamuhSim}
 repo=${REPO:-/content/DynamuhSim}
 venv=${VENV:-/content/nav_venv}

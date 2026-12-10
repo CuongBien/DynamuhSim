@@ -12,6 +12,7 @@ from narrow_nav.dataset.collection_assignment import Assignment, build_assignmen
 from narrow_nav.dataset.collection_batches import (
     batch_state,
     confirm_uploaded,
+    drop_merged,
     import_batch,
     pack_batch,
 )
@@ -204,3 +205,25 @@ def test_preflight_bootstrap_and_notebook_share_the_project_shapely_pin():
     assert "NARROW_NAV_SHAPELY_VERSION:-2.2.0" in (root / "scripts/colab/setup_runtime.sh").read_text()
     notebook = (root / "scripts/colab/production_collection.ipynb").read_text()
     assert 'NARROW_NAV_SHAPELY_VERSION=\\"2.2.0\\"' in notebook and "2.1.2" not in notebook
+
+
+def test_drop_merged_frees_local_disk_only_for_families_verified_on_drive(tmp_path, plan, assignment):
+    """Colab: a local shard goes only after the Drive store holds the same content, re-hashed."""
+    local = CollectionStore(tmp_path / "local", plan)
+    drive = CollectionStore(tmp_path / "drive", plan)
+    merged, pending, broken = plan.families[2], plan.families[3], plan.families[4]
+    for family, machine, name in ((merged, "colab_b", "m"), (pending, "colab_b", "p"), (broken, "laptop_c", "b")):
+        local.publish(_archive(tmp_path / name, plan, family, machine), fingerprint(name))
+    drive.merge(local, index_range=(3, 3))
+    drive.merge(local, index_range=(5, 5))
+    sealed = drive.completed(broken.family_id)
+    (drive.archive(sealed) / "data.txt").write_bytes(b"truncated upload")
+    result = drop_merged(drive, local, (1, 6))
+    assert result == {"dropped": [3], "kept_not_on_durable": [4, 5]}  # 4 absent, 5 corrupt on Drive
+    assert local.status(merged.family_id)["state"] == "OFFLOADED"
+    assert not (local.path / "shards" / merged.family_id).exists()
+    assert local.status(pending.family_id)["state"] == "COMPLETED"  # not on Drive yet: kept
+    assert local.status(broken.family_id)["state"] == "COMPLETED"  # Drive copy corrupt: kept
+    assert drop_merged(drive, local, (1, 6))["dropped"] == []
+    args = SimpleNamespace(range=(3, 4), count=None, target_total=None, completed_from=None)
+    assert [f.index for f in collect._select(args, plan.families, local)] == [4]
