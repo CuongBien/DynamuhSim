@@ -1,17 +1,18 @@
 {
   "assignment": {
-    "assignment_id": "dataset_v1_p1v8_train5k_eval2k_v1",
-    "assignment_sha256": "e492005d95589025db385263098d9368a004eb1a95a3971bed1df9562e784fc8",
+    "assignment_id": "dataset_v1_p1v8_train5k_eval2k_pool_v2",
+    "assignment_sha256": "435eba85a21b1c8e84060b7eb9184062f75a2ec4397c21afceff4832857912fd",
     "batch_size": 400,
-    "config": "configs/dataset/collection_assignment_v1.yaml",
-    "eval_machine": "laptop_tv1",
-    "file_sha256": "d90d8adf3931e047705a8780c97b81704e95c8101e82bc49c4bdf274283dde80",
+    "batches": 18,
+    "config": "configs/dataset/collection_assignment_v2.yaml",
+    "file_sha256": "d39d67458b239d07f2924d6569ce201df3663476d41aa3bbdda19afd25fcd54f",
     "milestone": {
       "evaluation_families": 2000,
       "families": 7000,
       "train_size": 5000
     },
-    "path": "configs/dataset/collection_assignment_v1.json"
+    "path": "configs/dataset/collection_assignment_v2.json",
+    "rule": "Any collector may collect any batch; one COMPLETED copy per family in a store; batch claims avoid duplicate work (researcher 2026-12-10)"
   },
   "catalog": {
     "base_catalog": "data/catalogs/p1/v4/catalog.json",

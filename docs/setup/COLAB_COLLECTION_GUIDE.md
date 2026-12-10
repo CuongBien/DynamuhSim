@@ -1,22 +1,29 @@
 # Hướng dẫn thu dữ liệu trên Google Colab
 
-Tài liệu này dành cho thành viên thu dữ liệu bằng Colab (máy `colab_tv1`, `colab_tv2`). Làm lần lượt các phần, từ chuẩn bị cho tới thu tiếp sau khi bị ngắt kết nối. Thu trên laptop thì xem [notebook hướng dẫn chung](DATA_COLLECTION_GUIDE.ipynb).
+Tài liệu này dành cho thành viên thu dữ liệu bằng Colab. Làm lần lượt các phần, từ chuẩn bị cho tới thu tiếp sau khi bị ngắt kết nối. Thu trên laptop thì xem [notebook hướng dẫn chung](DATA_COLLECTION_GUIDE.ipynb).
 
 Notebook dùng để thu: [`scripts/colab/production_collection.ipynb`](../../scripts/colab/production_collection.ipynb).
 
-## 0 · Ai thu gì
+## 0 · Ai thu gì: không quan trọng, chỉ cần không trùng
 
-| Máy | Lô (mỗi lô ≤ 400 family) | Chỉ số plan |
-| --- | --- | --- |
-| `colab_tv1` | `colab_tv1_b001`, `b002`, `b003` (400 family/lô), `b004` (300) | 2001–2600, 4001–4900 |
-| `colab_tv2` | `colab_tv2_b001`, `b002`, `b003` (400 family/lô), `b004` (300) | 2601–3200, 4901–5800 |
+Mốc 5.000 train + 2.000 eval được chia thành **18 lô chung**, mỗi lô ≤ 400 family. Danh sách nằm trong `configs/dataset/collection_assignment_v2.json`.
 
-Một máy có thể dùng nhiều tài khoản Colab. Mỗi tài khoản nhận **các lô riêng**, ghi trong biến `batches`. Ví dụ với hai tài khoản của `colab_tv1`:
+| Lô | Chỉ số plan |
+| --- | --- |
+| `eval_b01` … `eval_b05` | 1–2000 (400 mỗi lô) |
+| `train_b01` … `train_b12` | 2001–6800 (400 mỗi lô) |
+| `train_b13` | 6801–7000 (200) |
 
-- Tài khoản A: `batches = ["colab_tv1_b001", "colab_tv1_b002"]`
-- Tài khoản B: `batches = ["colab_tv1_b003", "colab_tv1_b004"]`
+Lô không thuộc riêng tài khoản hay laptop nào. Hai cơ chế ngăn trùng:
 
-**Không bao giờ để hai tài khoản chạy cùng một lô.**
+1. **Claim.** Trước khi thu một lô, người thu ghi tệp `DynamuhSim/collection/claims/<lô>.json` chứa tên mình và thời hạn.
+   - Colab tự làm việc này: notebook tự nhận lô còn trống và gia hạn claim mỗi 5 phút.
+   - Notebook bỏ qua lô đã xong hoặc lô người khác đang giữ.
+   - Phiên bị ngắt quá 1 giờ thì claim hết hạn và người khác được nhận lại lô đó.
+   - Laptop tạo claim hạn 72 giờ trong `outbox/claims/`; người dùng laptop phải upload tệp đó lên Drive.
+2. **Store.** Kho chung trên Drive chỉ giữ **một** bản cho mỗi family. Bản thứ hai, kể cả do quên claim, bị từ chối (`refused_duplicates`) và không bao giờ tạo episode trùng.
+
+Mỗi tài khoản Colab chỉ cần một **tên người thu duy nhất** (`collector`, ví dụ `colab_an_1`, `colab_binh_1`). Tên này được ghi vào mọi episode.
 
 **Chọn runtime.** Việc thu chạy trên CPU, nên runtime nhiều nhân vật lý nhất là nhanh nhất:
 
@@ -29,7 +36,7 @@ Một máy có thể dùng nhiều tài khoản Colab. Mỗi tài khoản nhận
 
 Các con số trên là ước lượng. Sau 15–30 phút, notebook tự in tốc độ thật.
 
-**Quy tắc render:** mọi tài khoản của cùng một máy phải dùng cùng loại render. Store khóa runtime theo máy, nên sẽ từ chối nếu một máy trộn TPU/CPU (`osmesa`) với L4/T4 (`egl`). Cách chia đơn giản: `colab_tv1` chạy toàn TPU, `colab_tv2` chạy L4 hoặc T4. L4 và T4 trộn được với nhau.
+Các runtime khác nhau (TPU, L4, T4, CPU) dùng song song được. Mỗi episode ghi người thu và runtime của nó, gồm cả loại render.
 
 ## 1 · Người điều phối chuẩn bị (một lần cho mỗi commit)
 
@@ -51,16 +58,16 @@ Các con số trên là ước lượng. Sau 15–30 phút, notebook tự in t�
    ```
 
 4. **Chia sẻ** thư mục `DynamuhSim` cho từng tài khoản Colab với quyền **Người chỉnh sửa (Editor)**.
-5. **Thông báo** cho thành viên: commit đầy đủ 40 ký tự (`git rev-parse HEAD`), máy và các lô của từng tài khoản.
+5. **Thông báo** cho thành viên: commit đầy đủ 40 ký tự (`git rev-parse HEAD`). Mỗi tài khoản tự đặt tên `collector` duy nhất.
 
-**Dung lượng Drive.** Tệp do tài khoản nào tạo thì tính vào dung lượng của tài khoản đó, kể cả khi nằm trong thư mục được chia sẻ. Một tài khoản thu 2 lô train tạo ra khoảng 90–100 GB. Mỗi tài khoản cần gói Drive đủ chỗ (ví dụ 200 GB); nếu nhóm có Google Workspace thì dùng một Shared Drive.
+**Dung lượng Drive.** Tệp do tài khoản nào tạo thì tính vào dung lượng của tài khoản đó, kể cả khi nằm trong thư mục được chia sẻ. Mỗi lô 400 family chiếm khoảng 47–57 GB trên Drive. Mỗi tài khoản cần gói Drive đủ chỗ (ví dụ 200 GB); nếu nhóm có Google Workspace thì dùng một Shared Drive.
 
 ## 2 · Mỗi tài khoản Colab chuẩn bị (một lần)
 
 1. Mở link chia sẻ thư mục `DynamuhSim`, rồi chọn **Sắp xếp → Thêm lối tắt vào Drive → Drive của tôi**. Lối tắt phải nằm ngay trong "Drive của tôi" và tên đúng là `DynamuhSim`. Notebook đọc đường dẫn `/content/drive/MyDrive/DynamuhSim`.
 2. Kiểm dung lượng Drive còn trống (mục 1).
 3. Mở `DynamuhSim/notebooks/production_collection.ipynb` bằng **Google Colaboratory**, rồi chọn **Tệp → Lưu bản sao trong Drive**. Từ đây chỉ làm việc trên bản sao của mình, để giữ các biến riêng của tài khoản.
-4. Chọn **Thời gian chạy (Runtime) → Thay đổi loại thời gian chạy**: chọn TPU, L4 hoặc T4, và bật **High-RAM** nếu có. Nhớ quy tắc render ở mục 0.
+4. Chọn **Thời gian chạy (Runtime) → Thay đổi loại thời gian chạy**: chọn TPU, L4 hoặc T4, và bật **High-RAM** nếu có.
 
 ## 3 · Phiên đầu tiên: từ lúc kết nối tới lúc thu
 
@@ -69,9 +76,9 @@ Các con số trên là ước lượng. Sau 15–30 phút, notebook tự in t�
 
    ```python
    expected_commit = "<commit 40 ký tự người điều phối thông báo>"
-   machine = "colab_tv1"                              # hoặc "colab_tv2"
-   batches = ["colab_tv1_b001", "colab_tv1_b002"]      # lô của RIÊNG tài khoản này
-   account = "a"                                      # nhãn tài khoản (tên log)
+   collector = "colab_an_1"                           # tên DUY NHẤT của tài khoản này
+   only_batches = []                                  # [] = tự nhận lô còn trống
+   lease_hours = 1.0                                  # claim hết hạn sau 1 giờ không gia hạn
    setup = True                                       # mọi phiên mới
    run_preflight = True                               # chỉ phiên đầu của mỗi loại runtime
    workers = None                                     # tự chọn theo phần cứng
@@ -86,8 +93,8 @@ Các con số trên là ước lượng. Sau 15–30 phút, notebook tự in t�
    | Phần cứng | In vCPU, RAM, GPU, worker gợi ý, render | Ví dụ TPU: `vCPU 24 … worker gợi ý 11 \| render osmesa` | tức thì |
    | Tham số | Đặt biến | Không in gì | tức thì |
    | Cài đặt + preflight | Clone bundle, dựng môi trường, chạy preflight D19 | `dataset v1 inputs match the freeze record`, `runtime mujoco 4.0.0 …`, rồi `PASS_COLAB_FIXTURES` (hoặc `COLAB_FIXTURES_PASS_PARITY_PENDING`) | Cài 5–10 phút, preflight 5–10 phút |
-   | Kiểm tra | Commit, cây git sạch, SHA catalog/plan/assigned.json, bằng chứng preflight | In tên máy, tài khoản, worker, render, danh sách lô | < 1 phút |
-   | Dry-run | Số family còn phải thu của mỗi lô | `colab_tv1_b001 2001-2400: 400 family còn phải thu …` | 1–2 phút |
+   | Kiểm tra | Commit, cây git sạch, SHA catalog/plan/assigned.json, bằng chứng preflight | In tên người thu, worker, render, số lô có thể nhận | < 1 phút |
+   | Tình trạng lô | Claim hiện tại của từng lô | `train_b01  400 family \| CLAIMED bởi colab_binh_1 …` hoặc `trống` | < 1 phút |
    | **Thu** | Thu từng lô đã chọn | Mỗi 5 phút một dòng tiến độ (mục 4) | nhiều giờ |
 
 4. Preflight lưu bằng chứng lên `DynamuhSim/preflight-results/`. Các phiên sau dùng lại bằng chứng này, không cần chạy lại preflight.
@@ -97,7 +104,7 @@ Các con số trên là ước lượng. Sau 15–30 phút, notebook tự in t�
 Mỗi 5 phút notebook in một dòng như sau:
 
 ```text
-14:05 colab_tv1_b001: 37/400 trên Drive | 21.3 family/giờ | còn ~17.0 giờ | đĩa trống 180 GB
+14:05 train_b03: 37/400 trên Drive | 21.3 family/giờ | còn ~17.0 giờ | đĩa trống 180 GB
 ```
 
 - **`37/400 trên Drive`**: số family đã lưu an toàn trên Drive. Bản trên máy Colab của các family này đã được xóa để đĩa không đầy.
@@ -110,7 +117,7 @@ Giữ cho phiên sống:
 - Không chạy ô khác trong lúc ô thu đang chạy.
 - Theo dõi số đơn vị tính toán (compute units) còn lại trong mục **Tài nguyên**.
 
-Hết một lô, notebook verify toàn lô trên Drive, in `… COMPLETED trên Drive sau X giờ; lỗi: không` rồi tự chuyển sang lô tiếp theo trong `batches`.
+Hết một lô, notebook verify toàn lô trên Drive, in `… COMPLETED trên Drive sau X giờ; lỗi: không` đánh dấu claim `DONE`, rồi tự nhận lô kế tiếp còn trống.
 
 ## 5 · Khi bị ngắt kết nối
 
@@ -133,8 +140,8 @@ Khi không chắc thì cứ đặt `setup = True`; script cài sẽ bỏ qua ph�
 
 ## 6 · Thu tiếp sau khi bị ngắt
 
-1. Mở lại **bản sao notebook của bạn** và nhấn **Kết nối**. Chọn **cùng loại runtime** như trước (TPU vẫn là TPU), vì render phải khớp với máy.
-2. Ở ô tham số, giữ nguyên `expected_commit`, `machine`, `batches`, `account`, và đặt:
+1. Mở lại **bản sao notebook của bạn** và nhấn **Kết nối**. Có thể chọn runtime khác nếu runtime cũ hết.
+2. Ở ô tham số, giữ nguyên `expected_commit` và **cùng `collector`** (để giữ claim của bạn), rồi đặt:
 
    ```python
    setup = True
@@ -144,7 +151,7 @@ Khi không chắc thì cứ đặt `setup = True`; script cài sẽ bỏ qua ph�
 3. Chọn **Chạy tất cả**. Ô cài đặt in `dùng bằng chứng task_09_00e_….tar.gz PASS_…`.
 4. Ô thu bỏ qua lô đã xong (`… đã xong trên Drive`) và thu tiếp lô đang dở. Trước khi bắt đầu, nó kiểm checksum các family đã có trên Drive trong lô, nên lần chạy lại có thể mất vài phút trước dòng tiến độ đầu tiên.
 
-**Đổi loại runtime giữa chừng** (ví dụ TPU hết, muốn dùng L4) chỉ được làm nếu máy đó **chưa từng thu** bằng loại render kia. Nếu không, store sẽ báo `runtime fingerprint drift`. Gặp tình huống này thì báo người điều phối để đổi lô sang máy khác, đừng tự sửa.
+**Vắng quá `lease_hours` (1 giờ):** người khác có thể đã nhận lại lô bạn đang thu. Khi đó notebook báo `bỏ qua: held` cho lô đó và tự nhận lô khác. Các family bạn đã đẩy lên Drive vẫn được giữ.
 
 ## 7 · Xử lý sự cố
 
@@ -156,12 +163,13 @@ Khi không chắc thì cứ đặt `setup = True`; script cài sẽ bỏ qua ph�
 | `Thiếu bằng chứng Local …` | Chưa có tar trong `preflight-results/local/` | Báo người điều phối (mục 1.2) |
 | Preflight in `BLOCKED` kèm `exact parity … failed` | Khác biệt Local–Colab trên fixture (chỉ dùng để chẩn đoán) | Đặt `local_reference = ""` rồi chạy lại preflight để được `COLAB_FIXTURES_PASS_PARITY_PENDING`; gửi cả hai kết quả cho người điều phối |
 | `Chưa có preflight Colab đạt cho commit này` | Phiên đầu của commit hoặc runtime này | Đặt `run_preflight = True` rồi chạy lại |
-| `lô không thuộc colab_tvX` | Gõ sai tên lô hoặc tên máy | Sửa `batches`/`machine` |
-| `runtime fingerprint drift` | Trộn loại render trong một máy | Quay lại loại runtime cũ hoặc báo người điều phối |
-| `is assigned to …, not …` / `conflicting duplicate` | Sai `machine`, hoặc hai tài khoản chạy cùng lô | Dừng ngay, kiểm `machine`/`batches`, báo người điều phối |
+| `lô không tồn tại` | Gõ sai tên trong `only_batches` | Sửa `only_batches` hoặc để `[]` |
+| `collector: chữ thường, số, _` | Tên người thu không hợp lệ | Đặt tên như `colab_an_1` |
+| `bỏ qua: held bởi …` | Lô đang có người khác giữ | Bình thường; notebook tự sang lô khác |
+| `family đã có trên Drive (bản khác) nên bị từ chối` | Lô bị thu ở hai nơi (ví dụ laptop quên upload claim) | Không tạo trùng: store giữ bản đến trước. Báo người điều phối |
 | `collect lỗi (exit …)` hoặc `lô chưa đủ` | Một family lỗi | Không sửa gì; gửi đường dẫn log cho người điều phối |
 | Tốc độ thấp hơn nhiều so với bảng ở mục 0 | Runtime chậm hoặc bị chia tài nguyên | Gửi dòng tiến độ cho người điều phối |
 
 ## 8 · Người điều phối: ghép tar của laptop
 
-Laptop gửi `<lô>.tar` và `.tar.sha256` vào `DynamuhSim/uploads/`. Trong một phiên Colab bất kỳ đã qua bước kiểm tra, chạy ô **import-batch** cuối notebook. Ô này kiểm SHA-256 rồi ghép vào `DynamuhSim/collection/`; family trùng hoặc của máy khác bị từ chối. Sau khi ghép xong, báo laptop chạy `confirm-uploaded <lô>` để xóa bản local.
+Laptop gửi `<lô>.tar` và `.tar.sha256` vào `DynamuhSim/uploads/`, cùng tệp claim vào `DynamuhSim/collection/claims/`. Trong một phiên Colab bất kỳ đã qua bước kiểm tra, chạy ô **import-batch** cuối notebook. Ô này kiểm SHA-256 rồi ghép vào `DynamuhSim/collection/`; family đã có trên Drive với nội dung khác bị từ chối (`refused_duplicates`), phần còn lại vẫn được ghép. Sau khi ghép xong, báo laptop chạy `confirm-uploaded <lô>` để xóa bản local.

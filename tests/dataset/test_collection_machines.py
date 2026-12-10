@@ -1,4 +1,4 @@
-"""D19 revised (researcher 2026-12-09): machines, assignment, laptop batches and worker limits."""
+"""Collection milestone in shared batches (researcher 2026-12-10): any collector, no overlap."""
 
 import json
 import shutil
@@ -53,13 +53,7 @@ def plan(tmp_path):
     return CollectionPlan(path, catalog, None)
 
 
-CONFIG = {
-    "schema_version": 1, "assignment_id": "fixture", "train_size": 4, "batch_size": 2,
-    "eval_machine": "laptop_a",
-    "machines": {"laptop_a": {"platform": "local", "train_positions": []},
-                 "colab_b": {"platform": "colab", "train_positions": [[1, 2]]},
-                 "laptop_c": {"platform": "local", "train_positions": [[3, 4]]}},
-}
+CONFIG = {"schema_version": 2, "assignment_id": "fixture", "train_size": 4, "batch_size": 2}
 
 
 @pytest.fixture
@@ -83,59 +77,51 @@ def _archive(path, plan, family, machine, *, runtime="fixture", payload=b"episod
     return path
 
 
-def test_assignment_is_disjoint_covers_the_milestone_and_is_sealed(plan, assignment):
-    machines = assignment.data["machines"]
-    assert machines["laptop_a"]["ranges"] == [[1, 2]] and machines["laptop_a"]["evaluation"]
-    assert machines["colab_b"]["ranges"] == [[3, 4]] and machines["laptop_c"]["ranges"] == [[5, 6]]
-    assert [b["batch"] for b in machines["laptop_c"]["batches"]] == ["laptop_c_b001"]
-    assert assignment.machine_of(1) == "laptop_a" and assignment.machine_of(6) == "laptop_c"
-    overlap = json.loads(json.dumps(CONFIG))
-    overlap["machines"]["laptop_c"]["train_positions"] = [[2, 4]]
-    with pytest.raises(ValueError, match="assigned to both"):
-        build_assignment(plan, overlap)
-    gap = json.loads(json.dumps(CONFIG))
-    gap["machines"]["laptop_c"]["train_positions"] = [[3, 3]]
-    with pytest.raises(ValueError, match="exactly"):
-        build_assignment(plan, gap)
+def test_assignment_cuts_the_milestone_into_shared_sealed_batches(plan, assignment):
+    assert [(b["batch"], b["ranges"]) for b in assignment.batches] == [
+        ("eval_b01", [[1, 2]]), ("train_b01", [[3, 4]]), ("train_b02", [[5, 6]])]
+    assert assignment.batch_of(1) == "eval_b01" and assignment.batch_of(6) == "train_b02"
+    assert assignment.data["milestone"] == {"train_size": 4, "evaluation_families": 2, "families": 6}
+    assignment.check(plan.families)  # any collector may take any family of the milestone
+    small = Assignment(build_assignment(plan, {**CONFIG, "train_size": 2}), plan)
+    with pytest.raises(ValueError, match="outside the milestone"):
+        small.check(plan.families[4:])
     tampered = json.loads(json.dumps(assignment.data))
-    tampered["machines"]["laptop_c"]["ranges"] = [[4, 6]]
+    tampered["batches"][2]["ranges"] = [[4, 6]]
     with pytest.raises(ValueError, match="sealed"):
         Assignment(tampered, plan)
-    with pytest.raises(ValueError, match="not assigned to colab_b"):
-        assignment.check("colab_b", "colab", plan.families[4:])
-    with pytest.raises(ValueError, match="local machine"):
-        assignment.check("laptop_c", "colab", plan.families[4:])
 
 
-def test_store_takes_train_from_several_machines_and_refuses_duplicates(tmp_path, plan, assignment):
+def test_store_takes_any_collector_and_refuses_duplicates(tmp_path, plan, assignment):
     store = CollectionStore(tmp_path / "drive", plan)
     store.pin_assignment(assignment)
-    colab, laptop = plan.families[2], plan.families[4]  # both train, two platforms
-    store.publish(_archive(tmp_path / "a", plan, colab, "colab_b"), fingerprint("a"))
-    store.publish(_archive(tmp_path / "b", plan, laptop, "laptop_c"), fingerprint("b"))
-    assert store.status(colab.family_id)["state"] == store.status(laptop.family_id)["state"] == "COMPLETED"
-    with pytest.raises(ValueError, match="assigned to colab_b, not laptop_c"):
-        store.publish(_archive(tmp_path / "c", plan, colab, "laptop_c"), fingerprint("c"))
+    first, second = plan.families[2], plan.families[4]
+    store.publish(_archive(tmp_path / "a", plan, first, "colab_b"), fingerprint("a"))
+    store.publish(_archive(tmp_path / "b", plan, second, "laptop_c", runtime="other"), fingerprint("b"))
+    assert store.status(first.family_id)["state"] == store.status(second.family_id)["state"] == "COMPLETED"
     with pytest.raises(ValueError, match="conflicting duplicate"):
-        store.publish(_archive(tmp_path / "d", plan, colab, "colab_b", payload=b"other"), fingerprint("d"))
-    with pytest.raises(ValueError, match="runtime fingerprint drift"):
-        store.publish(_archive(tmp_path / "e", plan, plan.families[3], "colab_b", runtime="other"), fingerprint("e"))
+        store.publish(_archive(tmp_path / "c", plan, first, "laptop_c"), fingerprint("c"))
     other = Assignment(build_assignment(plan, {**CONFIG, "assignment_id": "other"}), plan)
     with pytest.raises(ValueError, match="another assignment"):
         store.pin_assignment(other)
+    small = CollectionStore(tmp_path / "small", plan)
+    small.pin_assignment(Assignment(build_assignment(plan, {**CONFIG, "train_size": 2}), plan))
+    with pytest.raises(ValueError, match="outside the pinned milestone"):
+        small.publish(_archive(tmp_path / "d", plan, second, "laptop_c"), fingerprint("d"))
 
 
 def test_pack_confirm_upload_and_import(tmp_path, plan, assignment):
     laptop = CollectionStore(tmp_path / "laptop", plan)
     laptop.pin_assignment(assignment)
-    batch = "laptop_c_b001"
+    batch = "train_b02"
     first, second = plan.families[4], plan.families[5]
     laptop.publish(_archive(tmp_path / "x", plan, first, "laptop_c"), fingerprint("x"))
     outbox = tmp_path / "outbox"
     with pytest.raises(ValueError, match="PENDING"):
         pack_batch(laptop, assignment, batch, outbox)
-    laptop.publish(_archive(tmp_path / "y", plan, second, "laptop_c"), fingerprint("y"))
+    laptop.publish(_archive(tmp_path / "y", plan, second, "laptop_d"), fingerprint("y"))  # two collectors
     packed = pack_batch(laptop, assignment, batch, outbox)
+    assert batch_state(laptop, batch)["machines"] == ["laptop_c", "laptop_d"]
     tar = outbox / f"{batch}.tar"
     assert packed["state"] == "PACKED" and file_sha256(tar) == packed["tar_sha256"]
     assert (outbox / f"{batch}.tar.sha256").read_text().split() == [packed["tar_sha256"], tar.name]
@@ -148,6 +134,11 @@ def test_pack_confirm_upload_and_import(tmp_path, plan, assignment):
     drive = CollectionStore(tmp_path / "drive", plan)
     assert import_batch(drive, uploads / tar.name, assignment=assignment)["merged"] == 2
     assert import_batch(drive, uploads / tar.name, assignment=assignment)["merged"] == 2  # idempotent
+    # A family Colab already holds with other content is refused; the rest of the tar still merges.
+    other = CollectionStore(tmp_path / "other_drive", plan)
+    other.publish(_archive(tmp_path / "z", plan, first, "colab_b", payload=b"colab copy"), fingerprint("z"))
+    imported = import_batch(other, uploads / tar.name, assignment=assignment)
+    assert (imported["merged"], imported["refused_duplicates"]) == (1, 1)
     with pytest.raises(ValueError, match="differs from the packed tar"):
         confirm_uploaded(laptop, batch, outbox, sha256="0" * 64)
     assert laptop.status(first.family_id)["state"] == "COMPLETED"
@@ -158,7 +149,7 @@ def test_pack_confirm_upload_and_import(tmp_path, plan, assignment):
     assert batch_state(laptop, batch)["state"] == "CONFIRMED"
     # A restart never collects an offloaded family again.
     args = SimpleNamespace(range=(5, 6), count=None, target_total=None, completed_from=None)
-    assert collect._select(args, plan.families, laptop) == []
+    assert collect._select(args, plan.families, laptop) == []  # never collected again
     assert collect._status(SimpleNamespace(range=(5, 6), deep=False), laptop, plan.families, verify=True)[
         "offloaded"] == [5, 6]
 

@@ -9,7 +9,7 @@
 | Phân bổ | Giữ nguyên của `p1-v7` (`allocation_id` = `plan_id` cũ `ddad8312…441`): cùng family, split, seed và thứ tự |
 | Ngưỡng đích | `experiments.goal_tolerance_m = 0,33154018`, `goal_strict_inequality = false`. Nguồn duy nhất là [p5_protocol_v1.yaml](../../../configs/evaluation/p5_protocol_v1.yaml), sha256 `7d2590c7…7e1` |
 | Trace compact | K = 48, M = 16, `sampling_policy_version` `top_k_lowest_cost_plus_uniform_random_v2` |
-| Phân công máy | [collection_assignment_v1.json](../../../configs/dataset/collection_assignment_v1.json), `assignment_sha256` `e492005d95589025db385263098d9368a004eb1a95a3971bed1df9562e784fc8` |
+| Kho lô (sửa 2026-12-10) | [collection_assignment_v2.json](../../../configs/dataset/collection_assignment_v2.json), 18 lô chung (`eval_b01`…`eval_b05`, `train_b01`…`train_b13`), `assignment_sha256` `435eba85a21b1c8e84060b7eb9184062f75a2ec4397c21afceff4832857912fd`. Bản v1 (gán máy cố định) bị thay |
 | Bản ghi đóng băng | [dataset_v1_freeze.json](../../../configs/dataset/dataset_v1_freeze.json) |
 
 ## 1 · Thay đổi
@@ -20,19 +20,21 @@
 - Không sửa `collection_runtime.py` và `native_reset.py`: MANIFEST của catalog `p1/v5` ghim SHA của hai tệp này, nên sửa vào thì catalog không còn nạp được.
 - `plan build --generator p1-v7` vẫn dựng lại được plan cũ để kiểm toán.
 
-**D19 nhiều máy.**
-- [collection_assignment.py](../../../src/narrow_nav/dataset/collection_assignment.py) và [collection_assignment_v1.yaml](../../../configs/dataset/collection_assignment_v1.yaml) ánh xạ vị trí train sang chỉ số plan. Bộ dựng kiểm các máy rời nhau và phủ đúng 5.000 train + 2.000 eval, chia lô 400, rồi niêm phong bằng fingerprint.
-- Mỗi episode ghi `machine_id`.
-- Store ([collection_store.py](../../../src/narrow_nav/dataset/collection_store.py)):
-  - Ghim một `assigned.json`; từ chối family của máy khác và family trùng nội dung khác.
-  - Khóa runtime theo máy, không khóa split theo nền tảng.
-  - Episode không có `machine_id` (pilot cũ) giữ quy tắc cũ.
+**Thu nhiều nơi, không trùng (sửa 2026-12-10, thay bản gán máy của 2026-12-09).**
+- Ai thu lô nào không quan trọng. [collection_assignment.py](../../../src/narrow_nav/dataset/collection_assignment.py) và [collection_assignment_v2.yaml](../../../configs/dataset/collection_assignment_v2.yaml) chia mốc 5k train + 2.000 eval thành 18 lô chung ≤ 400 family, phủ mỗi family đúng một lần, rồi niêm phong bằng fingerprint.
+- Mỗi episode ghi tên người thu (`machine_id`, đặt bằng `--machine`) cùng runtime của nó.
+- **Không trùng episode:** store ([collection_store.py](../../../src/narrow_nav/dataset/collection_store.py)) ghim một `assigned.json`, chỉ nhận family thuộc mốc, và giữ đúng một bản COMPLETED cho mỗi family. Bản thứ hai có nội dung khác bị từ chối và ghi vào `conflicts/`. `merge` và `import-batch` bỏ qua family bị từ chối và ghép tiếp phần còn lại (`refused_duplicates`).
+- **Không thu trùng công:** `claim_batch` ([collection_batches.py](../../../src/narrow_nav/dataset/collection_batches.py), lệnh `collect claim`) ghi `collection/claims/<lô>.json` kèm người giữ và hạn.
+  - Colab tự nhận lô trống, gia hạn mỗi 5 phút (hạn 1 giờ) và đọc lại sau 20 giây để phát hiện tranh chấp.
+  - Laptop đặt claim hạn 72 giờ và upload tệp claim lên Drive.
+  - Claim hết hạn thì người khác được nhận lại; claim `DONE` không bao giờ bị nhận lại.
+- Bỏ khóa runtime theo máy và bỏ ràng buộc eval chỉ thu ở laptop TV1. Episode không có `machine_id` (pilot cũ) giữ quy tắc cũ.
 
 **CLI** ([collect.py](../../../scripts/dataset/collect.py)):
 - `--workers` tối đa 12 (Local) / 11 (Colab).
-- Production bắt buộc có `--machine` và `--assignment`.
+- Production bắt buộc có `--machine` (tên người thu) và `--assignment` (mốc).
 - `verify`, `status` và `merge` nhận `--range`, nên mỗi checkpoint chỉ đọc lô vừa thu.
-- Lệnh mới: `assign`, `pack`, `confirm-uploaded`, `import-batch`, `drop-merged`, cùng tùy chọn `--min-free-gb`. `drop-merged` (bổ sung 2026-12-10) chỉ xóa bản local của family đã COMPLETED trên store Drive với cùng nội dung, sau khi băm lại bản trên Drive.
+- Lệnh mới: `assign`, `pack`, `confirm-uploaded`, `import-batch`, `drop-merged`, `claim`, cùng tùy chọn `--min-free-gb`. `drop-merged` (bổ sung 2026-12-10) chỉ xóa bản local của family đã COMPLETED trên store Drive với cùng nội dung, sau khi băm lại bản trên Drive.
 
 **Lưu trữ laptop** ([collection_batches.py](../../../src/narrow_nav/dataset/collection_batches.py), [run_machine.py](../../../scripts/dataset/run_machine.py)):
 - Thu từng lô 400 family. Mỗi lô xong được verify đúng các chỉ số của lô, đóng gói thành `runs/collection/outbox/<lô>.tar` kèm `.tar.sha256`, đọc lại để kiểm, rồi thu tiếp lô sau ngay.
@@ -44,7 +46,7 @@
 **Q6, shapely.** Pin 2.2.0 thống nhất ở preflight D19, notebook và bootstrap Colab, theo `pyproject.toml`/`uv.lock`.
 
 **Colab.** [production_collection.ipynb](../../../scripts/colab/production_collection.ipynb), sửa lại 2026-12-10 để thu bằng nhiều tài khoản:
-- Biến `machine` (`colab_tv1`/`colab_tv2`) và `batches` (mỗi tài khoản một danh sách lô riêng của máy).
+- Biến `collector` (tên duy nhất mỗi tài khoản) và `only_batches` (mặc định `[]`: tự nhận lô trống qua claim).
 - Ô phần cứng in vCPU, RAM, GPU và số worker gợi ý (tối đa 11).
 - Mỗi lô do một tiến trình nền thu bằng đủ worker. Cứ 5 phút, notebook merge các family đã xong lên Drive, chạy `drop-merged` để dọn đĩa local, và in tốc độ (family/giờ) cùng thời gian còn lại của lô. Hết lô thì verify toàn lô một lần.
 - Ô `import-batch` cho tar của laptop.
@@ -63,7 +65,7 @@ Bundle ([make_bundle.sh](../../../scripts/colab/make_bundle.sh), [setup_runtime.
 | Reset native, family `p1-v8` | 12.000/12.000 đạt, collider `articulated`, 17,6 phút (10 worker), `records_sha256` `1a85b87e…c261` |
 | Reset native, case | 1.841/1.841 case, 17.024 lần reset, 0 lỗi, 22,6 phút. `sources_key` `609f6de5…a8ac` trùng cổng family |
 | K sau khi bỏ tick từ lần đầu d ≤ ε_g | K_rule 37 → K = 40 (bootstrap 200/200). Researcher giữ K = 48: ở K = 48, 99,8% số tick giữ ≥ 99% trọng số (`runs/p1v8/k_recheck/k_recheck.json`) |
-| Phân công | Train vị trí 1–5.000 = chỉ số 2001–7000, liên tục; eval = 1–2000, chỉ trên `laptop_tv1`. 7.000 family, 0 chồng lấn. Lô: `laptop_tv1` 5 × 400; `laptop_tv2` 5 × 400; mỗi Colab 400/400/400/300 |
+| Kho lô (v2, 2026-12-10) | 18 lô: `eval_b01`…`eval_b05` = chỉ số 1–2000; `train_b01`…`train_b13` = 2001–7000 (train vị trí 1–5.000, liên tục). 7.000 family, mỗi family đúng một lô. v1 (gán máy, 2026-12-09) bị thay |
 | Smoke `p1-v8`, 8 family, pha pilot | Bảng dưới. `verify --deep` 8/8 COMPLETED, 0 lỗi |
 | pytest toàn bộ + ruff | Mục 3 |
 
@@ -86,7 +88,7 @@ Các ca từng TIMEOUT sát đích giờ kết thúc `goal_reached` đúng tại
 
 - **Test mới:**
   - `tests/unit/test_goal_termination.py`: engine và P5 cho cùng kết quả ngay dưới, đúng bằng và ngay trên ε_g; runtime 0,1 m bị từ chối.
-  - `tests/dataset/test_collection_machines.py`: phân công rời nhau, phủ đủ, có niêm phong; train từ nhiều máy; từ chối family trùng hoặc family của máy khác; khóa runtime theo máy; vòng `pack` → `import-batch` → `confirm-uploaded` (SHA sai thì không xóa, sau khi xác nhận thì family thành OFFLOADED và không bị thu lại); `verify --range`; giới hạn 12/11 worker; tạm dừng khi ổ thấp; pin shapely thống nhất.
+  - `tests/dataset/test_collection_machines.py` (sửa 2026-12-10 theo kho lô chung, không chạy lại theo yêu cầu): kho lô phủ đủ, có niêm phong; mọi người thu; từ chối family trùng hoặc ngoài mốc; vòng `pack` → `import-batch` → `confirm-uploaded` (SHA sai thì không xóa, sau khi xác nhận thì family thành OFFLOADED và không bị thu lại); `verify --range`; giới hạn 12/11 worker; tạm dừng khi ổ thấp; pin shapely thống nhất.
 - **Test cập nhật:**
   - `tests/dataset/test_dataset_v1_release.py`: `p1-v8`; ngưỡng P5 ở mọi bản ghi; `p1-v8` giữ phân bổ của `p1-v7`; `assigned.json` khớp quyết định và bản đóng băng; cổng reset `p1-v8`. Kết quả: 11 passed.
   - `tests/dataset/test_collection_pipeline.py`: store giả thêm `offloaded`.
@@ -95,7 +97,7 @@ Các ca từng TIMEOUT sát đích giờ kết thúc `goal_reached` đúng tại
 ## 4 · Giới hạn
 
 - **36 case nhãn `feasibility_class: UNKNOWN` cũ (Q5).** Catalog v1 không đổi. 399 family mang nhãn này dù `solvability = WITNESS`, và nhãn đi vào `scene_feasibility_status` của P5 ([TASK 09.13, giới hạn](TASK_09_13_REPORT.md#13-giới-hạn)).
-- **Colab chưa nghiệm thu D19-EXEC.** `colab_tv1`/`colab_tv2` phải chạy preflight Colab (`run_preflight = True`) và có bằng chứng `PASS_COLAB_FIXTURES` trước khi thu: CLI từ chối Colab khi không có bằng chứng này.
+- **Colab chưa nghiệm thu D19-EXEC.** Mỗi loại runtime Colab phải chạy preflight Colab (`run_preflight = True`) và có bằng chứng `PASS_COLAB_FIXTURES` trước khi thu: CLI từ chối Colab khi không có bằng chứng này.
 - **Dung lượng một lô.**
   - 400 family ≈ 57 GiB với eval (trace full) hoặc ≈ 47 GiB với train compact, theo số đo pilot trước khi sửa ngưỡng; số thật sẽ nhỏ hơn vì episode sát đích ngắn lại.
   - Lúc đóng gói, store và tar cùng tồn tại, nên cần ~2 lần dung lượng lô. Với ~134 GB trống, sau lô đầu ổ còn khoảng 15–25 GB và việc thu sẽ chờ upload.
@@ -105,10 +107,10 @@ Các ca từng TIMEOUT sát đích giờ kết thúc `goal_reached` đúng tại
   - OSMesa chậm hơn 4–10%.
   - Depth lệch tối đa 1 mm do làm tròn.
   - Sai lệch đó đổi quyết định MPPI từ tick 55. Episode vẫn đến đích ở cùng tick 172, vị trí cuối lệch ~2 mm.
-  - Vì vậy một episode chỉ tái lập được từng bit trên cùng loại render. `runtime_sha256` ghi loại render, và store khóa runtime theo máy, nên mọi tài khoản của một máy phải dùng cùng loại render.
+  - Vì vậy một episode chỉ tái lập được từng bit trên cùng loại render. `runtime_sha256` ghi loại render cho từng episode; các runtime khác nhau trộn được (không khóa runtime theo máy từ 2026-12-10).
   - Dữ liệu train sẽ gồm episode render bằng Intel Iris (laptop), NVIDIA EGL (L4/T4) và llvmpipe (TPU/CPU).
 - **Phần chưa kiểm được trên máy này.** `import-batch` trên Drive mount và `confirm-uploaded --drive-copy` mới được test trên đĩa local, chưa chạy với Google Drive thật.
 
 ## 5 · Tệp và lệnh
 
-Dựng lại plan: `python -m scripts.dataset.plan build --catalog data/catalogs/p1/v5/catalog.json --size 24000 --generator p1-v8 --output <path>`. Phân công: `python -m scripts.dataset.collect assign --catalog … --plan <p1-v8> --output <bất kỳ> --config configs/dataset/collection_assignment_v1.yaml --assignment <assigned.json>`. Bằng chứng trong `runs/p1v8/`: các lần dựng plan, `reset/` (cổng family và case), `k_recheck/`, `smoke/` (store, `compare.json`, `verify_deep.json`), `pytest/`.
+Dựng lại plan: `python -m scripts.dataset.plan build --catalog data/catalogs/p1/v5/catalog.json --size 24000 --generator p1-v8 --output <path>`. Phân công: `python -m scripts.dataset.collect assign --catalog … --plan <p1-v8> --output <bất kỳ> --config configs/dataset/collection_assignment_v2.yaml --assignment <assigned.json>`. Bằng chứng trong `runs/p1v8/`: các lần dựng plan, `reset/` (cổng family và case), `k_recheck/`, `smoke/` (store, `compare.json`, `verify_deep.json`), `pytest/`.

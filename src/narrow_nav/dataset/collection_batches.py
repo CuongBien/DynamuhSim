@@ -1,6 +1,7 @@
-"""Laptop batches for manual upload (researcher decision 2026-12-09, no rclone).
+"""Batches: claims, laptop packs for manual upload, merge helpers (researcher 2026-12-09/10).
 
-A laptop collects its assigned families batch by batch. ``pack_batch`` verifies every family of
+Any collector may take any batch of the milestone; ``claim_batch`` keeps two collectors off the
+same batch with a time-limited claim file. A laptop collects its claimed batches one by one. ``pack_batch`` verifies every family of
 a finished batch, writes ``<outbox>/<batch>.tar`` (the store layout of the batch's shards plus
 ``batch.json``) and ``<batch>.tar.sha256``, reads the tar back and records the batch as PACKED;
 collection continues with the next batch at once. The researcher uploads the tar to Drive by
@@ -54,19 +55,18 @@ def pack_batch(store: CollectionStore, assignment, batch: str, outbox: Path) -> 
         if state is not None:
             return state
         indices = assignment.batch_indices(batch)
-        machine = assignment.machine_of(indices[0])
         members = []
         for index in indices:
             family = store.plan.families[index - 1]
             descriptor = store.completed(family.family_id, verify=True)
             if descriptor is None:
                 raise ValueError(f"batch {batch}: plan index {index} is {store.status(family.family_id)['state']}")
-            if descriptor["metadata"].get("machine_id") != machine:
-                raise ValueError(f"batch {batch}: plan index {index} was not collected by {machine}")
             members.append({"index": index, "family_id": family.family_id, "split": family.split,
                             "attempt_id": descriptor["attempt_id"],
-                            "content_sha256": descriptor["content_sha256"]})
-        manifest = {"schema_version": BATCH_SCHEMA_VERSION, "batch": batch, "machine_id": machine,
+                            "content_sha256": descriptor["content_sha256"],
+                            "machine_id": descriptor["metadata"].get("machine_id")})
+        machines = sorted({str(m["machine_id"]) for m in members})
+        manifest = {"schema_version": BATCH_SCHEMA_VERSION, "batch": batch, "machines": machines,
                     "scope": store.plan.scope, "assignment_sha256": assignment.sha256,
                     "families": len(members), "members": members}
         manifest["batch_sha256"] = fingerprint(manifest)
@@ -146,11 +146,13 @@ def import_batch(store: CollectionStore, tar_path: Path, *, assignment=None) -> 
         if assignment is not None and manifest["assignment_sha256"] != assignment.sha256:
             raise ValueError(f"{tar_path.name}: batch was packed under another assignment")
         source = CollectionStore(staging, store.plan)
-        merged = store.merge(source)
+        refused: list[str] = []
+        merged = store.merge(source, refused=refused)
         expected = sorted(m["family_id"] for m in manifest["members"])
-        if sorted(merged) != expected:
-            raise ValueError(f"{tar_path.name}: merged {len(merged)} of {len(expected)} families")
-        return {"batch": manifest["batch"], "machine_id": manifest["machine_id"], "merged": len(merged)}
+        if sorted(merged + refused) != expected:
+            raise ValueError(f"{tar_path.name}: merged {len(merged)} + refused {len(refused)} of {len(expected)} families")
+        return {"batch": manifest["batch"], "machines": manifest["machines"], "merged": len(merged),
+                "refused_duplicates": len(refused)}
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -179,3 +181,44 @@ def drop_merged(durable: CollectionStore, local: CollectionStore, index_range: t
         })
         dropped.append(family.index)
     return {"dropped": dropped, "kept_not_on_durable": kept}
+
+
+CLAIM_SCHEMA_VERSION = 1
+
+
+def claim_batch(claims_dir: Path, batch: str, holder: str, *, lease_hours: float, done: bool = False,
+                settle_s: float = 0.0) -> dict[str, Any]:
+    """Take, renew or finish the claim of one batch (researcher 2026-12-10).
+
+    A claim is ``<claims_dir>/<batch>.json`` with its holder and a lease. The holder renews it (a
+    Colab session every checkpoint); another collector may take it over only after the lease
+    expired without renewal; a DONE claim is never taken. ``settle_s`` re-reads the file after
+    writing so that two collectors writing at the same moment on Drive see one winner. Claims
+    only avoid duplicate work: a store keeps one COMPLETED copy of a family whatever happens."""
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    path = claims_dir / f"{batch}.json"
+    now = time.time()
+    current = read_json(path) if path.is_file() else None
+    if current is not None:
+        if current["state"] == "DONE":
+            return {"claimed": False, "reason": "done", **current}
+        live = now < current["renewed_at"] + current["lease_hours"] * 3600
+        if current["holder"] != holder and live:
+            return {"claimed": False, "reason": "held", **current}
+    mine = current is not None and current["holder"] == holder
+    record = {
+        "schema_version": CLAIM_SCHEMA_VERSION, "batch": batch, "holder": holder,
+        "lease_hours": float(lease_hours), "state": "DONE" if done else "CLAIMED",
+        "claimed_at": current["claimed_at"] if mine else now, "renewed_at": now,
+        "claimed_at_text": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(current["claimed_at"] if mine else now)),
+        "renewed_at_text": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
+    }
+    if current is not None and not mine:
+        record["taken_over_from"] = current["holder"]
+    _durable_json(path, record)
+    if settle_s:
+        time.sleep(settle_s)
+        record = read_json(path)
+        if record["holder"] != holder:
+            return {"claimed": False, "reason": "lost_race", **record}
+    return {"claimed": True, **record}

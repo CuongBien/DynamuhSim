@@ -5,7 +5,7 @@
   its H1-H3 cooperation block; the collector check accepts each one.
 * Every p1-v8 record ends an episode with the P5 goal test (epsilon_g, d <= epsilon_g), from one
   source; p1-v8 keeps the p1-v7 families, splits and seeds.
-* The machine assignment of the 5k + 2,000 milestone matches the researcher decision.
+* The 5k + 2,000 milestone is cut into shared batches covering every family once.
 * Excluded cases (native reset failures) receive 0 families and have a replacement.
 * Splits, caps, NC share, nested training prefixes and the IN/SFM held-out axes hold.
 """
@@ -167,8 +167,8 @@ def test_p1_v8_keeps_the_p1_v7_families_splits_and_seeds(catalog, plan, records)
     assert set(changed) == {"generator_version", "config_sha256", "execution_key", "resolved_runtime_config"}
 
 
-def test_machine_assignment_matches_the_researcher_decision(catalog, plan):
-    """D19 revised (2026-12-09): disjoint ranges per machine, eval only on laptop_tv1."""
+def test_milestone_batches_match_the_freeze_record(catalog, plan):
+    """Researcher 2026-12-10: 18 shared batches, any collector; every family once."""
     from types import SimpleNamespace
 
     freeze = json.loads((ROOT / "configs/dataset/dataset_v1_freeze.json").read_bytes())
@@ -179,14 +179,14 @@ def test_machine_assignment_matches_the_researcher_decision(catalog, plan):
                 for i, f in enumerate(plan.allocation.families)]
     fake = SimpleNamespace(families=families, header=plan.header(24_000), scope={
         "plan_id": plan.plan_id, "plan_sha256": freeze["plan"]["snapshot_sha256"], "catalog_sha256": plan.catalog_sha256})
-    config = load_assignment_config(ROOT / freeze["assignment"]["config"])
-    assert build_assignment(fake, config) == sealed
-    ranges = {name: machine["ranges"] for name, machine in sealed["machines"].items()}
-    assert ranges == {"laptop_tv1": [[1, 2000]], "colab_tv1": [[2001, 2600], [4001, 4900]],
-                      "colab_tv2": [[2601, 3200], [4901, 5800]], "laptop_tv2": [[3201, 4000], [5801, 7000]]}
-    assert sealed["machines"]["laptop_tv1"]["split_counts"] == {"train": 0, "val_id": 500, "test_id": 500, "test_ood": 1000}
-    assert sum(m["split_counts"]["train"] for m in sealed["machines"].values()) == 5_000
-    assert all(b["families"] <= 400 for m in sealed["machines"].values() for b in m["batches"])
+    assert build_assignment(fake, load_assignment_config(ROOT / freeze["assignment"]["config"])) == sealed
+    ranges = {b["batch"]: b["ranges"] for b in sealed["batches"]}
+    assert [n for n in ranges if n.startswith("eval")] == [f"eval_b{i:02d}" for i in range(1, 6)]
+    assert [n for n in ranges if n.startswith("train")] == [f"train_b{i:02d}" for i in range(1, 14)]
+    assert ranges["eval_b01"] == [[1, 400]] and ranges["train_b01"] == [[2001, 2400]] and ranges["train_b13"] == [[6801, 7000]]
+    covered = [i for b in sealed["batches"] for f, l in b["ranges"] for i in range(f, l + 1)]
+    assert sorted(covered) == list(range(1, 7001)) and len(covered) == len(set(covered)) == 7_000
+    assert all(b["families"] <= 400 for b in sealed["batches"])
     assert [f.split for f in families[2000:7000]] == ["train"] * 5000
 
 

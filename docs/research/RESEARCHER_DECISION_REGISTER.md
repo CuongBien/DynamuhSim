@@ -238,7 +238,7 @@ Quyết định researcher sau pilot 09.13 ([báo cáo pilot](../reports/dataset
 - **Q7:** chấp nhận ba test D11 đã sửa theo K đã chốt.
 - **D19-PARITY sửa** (thay bản chốt 2026-12-08):
   - Train được thu trên nhiều máy: laptop TV1, laptop TV2, Colab TV1, Colab TV2.
-  - Ràng buộc duy nhất là mỗi máy một đoạn chỉ số rời nhau, ghi trong [assigned.json](../../configs/dataset/collection_assignment_v1.json) (cấu hình: [collection_assignment_v1.yaml](../../configs/dataset/collection_assignment_v1.yaml)).
+  - Ràng buộc duy nhất là mỗi máy một đoạn chỉ số rời nhau, ghi trong `assigned.json` (v1, thay bằng v2 ngày 2026-12-10) (cấu hình: `collection_assignment_v1.yaml` (v1, thay bằng v2 ngày 2026-12-10)).
   - Mỗi episode ghi `machine_id`. Store từ chối family trùng hoặc family của máy khác.
   - Eval (`val_id`, `test_id`, `test_ood`) chỉ thu trên laptop TV1.
   - Mốc 5k train + 2.000 eval:
@@ -249,6 +249,12 @@ Quyết định researcher sau pilot 09.13 ([báo cáo pilot](../reports/dataset
     | Colab TV1 | Train 1–600, 2001–2900 | 2001–2600, 4001–4900 |
     | Colab TV2 | Train 601–1200, 2901–3800 | 2601–3200, 4901–5800 |
     | Laptop TV2 | Train 1201–2000, 3801–5000 | 3201–4000, 5801–7000 |
+- **D19 sửa lần 2 · 2026-12-10 (thay phần gán máy ở trên):**
+  - Ai thu lô nào không quan trọng; chỉ cần episode không trùng.
+  - Mốc 5k + 2.000 eval được chia thành 18 lô chung ([collection_assignment_v2.json](../../configs/dataset/collection_assignment_v2.json)). Mọi người thu được nhận bất kỳ lô nào qua claim có hạn trong `MyDrive/DynamuhSim/collection/claims/`: Colab hạn 1 giờ, tự gia hạn; laptop hạn 72 giờ, upload tệp claim.
+  - Store giữ một bản COMPLETED cho mỗi family và từ chối bản thứ hai.
+  - Mỗi episode ghi tên người thu và runtime.
+  - Bỏ ràng buộc eval chỉ ở laptop TV1, bỏ khóa runtime theo máy.
 - **Lưu trữ (không dùng rclone):**
   - Laptop thu theo lô 400 family. Mỗi lô xong được đóng gói thành `runs/collection/outbox/<lô>.tar` kèm `.sha256`, rồi thu tiếp lô sau.
   - Researcher tự upload tệp tar lên Drive.

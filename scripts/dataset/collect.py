@@ -18,9 +18,11 @@ from uuid import uuid4
 from narrow_nav.dataset.collection_assignment import (
     Assignment,
     build_assignment,
+    check_collector,
     load_assignment_config,
 )
 from narrow_nav.dataset.collection_batches import (
+    claim_batch,
     confirm_uploaded,
     drop_merged,
     import_batch,
@@ -202,14 +204,15 @@ def _collect(args, plan, store, scope):
     if not 1 <= args.workers <= MAX_WORKERS[args.platform]:
         raise ValueError(f"{args.platform} collection uses 1-{MAX_WORKERS[args.platform]} workers")
     if args.phase == "production" and not (args.machine and args.assignment):
-        raise ValueError("production collection needs --machine and --assignment (D19, 2026-12-09)")
+        raise ValueError("production collection needs --machine (collector name) and --assignment")
     if bool(args.machine) != bool(args.assignment) or (args.assignment and args.reservation):
         raise ValueError("use --machine with --assignment, or a legacy --reservation")
     selected = _select(args, scope, store)
     assignment = None
     if args.assignment:
+        check_collector(args.machine)
         assignment = Assignment.read(args.assignment, plan)
-        assignment.check(args.machine, args.platform, selected)
+        assignment.check(selected)
     elif args.reservation:
         _reservation(args.reservation, plan, args.platform, selected)
     elif args.platform == "colab" and not args.single_writer:
@@ -295,7 +298,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
     for command in ("collect", "status", "verify", "merge", "reserve", "snapshot", "trace-index",
-                    "assign", "pack", "confirm-uploaded", "import-batch", "drop-merged"):
+                    "assign", "pack", "confirm-uploaded", "import-batch", "drop-merged", "claim"):
         sub = actions.add_parser(command)
         sub.add_argument("--catalog", type=Path, required=True)
         sub.add_argument("--plan", type=Path, required=True)
@@ -315,7 +318,7 @@ def main(argv=None):
             sub.add_argument("--single-writer", action="store_true")
             sub.add_argument("--runtime-proof", type=Path)
             sub.add_argument("--workers", type=int, default=1, choices=range(1, max(MAX_WORKERS.values()) + 1))
-            sub.add_argument("--machine", help="machine ID of assigned.json (D19, 2026-12-09)")
+            sub.add_argument("--machine", help="collector name recorded in every episode (e.g. colab_an_1)")
             sub.add_argument("--assignment", type=Path, help="sealed assigned.json")
             sub.add_argument("--min-free-gb", type=float, default=0.0,
                              help="pause new families while the output disk has less free space")
@@ -340,6 +343,14 @@ def main(argv=None):
                 sub.add_argument("--sha256", required=True,
                                  help="SHA-256 of the uploaded tar (from its .sha256 file)")
                 sub.add_argument("--drive-copy", type=Path, help="optional local path of the uploaded copy")
+        elif command == "claim":
+            sub.add_argument("batch")
+            sub.add_argument("--assignment", type=Path, required=True)
+            sub.add_argument("--claims", type=Path, required=True, help="claims directory, e.g. <Drive>/collection/claims")
+            sub.add_argument("--holder", required=True, help="collector name")
+            sub.add_argument("--lease-hours", type=float, required=True)
+            sub.add_argument("--settle-s", type=float, default=0.0)
+            sub.add_argument("--done", action="store_true", help="mark the batch finished")
         elif command == "drop-merged":
             sub.add_argument("--source", type=Path, required=True, help="local store whose merged shards are removed")
             sub.add_argument("--range", type=_inclusive_range, required=True)
@@ -373,7 +384,9 @@ def main(argv=None):
         elif args.command == "merge":
             if args.source.resolve() == args.output.resolve():
                 raise ValueError("source and destination stores must differ")
-            result = {"merged": store.merge(CollectionStore(args.source, plan), index_range=args.range)}
+            refused = []
+            merged = store.merge(CollectionStore(args.source, plan), index_range=args.range, refused=refused)
+            result = {"merged": merged, "refused_duplicates": refused}
         elif args.command == "assign":
             sealed = build_assignment(plan, load_assignment_config(args.config))
             args.assignment.parent.mkdir(parents=True, exist_ok=True)
@@ -381,8 +394,8 @@ def main(argv=None):
                 json.dump(sealed, stream, sort_keys=True, indent=1)
                 stream.write("\n")
             result = {"assignment": str(args.assignment), "assignment_sha256": sealed["assignment_sha256"],
-                      "machines": {name: {k: m[k] for k in ("platform", "families", "split_counts", "ranges")}
-                                   | {"batches": len(m["batches"])} for name, m in sealed["machines"].items()}}
+                      "milestone": sealed["milestone"],
+                      "batches": {b["batch"]: {"families": b["families"], "ranges": b["ranges"]} for b in sealed["batches"]}}
         elif args.command == "pack":
             record = pack_batch(store, Assignment.read(args.assignment, plan), args.batch, args.outbox)
             result = {k: record[k] for k in ("batch", "state", "families", "tar", "tar_sha256", "tar_bytes")}
@@ -390,6 +403,10 @@ def main(argv=None):
             Assignment.read(args.assignment, plan).batch(args.batch)
             record = confirm_uploaded(store, args.batch, args.outbox, sha256=args.sha256, drive_copy=args.drive_copy)
             result = {k: record.get(k) for k in ("batch", "state", "families", "tar_sha256", "confirmed_at")}
+        elif args.command == "claim":
+            Assignment.read(args.assignment, plan).batch(args.batch)
+            result = claim_batch(args.claims, args.batch, check_collector(args.holder),
+                                 lease_hours=args.lease_hours, done=args.done, settle_s=args.settle_s)
         elif args.command == "drop-merged":
             if args.source.resolve() == args.output.resolve():
                 raise ValueError("source and destination stores must differ")

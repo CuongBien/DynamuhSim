@@ -1,0 +1,11 @@
+schema_version: 2
+# Researcher 2026-12-10: who collects what does not matter, only that episodes never overlap.
+# The milestone (every evaluation family + the first 5,000 train families of plan p1-v8, in the
+# plan's nested train order) is cut into batches of at most 400 families: eval_b01..eval_b05 and
+# train_b01..train_b13. Any collector (laptop or Colab account) takes any free batch through a
+# time-limited claim in MyDrive/DynamuhSim/collection/claims/; the store keeps one COMPLETED copy
+# per family and refuses a second one. `python -m scripts.dataset.collect assign` seals assigned.json.
+# Supersedes collection_assignment_v1 (fixed machine ranges, 2026-12-09).
+assignment_id: dataset_v1_p1v8_train5k_eval2k_pool_v2
+train_size: 5000
+batch_size: 400

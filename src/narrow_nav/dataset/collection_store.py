@@ -111,7 +111,7 @@ class CollectionStore:
             _durable_json(position, {**current, split: runtime_sha256})
 
     def pin_assignment(self, assignment) -> None:
-        """D19 (2026-12-09): a store accepts episodes of one sealed machine assignment."""
+        """A store accepts episodes of one sealed milestone (assigned.json, 2026-12-10)."""
         with lock(self.path / "locks/coordinator.lock"):
             position = self.path / "assignment.json"
             if position.is_file():
@@ -121,15 +121,15 @@ class CollectionStore:
                 self.path.mkdir(parents=True, exist_ok=True)
                 _durable_json(position, assignment.data, exclusive=True)
 
-    def _assigned_machine(self, family_id):
+    def _check_milestone(self, family_id):
         position = self.path / "assignment.json"
         if not position.is_file():
-            return None
+            return
         index = self.plan.by_family[family_id].index
-        for name, machine in read_json(position)["machines"].items():
-            if any(first <= index <= last for first, last in machine["ranges"]):
-                return name
-        raise ValueError(f"plan index {index} is outside the pinned assignment")
+        for batch in read_json(position)["batches"]:
+            if any(first <= index <= last for first, last in batch["ranges"]):
+                return
+        raise ValueError(f"plan index {index} is outside the pinned milestone")
 
     def attempt_lock(self, family_id):
         return lock(self.path / "locks" / f"{family_id}.lock")
@@ -171,12 +171,10 @@ class CollectionStore:
             self.lock_splits([metadata["split"]], metadata["platform"])
             self.lock_runtime(metadata["split"], metadata["runtime_sha256"])
         else:
-            # D19 revised (2026-12-09): a split may come from several machines; each machine
-            # keeps one runtime, and an assigned family comes only from its machine.
-            assigned = self._assigned_machine(family_id)
-            if assigned is not None and assigned != machine:
-                raise ValueError(f"family {family_id} is assigned to {assigned}, not {machine}")
-            self.lock_runtime(f"machine:{machine}", metadata["runtime_sha256"])
+            # Researcher 2026-12-10: any collector may collect any family of the milestone; each
+            # episode records its collector and runtime. Overlap is refused below: one COMPLETED
+            # copy per family, a second one with other content is a conflicting duplicate.
+            self._check_milestone(family_id)
         checksums = _checksums(archive)
         content = fingerprint(checksums)
         if expected_content is not None and expected_content != content:
@@ -284,7 +282,10 @@ class CollectionStore:
     def archive(self, descriptor):
         return self._shard(descriptor["family_id"], descriptor["attempt_id"]) / "archive"
 
-    def merge(self, source, *, index_range=None):
+    def merge(self, source, *, index_range=None, refused=None):
+        """Publish every completed source shard here. A family already COMPLETED here with other
+        content is a duplicate: it is refused (recorded under conflicts/) and, when ``refused`` is
+        a list, appended to it and skipped instead of stopping the merge."""
         merged = []
         for path in sorted((source.path / "shards").glob("*")):
             family_id = path.name
@@ -300,10 +301,16 @@ class CollectionStore:
             if descriptor is None:
                 raise ValueError(f"corrupt source shard {family_id}")
             with self.attempt_lock(family_id):
-                sealed = self.publish(
-                    source.archive(descriptor), fingerprint((descriptor["attempt_id"], uuid4().hex)),
-                    copy=True, expected_content=descriptor["content_sha256"],
-                )
+                try:
+                    sealed = self.publish(
+                        source.archive(descriptor), fingerprint((descriptor["attempt_id"], uuid4().hex)),
+                        copy=True, expected_content=descriptor["content_sha256"],
+                    )
+                except ValueError as exc:
+                    if refused is None or "conflicting duplicate" not in str(exc):
+                        raise
+                    refused.append(family_id)
+                    continue
                 merged.append(sealed["family_id"])
         return merged
 
