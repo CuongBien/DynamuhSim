@@ -12,7 +12,7 @@ Thu dataset hành vi nghiên cứu sau khi kiểm định profile cảm biến v
 
 ## Cài đặt và kiểm tra
 
-> **Thành viên thu dữ liệu: bắt đầu tại [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb).** Notebook đi từng bước: lấy mã nguồn, cài môi trường, kiểm tra, dry-run, thu theo lô 400 family, upload tar và `confirm-uploaded`, xử lý sự cố. Thành viên dùng Colab có thêm phần riêng.
+> **Thành viên thu dữ liệu: bắt đầu tại [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb).** Thu trên Colab: [Hướng dẫn Colab từng bước](docs/setup/COLAB_COLLECTION_GUIDE.md). Notebook đi từng bước: lấy mã nguồn, cài môi trường, kiểm tra, dry-run, thu theo lô 400 family, upload tar và `confirm-uploaded`, xử lý sự cố. Thành viên dùng Colab có thêm phần riêng.
 
 Cài mọi môi trường của repository bằng một lệnh trên Ubuntu 24.04 x86_64. Phiên bản được ghim theo `uv.lock`, gồm CPython 3.12.3, MuJoCo 4.0.0, numpy 2.5.4, shapely 2.2.0, JuPedSim `1.4.2+task04u` và RVO2 đã khóa SHA-256, nên không phải tự xử lý xung đột thư viện. Hai tệp native lấy từ `MyDrive/DynamuhSim/native-inputs/`. [Script cài đặt](scripts/setup/install_environments.sh)
 
@@ -148,4 +148,4 @@ env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl python -m narrow_nav.simulation.
 | Thiết kế thí nghiệm và điều kiện nghiệm thu | [Hành vi người](docs/protocols/HUMAN_BEHAVIOR_PROTOCOL.md), [Kiểm định mô phỏng](docs/protocols/SIMULATION_VALIDATION_PROTOCOL.md) |
 | Quyết định và thứ tự triển khai | [ADR MuJoCo](docs/decisions/ADR-0001-mujoco-only.md), [Lộ trình](docs/ROADMAP.md) |
 | Làm việc trong repository | [Quy tắc cho Codex](AGENTS.md), [Hướng dẫn đóng góp](CONTRIBUTING.md) |
-| Thu dữ liệu nhóm và cài môi trường | [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb), [Script cài đặt](scripts/setup/install_environments.sh), [Báo cáo đóng băng p1-v8](docs/reports/dataset/FREEZE_P1V8_REPORT.md) |
+| Thu dữ liệu nhóm và cài môi trường | [Hướng dẫn thu dữ liệu (notebook)](docs/setup/DATA_COLLECTION_GUIDE.ipynb), [Hướng dẫn Colab](docs/setup/COLAB_COLLECTION_GUIDE.md), [Script cài đặt](scripts/setup/install_environments.sh), [Báo cáo đóng băng p1-v8](docs/reports/dataset/FREEZE_P1V8_REPORT.md) |
